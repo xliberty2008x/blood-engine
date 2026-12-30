@@ -1,0 +1,194 @@
+namespace balls
+
+/// Side(rail, metres along it from the lower coordinate) or Corner(X rail, Z rail).
+@derive(Copy)
+pub enum PocketSite { Side(u64, f64), Corner(u64, u64) }
+
+/// Mouth width, shelf depth (metres) and change in half-width per metre of depth.
+@derive(Copy)
+pub struct Pocket {
+    pub site: PocketSite
+    pub width: f64
+    pub depth: f64
+    pub slope: f64
+}
+
+@derive(Copy)
+priv struct Gap { rail: u64, lo: f64, hi: f64 }
+
+@derive(Copy)
+priv struct Jaw { tip: [f64; 2], along: [f64; 2], normal: [f64; 2], length: f64 }
+
+priv struct Mouth {
+    cuts: [Gap; 2]
+    jaws: [Jaw; 2]
+    drop: [f64; 2]
+    outward: [f64; 2]
+    half_exit: f64
+}
+
+priv fn pocket_problem(i: u64) -> Problem {
+    Problem { code: "pocket", at: "pockets[$i]", message: "Перевір номери бортів, розміщення та скінченні розміри лузи. Глибина й обидві ширини мають бути додатні." }
+}
+
+priv fn jaw(center: [f64; 2], n: [f64; 2], p: Pocket, side: f64) -> Jaw {
+    let scale = pair_length(1.0, p.slope)
+    let tx = -side*n[1]
+    let tz = side*n[0]
+    Jaw {
+        tip: [center[0] + 0.5*p.width*tx, center[1] + 0.5*p.width*tz],
+        along: [(n[0]+p.slope*tx)/scale, (n[1]+p.slope*tz)/scale],
+        normal: [(p.slope*n[0]-tx)/scale, (p.slope*n[1]-tz)/scale],
+        length: p.depth*scale
+    }
+}
+
+priv fn mouths(s: Shot) -> Vec<Mouth> fails { Problem } {
+    let result: Vec<Mouth> = []
+    for i in 0..s.pockets.len() {
+        let p = s.pockets[i]
+        let half = 0.5*p.width
+        let exit = half + p.slope*p.depth
+        if !(half > 0.0 && p.depth > 0.0 && exit > 0.0 && std.f64.is_finite(exit)
+             && std.f64.is_finite(p.depth*pair_length(1.0, p.slope))) { fail pocket_problem(i) }
+        let center = s.origin
+        let n: [f64; 2] = [0.0, 0.0]
+        let cuts = [Gap { rail: 0, lo: 0.0, hi: 0.0 }; 2]
+        match p.site {
+            .Side(rail, at) => {
+                let k = rail/2
+                if rail >= 4 || !(at > half && at+half < s.size[1-k]) { fail pocket_problem(i) }
+                n[k] = if rail%2 == 0 { -1.0 } else { 1.0 }
+                if rail%2 == 1 { center[k] += s.size[k] }
+                center[1-k] += at
+                cuts = [Gap { rail, lo: center[1-k]-half, hi: center[1-k]+half }; 2]
+            }
+            .Corner(x, z) => {
+                if x > 1 || z < 2 || z > 3 || p.slope > 1.0 { fail pocket_problem(i) }
+                let diagonal = 1.0 / std.f64.sqrt(2.0)
+                let extent = p.width*diagonal
+                for k in 0u64..2 {
+                    if extent >= s.size[k] { fail pocket_problem(i) }
+                    let rail = if k == 0 { z } else { x }
+                    let high = if k == 0 { x == 1 } else { z == 3 }
+                    n[k] = if high { diagonal } else { -diagonal }
+                    let lo = if high { s.origin[k]+s.size[k]-extent } else { s.origin[k] }
+                    cuts[k] = Gap { rail, lo, hi: lo+extent }
+                    center[k] = lo + 0.5*extent
+                }
+            }
+        }
+        for other in result {
+            for a in other.cuts {
+                for b in cuts {
+                    if a.rail == b.rail && a.lo <= b.hi && b.lo <= a.hi {
+                        fail Problem { code: "mouths", at: "pockets[$i]", message: "Розсунь входи сусідніх луз уздовж борту." }
+                    }
+                }
+            }
+        }
+        let drop = [center[0]+p.depth*n[0], center[1]+p.depth*n[1]]
+        for v in drop { if !std.f64.is_finite(v) { fail pocket_problem(i) } }
+        result.push(Mouth {
+            cuts, jaws: [jaw(center, n, p, -1.0), jaw(center, n, p, 1.0)],
+            drop, outward: n, half_exit: exit
+        })
+    }
+    result
+}
+
+priv fn cuts_rail(m: Mouth, rail: u64, coordinate: f64) -> bool {
+    for cut in m.cuts {
+        if cut.rail == rail && coordinate >= cut.lo && coordinate <= cut.hi { return true }
+    }
+    false
+}
+
+priv fn open_rail(ms: [Mouth], rail: u64, coordinate: f64) -> bool {
+    for m in ms { if cuts_rail(m, rail, coordinate) { return true } }
+    false
+}
+
+// From the nearest point on a finite face to the ball centre.
+priv fn jaw_normal(j: Jaw, x: f64, z: f64) -> [f64; 2] {
+    let dx = x-j.tip[0]
+    let dz = z-j.tip[1]
+    let at = std.num.max(0.0, std.num.min(j.length, dx*j.along[0] + dz*j.along[1]))
+    [dx-at*j.along[0], dz-at*j.along[1]]
+}
+
+priv fn check_start(s: Shot, ms: [Mouth], bounds: [f64; 4], b: [f64; 9], i: u64) fails { Problem } {
+    for rail in 0u64..4 {
+        let axis = rail/2*2
+        let d = if rail%2 == 0 { b[axis]-bounds[rail] } else { bounds[rail]-b[axis] }
+        if !std.f64.is_finite(d) || (d < -CONTACT_GAP && !open_rail(ms, rail, b[2-axis])) {
+            fail Problem { code: "bounds", at: "centers[$i]", message: "Постав центр у межах столу з урахуванням висоти борту." }
+        }
+    }
+    for m in ms {
+        let d = (b[0]-m.drop[0])*m.outward[0] + (b[2]-m.drop[1])*m.outward[1]
+        let rail = m.cuts[0].rail
+        if d >= 0.0 && (rail != m.cuts[1].rail || cuts_rail(m, rail, b[2-rail/2*2])) {
+            fail Problem { code: "shelf", at: "centers[$i]", message: "Постав центр перед краєм падіння в лузу." }
+        }
+        for j in m.jaws {
+            let n = jaw_normal(j, b[0], b[2])
+            if pair_length(n[0], n[1]) < s.pair.radius - CONTACT_GAP {
+                fail Problem { code: "jaw", at: "centers[$i]", message: "Відсунь кулю від губки лузи щонайменше на радіус." }
+            }
+        }
+    }
+}
+
+// A moving centre meets a finite jaw either on its offset line or on
+// an endpoint circle. A fixed point and the ball have contact distance R,
+// so reuse the quartic root finder with two radii R/2, without an impulse.
+priv fn jaw_time(s: Shot, f: Flight, j: Jaw, limit: f64) -> f64 fails { Problem } {
+    let r = s.pair.radius
+    for k in 0u64..2 {
+        let span = (std.f64.abs(f.state[2*k+3]) + 0.5*std.f64.abs(f.acc[2*k])*limit)*limit
+        if std.f64.abs(f.state[2*k]-j.tip[k]) > span+j.length+r+CONTACT_GAP { return std.f64.INFINITY }
+    }
+    let best = std.f64.INFINITY
+    let d = (f.state[0]-j.tip[0])*j.normal[0] + (f.state[2]-j.tip[1])*j.normal[1] - r
+    let v = f.state[3]*j.normal[0] + f.state[5]*j.normal[1]
+    let a = f.acc[0]*j.normal[0] + f.acc[2]*j.normal[1]
+    let t = if std.f64.abs(d) <= CONTACT_GAP && (v < -1e-9 || (v == 0.0 && a < 0.0)) {
+        0.0f64
+    } else { descending(d, v, a) }
+    if t >= 0.0 && t <= limit {
+        let along = (coord(f, 0, t)-j.tip[0])*j.along[0] + (coord(f, 2, t)-j.tip[1])*j.along[1]
+        if along >= 0.0 && along <= j.length { best = t }
+    }
+    let pair = s.pair
+    pair.radius = 0.5*r
+    for end in [0.0f64, j.length] {
+        let fixed = flight(s, [j.tip[0]+end*j.along[0], f.state[1], j.tip[1]+end*j.along[1],
+                               0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        if contact(pair, f, fixed, std.num.min(limit, best))? is .Some(hit) {
+            best = hit
+        }
+    }
+    best
+}
+
+priv fn pocket_boundary(s: Shot, f: Flight, id: u64, ms: [Mouth], mut next: Boundary) fails { Problem } {
+    for i in 0..ms.len() {
+        let m = ms[i]
+        let n = m.outward
+        let d = (m.drop[0]-f.state[0])*n[0] + (m.drop[1]-f.state[2])*n[1]
+        let t = descending(d, -f.state[3]*n[0]-f.state[5]*n[1], -f.acc[0]*n[0]-f.acc[2]*n[1])
+        if earlier(t, next) {
+            let side = (coord(f, 2, t)-m.drop[1])*n[0] - (coord(f, 0, t)-m.drop[0])*n[1]
+            if std.f64.abs(side) <= m.half_exit {
+                next = Boundary { dt: t, id, impact: .Some(.Pocket(i)) }
+            }
+        }
+        for side in 0u64..2 {
+            let hit = jaw_time(s, f, m.jaws[side], next.dt)?
+            if earlier(hit, next) {
+                next = Boundary { dt: hit, id, impact: .Some(.Jaw(i, side)) }
+            }
+        }
+    }
+}

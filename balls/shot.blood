@@ -14,10 +14,11 @@ pub struct Shot {
     pub rolling: f64
     pub spin_decay: f64
     pub line: Option<ShotLine>
+    pub pockets: Vec<Pocket> = []
 }
 
 @derive(Copy, Eq)
-pub enum ShotKind { Hit(u64), Rail(u64), Cross(i32), Stop }
+pub enum ShotKind { Hit(u64), Rail(u64), Cross(i32), Stop, Jaw(u64, u64), Pocket(u64) }
 
 /// For impacts, state is the incoming xyz, velocity and angular velocity of id.
 pub struct ShotEvent {
@@ -31,6 +32,7 @@ pub struct Track {
     pub times: Vec<f64>
     pub positions: Vec<f64>
     pub events: Vec<ShotEvent>
+    pub pocketed_at: Vec<Option<f64>>
 }
 
 // Line crossings are discovered in ball order. Keep equal timestamps in
@@ -190,15 +192,15 @@ priv fn limits(s: Shot, centers: [f64], cue_id: u64, step: f64) -> [f64; 4] fail
 @derive(Copy)
 priv struct Boundary { dt: f64, id: u64, impact: Option<ShotKind> }
 
-priv fn contact(s: Shot, a: Flight, b: Flight, dt: f64) -> Option<f64> fails { Problem } {
+priv fn contact(pair: Pair, a: Flight, b: Flight, dt: f64) -> Option<f64> fails { Problem } {
     // Bound relative travel per axis over the entire candidate interval.
-    let d = 2.0 * s.pair.radius
+    let d = 2.0 * pair.radius
     for k in [0u64, 2] {
         let v = std.f64.abs(b.state[k+3]-a.state[k+3])
         let acc = std.f64.abs(b.acc[k]-a.acc[k])
         if std.f64.abs(b.state[k]-a.state[k]) > d + CONTACT_GAP + (v + 0.5*acc*dt)*dt { return .None }
     }
-    let result = try s.pair.contact_time(a.state, b.state, a.acc, b.acc, dt)
+    let result = try pair.contact_time(a.state, b.state, a.acc, b.acc, dt)
     if result is .Err(problem) {
         if problem.code == "sustained" { return .Some(0.0) }
         fail problem.clone()
@@ -207,7 +209,12 @@ priv fn contact(s: Shot, a: Flight, b: Flight, dt: f64) -> Option<f64> fails { P
     .None
 }
 
-priv fn next_boundary(s: Shot, fs: [Flight], bounds: [f64; 4]) -> Boundary fails { Problem } {
+priv fn earlier(t: f64, next: Boundary) -> bool {
+    t >= 0.0 && (t < next.dt || (t == next.dt && next.impact is .None))
+}
+
+priv fn next_boundary(s: Shot, fs: [Flight], bounds: [f64; 4], ms: Vec<Mouth> = [],
+                      pocketed_at: Vec<Option<f64>> = []) -> Boundary fails { Problem } {
     let next = Boundary { dt: std.f64.INFINITY, id: 0, impact: .None }
     for i in 0..fs.len() {
         let f = fs[i]
@@ -219,29 +226,35 @@ priv fn next_boundary(s: Shot, fs: [Flight], bounds: [f64; 4]) -> Boundary fails
     for i in 0..fs.len() {
         let f = fs[i]
         if !moving(f.state) { continue }
+        pocket_boundary(s, f, i, ms, mut next)?
         for rail in 0u64..4 {
             let axis = rail / 2 * 2
             let sign = if rail % 2 == 0 { 1.0f64 } else { -1.0 }
             let d = (f.state[axis] - bounds[rail]) * sign
             let v = f.state[axis+3] * sign
             let a = f.acc[axis] * sign
-            if d < -CONTACT_GAP {
+            if d < -CONTACT_GAP && ms.len() == 0 {
                 fail Problem { code: "bounds", at: "centers[$i]", message: "Перевір відстань центра до борту." }
             }
-            let pressed = d <= 0.0 && v == 0.0 && a < 0.0
-            let t = if pressed { 0.0f64 } else { descending(std.num.max(d, 0.0), v, a) }
-            if t >= 0.0 && (t < next.dt || (t == next.dt && next.impact is .None)) {
+            let pressed = d >= -CONTACT_GAP && d <= 0.0 && v == 0.0 && a < 0.0
+            // Beyond an open rail the signed distance is negative until
+            // the ball leaves the shelf or crosses its drop line.
+            let gap = if d < -CONTACT_GAP { d } else { std.num.max(d, 0.0) }
+            let t = if pressed { 0.0f64 } else { descending(gap, v, a) }
+            if earlier(t, next) && !open_rail(ms, rail, coord(f, 2-axis, t)) {
                 next = Boundary { dt: t, id: i, impact: .Some(.Rail(rail)) }
             }
         }
     }
     for i in 0..fs.len() {
+        if pocketed_at.len() > 0 && pocketed_at[i] is .Some(_) { continue }
         let a = fs[i]
         for j in i+1..fs.len() {
+            if pocketed_at.len() > 0 && pocketed_at[j] is .Some(_) { continue }
             let b = fs[j]
             if !moving(a.state) && !moving(b.state) { continue }
-            if contact(s, a, b, next.dt)? is .Some(t) {
-                if t < next.dt || (t == next.dt && next.impact is .None) {
+            if contact(s.pair, a, b, next.dt)? is .Some(t) {
+                if earlier(t, next) {
                     next = Boundary { dt: t, id: i, impact: .Some(.Hit(j)) }
                 }
                 if t == 0.0 { return next }
@@ -286,7 +299,7 @@ priv fn separate(mut a: [f64; 9], mut b: [f64; 9], n: [f64; 2], radius: f64, rai
 }
 
 priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundary,
-                mut states: Vec<[f64; 9]>, mut events: Vec<ShotEvent>) fails { Problem } {
+                mut states: Vec<[f64; 9]>, mut events: Vec<ShotEvent>, ms: Vec<Mouth> = []) fails { Problem } {
     let i = edge.id
     if edge.impact is .Some(.Hit(j)) {
         let hit = s.pair.impact(states[i], states[j])?
@@ -303,16 +316,65 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
             states[i] = hit.a
             states[j] = hit.b
         }
-    } else if edge.impact is .Some(.Rail(rail)) {
-        let inward: [f64; 2] = [0.0, 0.0]
+        return
+    }
+    let cushion = s.cushion
+    let both = false
+    let inward: [f64; 2] = [0.0, 0.0]
+    if edge.impact is .Some(.Rail(rail)) {
         inward[rail/2] = if rail % 2 == 0 { 1.0 } else { -1.0 }
         states[i][rail/2*2] = bounds[rail]
-        record(mut events, ShotEvent { time, id: i, kind: .Rail(rail), state: states[i] })
-        let out = s.cushion.bounce(states[i], inward)?
-        let wall: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        separate(mut out, mut wall, inward, s.pair.radius, true)
-        states[i] = out
+    } else if edge.impact is .Some(.Jaw(p, side)) {
+        let n = jaw_normal(ms[p].jaws[side], states[i][0], states[i][2])
+        let length = pair_length(n[0], n[1])
+        inward = [n[0]/length, n[1]/length]
+        // When a narrow mouth pinches the centre from both sides, solve
+        // one symmetric contact instead of an unbounded sequence of t=0 hits.
+        let other = jaw_normal(ms[p].jaws[1-side], states[i][0], states[i][2])
+        if pair_length(other[0], other[1]) <= s.pair.radius + CONTACT_GAP {
+            let axis = ms[p].outward
+            let facing = inward[0]*axis[0] + inward[1]*axis[1]
+            if std.f64.abs(facing) > 1e-12 {
+                let sign = if facing > 0.0 { 1.0f64 } else { -1.0 }
+                inward = [sign*axis[0], sign*axis[1]]
+                both = true
+                for k in 0u64..2 {
+                    record(mut events, ShotEvent { time, id: i, kind: .Jaw(p, k), state: states[i] })
+                }
+            }
+        }
+        // Vertical jaw faces extend to the equator.
+        cushion.height = 0.0
+    } else { return }
+    if !both && edge.impact is .Some(kind) {
+        record(mut events, ShotEvent { time, id: i, kind, state: states[i] })
     }
+    let out = cushion.bounce(states[i], inward)?
+    let wall: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let normal = out[3]*inward[0] + out[5]*inward[1]
+    separate(mut out, mut wall, inward, s.pair.radius, true)
+    // In a blocked throat, a transverse separation nudge can send the
+    // centre straight into the opposite face. Redirect only that nudge
+    // towards the bed and cap its kinetic energy at the post-separation value.
+    if !both && edge.impact is .Some(.Jaw(p, _))
+       && std.num.min(0.5*s.pockets[p].width, ms[p].half_exit) <= s.pair.radius {
+        let axis = ms[p].outward
+        let facing = inward[0]*axis[0] + inward[1]*axis[1]
+        let delta = out[3]*inward[0]+out[5]*inward[1]-normal
+        if facing < 0.0 && delta > 0.0 {
+            let cap = pair_length(out[3],out[5])
+            out[3] -= delta*(axis[0]+inward[0])
+            out[5] -= delta*(axis[1]+inward[1])
+            let k = std.num.max(cap,pair_length(out[3],out[5]))
+            if k > 0.0 { out[3] *= cap/k; out[5] *= cap/k }
+        }
+    }
+    if both {
+        let speed = out[3]*inward[0] + out[5]*inward[1]
+        out[3] = speed*inward[0]
+        out[5] = speed*inward[1]
+    }
+    states[i] = out
 }
 
 priv fn frame(fs: [Flight], time: f64, dt: f64, max_positions: u64, mut track: Track) fails { Problem } {
@@ -330,26 +392,24 @@ priv fn frame(fs: [Flight], time: f64, dt: f64, max_positions: u64, mut track: T
 pub fn Shot.play(s: Shot, centers: [f64], cue_id: u64, cue: Cue, step: f64,
                  max_positions: u64 = 12000000, max_events: u64 = 100000) -> Track fails { Problem } {
     let bounds = limits(s, centers, cue_id, step)?
+    let ms = mouths(s)?
+    let track = Track { times: [], positions: [], events: [], pocketed_at: [] }
     let states: Vec<[f64; 9]> = []
     for i in 0..centers.len()/3 {
         let c = [centers[3*i], centers[3*i+1], centers[3*i+2]]
         let b: [f64; 9] = [c[0], c[1], c[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         if i == cue_id { b = cue.strike(c, s.pair.radius)? }
-        for axis in [0u64, 2] {
-            if !(b[axis] >= bounds[axis] - CONTACT_GAP && b[axis] <= bounds[axis+1] + CONTACT_GAP) {
-                fail Problem { code: "bounds", at: "centers[$i]", message: "Постав центр у межах столу з урахуванням висоти борту." }
-            }
-        }
+        check_start(s, ms, bounds, b, i)?
+        track.pocketed_at.push(.None)
         for j in 0..i { let _ = pair_validate(s.pair, states[j], b)? }
         states.push(b)
     }
-    let track = Track { times: [], positions: [], events: [] }
     let time = 0.0f64
     let tick = 0.0f64
     while true {
         let fs: Vec<Flight> = []
         for b in states { fs.push(flight(s, b)) }
-        let edge = next_boundary(s, fs, bounds)?
+        let edge = next_boundary(s, fs, bounds, ms, track.pocketed_at)?
         if edge.dt == std.f64.INFINITY {
             if track.times.len() == 0 || track.times[track.times.len()-1] < time {
                 frame(fs, tick, 0.0, max_positions, mut track)?
@@ -367,10 +427,14 @@ pub fn Shot.play(s: Shot, centers: [f64], cue_id: u64, cue: Cue, step: f64,
         for i in 0..fs.len() {
             states[i] = advance(s, fs[i], edge.dt)
         }
-        resolve(s, bounds, cue_id, end, edge, mut states, mut track.events)?
+        resolve(s, bounds, cue_id, end, edge, mut states, mut track.events, ms)?
         for i in 0..fs.len() {
             if s.line is .Some(line) { crossings(s, line, fs[i], states[i], i, time, edge.dt, mut track.events) }
-            if moving(fs[i].state) && !moving(states[i]) {
+            if edge.id == i && edge.impact is .Some(.Pocket(p)) {
+                record(mut track.events, ShotEvent { time: end, id: i, kind: .Pocket(p), state: states[i] })
+                track.pocketed_at[i] = .Some(end)
+                for k in 3u64..9 { states[i][k] = 0.0 }
+            } else if moving(fs[i].state) && !moving(states[i]) {
                 record(mut track.events, ShotEvent { time: end, id: i, kind: .Stop, state: states[i] })
             }
         }
