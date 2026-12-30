@@ -124,3 +124,17 @@ test "live: dragging through a quarter turn preserves distance and moves the eye
     assert std.f32.abs(rows[9] - 1.0) < 0.00001
     assert drag(s.camera, std.f32.NAN, 0.0, mut rows) == 0
 }
+
+priv fn sample(extra: str) -> str {
+    "{\"points\":[0,0,0,1,0,0,0,1,0],\"normals\":[0,0,1,0,0,1,0,0,1],\"indices\":[0,1,2],\"meshes\":[0,3,0,1],\"transforms\":[1,0,0,0,0,1,0,0,0,0,1,0],\"colors\":[1,1,1],\"camera\":[1,0,0,0,0,1,0,0,0,0,1,-4]$extra}"
+}
+
+test "live: a scene may leave out the lamp, and a lamp needs all six numbers" {
+    let plain = read(std.bytes.of_str(sample("")))?
+    assert plain.lamp.is_empty() && plain.materials.is_empty() && plain.exposure == 1.0
+    let bright = read(std.bytes.of_str(sample(",\"lamp\":[0,1,0,1.5,0.3,2],\"materials\":[0,1.5,0.2]")))?
+    assert bright.lamp[5] == 2.0 && bright.materials[1] == 1.5
+    let broken = try read(std.bytes.of_str(sample(",\"lamp\":[0,1,0]")))
+    let .Err(e) = broken else { assert false; return }
+    assert e.code == "length" && e.at == "lamp"
+}

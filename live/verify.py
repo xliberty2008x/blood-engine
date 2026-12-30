@@ -143,7 +143,105 @@ def verify_input(folder):
     run(dict(scene, indices=[10] + scene["indices"][1:]), "index")
     run(dict(scene, colors=[]), "length")
     run(dict(scene, camera=[math.nan]*12), "json")
+    run(dict(scene, lamp=[0, 1, 0]), "length")
+    run(dict(scene, lamp=[0, 1, 0, 0, 1, 1]), "range")
+    run(dict(scene, materials=[0, 1.5]), "length")
+    run(dict(scene, materials=[0, 0.5, 0]*3), "range")
+    run(dict(scene, exposure=0), "range")
     print("custom scene: transformed instances, camera, colour, depth and input errors OK")
+
+
+def looking(eye, target):
+    """Camera rows for a view in the YZ plane, X to the right."""
+    y, z = target[1]-eye[1], target[2]-eye[2]
+    y, z = y/math.hypot(y, z), z/math.hypot(y, z)
+    return [1, 0, 0, -eye[0], 0, -z, y, z*eye[1]-y*eye[2], 0, -y, -z, y*eye[1]+z*eye[2]]
+
+
+def ball(steps=48):
+    points, indices = [], []
+    for j in range(steps+1):
+        for i in range(2*steps+1):
+            a, b = math.pi*j/steps, math.pi*i/steps
+            points += [math.sin(a)*math.cos(b), math.cos(a), math.sin(a)*math.sin(b)]
+            if i < 2*steps and j < steps:
+                p, q = j*(2*steps+1)+i, (j+1)*(2*steps+1)+i
+                indices += ([p, p+1, q+1] if j else []) + ([p, q+1, q] if j < steps-1 else [])
+    return points, indices
+
+
+def verify_light(folder):
+    path = Path(folder) / "light.json"
+
+    def run(scene):
+        path.write_text(json.dumps(scene))
+        subprocess.run([EXE, "--scene", path], cwd=folder, check=True, capture_output=True)
+        raw = struct.unpack(f"<{3*W*H}f", (Path(folder) / "light.f32").read_bytes())
+        return lambda x, y: raw[3*(W*y+x):3*(W*y+x)+3]
+
+    floor = dict(points=[-9, 0, 9, 9, 0, 9, 9, 0, -9, -9, 0, -9], normals=[0, 1, 0]*4,
+                 indices=[0, 1, 2, 0, 2, 3], meshes=[0, 6, 0, 1], transforms=[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+                 colors=[1, 1, 1], lamp=[0, 0.8, 0, 1.5, 0.3, 1])
+
+    def down(x, z, scene):
+        # A view straight down, X to the right. The point is a corner of the four middle pixels.
+        pixel = run(dict(scene, camera=[1, 0, 0, -x, 0, 0, -1, z, 0, 1, 0, -2]))
+        return [sum(pixel(W//2-i, H//2-j)[k] for i in (0, 1) for j in (0, 1))/4 for k in range(3)]
+
+    # The table of reference/README.md: radiance of a white matte table, then widths of the glare.
+    for x, expected in [(0, 0.14654), (0.5, 0.11959), (1.0, 0.05483)]:
+        value = down(x, 0, floor)[0]
+        print(f"matte x={x}: {value:.5f}, reference {expected}")
+        assert abs(value/expected - 1) < 0.05
+    for r, width in [(0.1, 0.300134), (0.4, 0.466917), (0.8, 1.090045)]:
+        metal = dict(floor, materials=[1, 1, r])
+        half = down(0, 0, metal)[0]/2
+        near, far = 0, 1
+        for _ in range(9):
+            middle = (near+far)/2
+            near, far = (middle, far) if down(0, middle, metal)[0] > half else (near, middle)
+        print(f"glare r={r}: width {2000*near:.0f} mm, reference {1000*width:.0f} mm")
+        assert abs(2*near/width - 1) < 0.1
+
+    # Mean over a sphere is base*albedo + gloss. Both numbers come from reference.render for the same
+    # rays with 24*24 samples and no bounces: radius 0.34 m, coat 1.5, the lamp fifteen by three metres.
+    points, indices = ball()
+    eye, target = (0, 1.5, 4), (0, 0.34, 0)
+    paint = [(0.18, 0.18, 0.18), (0.6, 0.03, 0.04), (0.9, 0.9, 0.9)]
+    for r, means in [(0, [(0.045936, 0.002131), (0.045670, 0.002224)]), (0.4, [(0.047067, 0.002137), (0.046886, 0.002139)])]:
+        pixel = run(dict(points=points, normals=points, indices=indices, meshes=[0, len(indices), 0, 3],
+                         transforms=sum(([0.34, 0, 0, x, 0, 0.34, 0, 0.34, 0, 0, 0.34, 0] for x in (-1, 0, 1)), []),
+                         colors=sum(map(list, paint), []), materials=[0, 1.5, r]*3,
+                         lamp=[0, 8, 0, 15, 3, 1], camera=looking(eye, target)))
+        for index, color in enumerate(paint):
+            total, count = [0, 0, 0], 0
+            base, gloss = means[index % 2]
+            for y in range(H):
+                for x in range(W):
+                    # Same test as for the reference rays: the centre of the pixel sees the sphere.
+                    c = looking(eye, target)
+                    u, v = (x+0.5-W/2)/270, (H/2-y-0.5)/270
+                    d = [u*c[4*0+k] + v*c[4+k] - c[8+k] for k in range(3)]
+                    o = [eye[0]-(index-1), eye[1]-0.34, eye[2]]
+                    b = sum(p*q for p, q in zip(o, d))
+                    if b*b - sum(p*p for p in d)*(sum(p*p for p in o)-0.34**2) > 0:
+                        total = [p+q for p, q in zip(total, pixel(x, y))]
+                        count += 1
+            weights = (0.2126, 0.7152, 0.0722)
+            value = sum(w*p for w, p in zip(weights, total))/count
+            expected = base*sum(w*p for w, p in zip(weights, color)) + gloss
+            print(f"sphere {color} r={r}: {100*(value/expected-1):+.1f}%")
+            assert abs(value/expected - 1) < 0.05
+
+    # The screen curve: a glare fifty times brighter than white keeps its gradient, dark stays visible.
+    run(dict(floor, colors=[0.02]*3, camera=[1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, -2]))
+    dark = (Path(folder) / "frame.ppm").read_bytes().split(b"\n", 3)[3][3*(W*(H//2)+W//2)]
+    peaks = []
+    for power in (25, 50):
+        run(dict(floor, materials=[1, 1, 0.4], lamp=floor["lamp"][:5]+[power], camera=[1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, -2]))
+        peaks.append((Path(folder) / "frame.ppm").read_bytes().split(b"\n", 3)[3][3*(W*(H//2)+W//2)])
+    print(f"screen: dark cloth {dark}, glare {peaks}")
+    assert dark > 5 and peaks[0] < peaks[1] < 255
 
 
 def main():
@@ -158,6 +256,7 @@ def main():
         verify_depth(frame[1])
         verify_color(frame[0])
         verify_input(folder)
+        verify_light(folder)
         if sys.platform.startswith("linux"):
             env = dict(os.environ, VK_DRIVER_FILES=str(Path(folder)/"absent.json"),
                        VK_ICD_FILENAMES=str(Path(folder)/"absent.json"))
