@@ -1,4 +1,4 @@
-namespace motion
+namespace rig
 
 // Validate once at import. Timestamps and the query share one integer clock.
 pub fn ordered(pts: [u64]) -> bool {
@@ -9,7 +9,7 @@ pub fn ordered(pts: [u64]) -> bool {
 
 // Binary search keeps a seek independent of playback history. Clamp before
 // and after the clip. Subtract in ticks before conversion for long timecodes.
-@export("motion_cursor")
+@export("rig_cursor")
 pub fn cursor(pts: [u64], tick: u64, mut indices: [u64], mut fraction: [f32]) -> i32 {
     let n = pts.len()
     if n == 0 || indices.len()!=2 || fraction.len()!=1 { return -1 }

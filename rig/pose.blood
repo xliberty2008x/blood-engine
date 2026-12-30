@@ -1,12 +1,22 @@
-namespace motion
+namespace rig
 
 // Coordinate system: glTF, Y up. Matrices are row-major affine 3x4.
 // A key holds local translation (3), quaternion xyzw (4) and scale (3).
 priv fn interpolate(a: f32, b: f32, t: f32) -> f32 { a+(b-a)*t }
 
 priv fn local_transform(keys: [f32], a: u64, b: u64, t: f32, mut m: [f32]) {
+    // Both ends may be slightly off the unit sphere after quantization.
+    // Normalize before choosing the arc as well as when forming the blend.
+    let aa = 0.0f32
+    let bb = 0.0f32
+    for i in 3u64..7u64 {
+        aa += keys[a+i]*keys[a+i]
+        bb += keys[b+i]*keys[b+i]
+    }
+    let sa = 1.0f32/std.f32.sqrt(aa)
+    let sb = 1.0f32/std.f32.sqrt(bb)
     let ca = 0.0f32
-    for i in 3u64..7u64 { ca += keys[a+i]*keys[b+i] }
+    for i in 3u64..7u64 { ca += (keys[a+i]*sa)*(keys[b+i]*sb) }
     let flip = if ca < 0.0f32 { -1.0f32 } else { 1.0f32 }
     ca *= flip
     let u = 1.0f32-t
@@ -18,7 +28,8 @@ priv fn local_transform(keys: [f32], a: u64, b: u64, t: f32, mut m: [f32]) {
         u = std.f32.sin(u*theta)/sine
         v = std.f32.sin(v*theta)/sine
     }
-    v *= flip
+    u *= sa
+    v *= flip*sb
     let x = keys[a+3]*u+keys[b+3]*v
     let y = keys[a+4]*u+keys[b+4]*v
     let z = keys[a+5]*u+keys[b+5]*v
@@ -52,7 +63,7 @@ priv fn compose(a: [f32], p: u64, b: [f32], q: u64, mut out: [f32], k: u64) {
 
 // The time cursor addresses adjacent poses, even across clips. Inverse binds
 // are applied only after the forward hierarchy has been composed.
-@export("motion_pose")
+@export("rig_pose")
 pub fn pose(parents: [i32], bind_inv: [f32], keys: [f32], a: u64, b: u64, t: f32,
             mut world: [f32], mut palette: [f32]) -> i32 {
     let n = parents.len()
@@ -66,10 +77,11 @@ pub fn pose(parents: [i32], bind_inv: [f32], keys: [f32], a: u64, b: u64, t: f32
             let k = (frame*n+j)*10
             let norm = 0.0f32
             for i in 3u64..7u64 { norm += keys[k+i]*keys[k+i] }
-            if !(std.f32.abs(norm-1.0f32) <= 0.0001f32) { return -4 }
+            if !(std.f32.abs(norm-1.0f32) <= 0.01f32) { return -4 }
             // Normals use the same rotation as positions. Only rigid joints.
             for i in 0u64..3u64 {
-                if !std.f32.is_finite(keys[k+i]) || !(std.f32.abs(keys[k+i+7]-1.0f32) < 0.00001f32) { return -4 }
+                if !std.f32.is_finite(keys[k+i]) || !std.f32.is_finite(keys[k+i+7]) { return -4 }
+                if std.f32.abs(keys[k+i+7]-1.0f32) >= 0.00001f32 { return -5 }
             }
         }
         local_transform(keys,(a*n+j)*10,(b*n+j)*10,t,mut loc)
@@ -92,7 +104,7 @@ pub fn pose(parents: [i32], bind_inv: [f32], keys: [f32], a: u64, b: u64, t: f32
 
 // Shared CPU skinning. Bind data has xyz, normal, four weights, four joint indices.
 // The result contains xyz and a normalized normal per vertex.
-@export("motion_skin")
+@export("rig_skin")
 pub fn skin(src: [f32], palette: [f32], mut dst: [f32]) -> i32 {
     let count = src.len()/14
     if src.len() != count*14 || dst.len() != count*6 || palette.len()%12 != 0 { return -1 }
@@ -198,4 +210,31 @@ test "two joints: pivot, halfway turn, bind cancellation and weighted skin" {
     assert pose(parents,inv,keys,0,2,0.0f32,mut world,mut pal) == -2
     let partial = [0.0f32;19]
     assert pose(parents,inv,partial,0,0,0.0f32,mut world,mut pal) == -1
+}
+
+test "normalized input and two differently rounded endpoints give the same arc" {
+    let parents = [-1i32]
+    let inv = [0.0f32;12]
+    for i in 0u64..3u64 { inv[5*i] = 1.0f32 }
+    let q = [0.0f32;20]
+    for i in 7u64..10u64 { q[i] = 1.0f32; q[i+10] = 1.0f32 }
+    q[6] = 1.0f32
+    q[15] = 0.8660254f32
+    q[16] = 0.5f32
+    let world = [0.0f32;12]
+    let unit = [0.0f32;12]
+    let test_pose = [0.0f32;12]
+    // One quarter of 120 degrees is 30 degrees.
+    assert pose(parents,inv,q,0,1,0.25f32,mut world,mut unit)==1
+    assert std.f32.abs(unit[0]-0.8660254f32)<0.000001f32
+    assert std.f32.abs(unit[4]-0.5f32)<0.000001f32
+    for factor in [1.00004f32,0.99996f32] {
+        q[6] = 1.00004f32
+        q[15] = 0.8660254f32*factor
+        q[16] = 0.5f32*factor
+        assert pose(parents,inv,q,0,1,0.25f32,mut world,mut test_pose)==1
+        for i in 0u64..12u64 { assert std.f32.abs(unit[i]-test_pose[i])<0.000001f32 }
+    }
+    q[7] = 0.01f32
+    assert pose(parents,inv,q,0,1,0.25f32,mut world,mut test_pose)==-5
 }

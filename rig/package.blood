@@ -1,0 +1,5 @@
+Package {
+    name: "rig"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["rig_*"] }
+}
