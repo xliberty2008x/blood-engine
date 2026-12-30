@@ -1,0 +1,253 @@
+namespace balls
+
+@derive(Copy)
+pub enum PairFriction { Constant(f64), Alciatore }
+
+/// Two identical homogeneous spheres. SI units, right-handed, Y up.
+@derive(Copy)
+pub struct Pair {
+    pub radius: f64
+    pub mass: f64
+    pub restitution: f64
+    pub friction: PairFriction
+}
+
+pub struct PairImpact {
+    pub a: [f64; 9]
+    pub b: [f64; 9]
+    pub normal_impulse: f64
+    pub tangent_impulse: f64
+}
+
+// exp(-x) for x >= 0. Reduce to [0, 1/8], evaluate the alternating
+// Taylor polynomial by nesting, then square back at most nine times.
+priv fn pair_exp_neg(x: f64) -> f64 {
+    if x >= 40.0 { return 0.0 }
+    let y = x
+    let count = 0u64
+    for _ in 0u64..9 {
+        if y <= 0.125 { break }
+        y *= 0.5
+        count += 1
+    }
+    let value = 1.0f64
+    for i in 0u64..12 { value = 1.0 - y * value / (12 - i).to_f64() }
+    for _ in 0..count { value *= value }
+    value
+}
+
+priv fn pair_mu(model: PairFriction, speed: f64) -> f64 {
+    match model {
+        .Constant(mu) => mu
+        .Alciatore => 0.009951 + 0.108 * pair_exp_neg(1.088 * speed)
+    }
+}
+
+priv fn pair_range(at: str) -> Problem {
+    Problem { code: "overflow", at: at.clone(), message: "Перевір одиниці й масштаб, обчислення виходить за межі f64." }
+}
+
+priv fn pair_length(x: f64, z: f64) -> f64 {
+    std.f64.sqrt(x * x + z * z)
+}
+
+priv fn pair_validate(p: Pair, a: [f64; 9], b: [f64; 9]) -> f64 fails { Problem } {
+    if !std.f64.is_finite(2.0 * p.radius) || p.radius <= 0.0 {
+        fail Problem { code: "radius", at: "radius", message: "Передай додатний радіус зі скінченним діаметром у метрах." }
+    }
+    if !std.f64.is_finite(p.mass) || p.mass <= 0.0 {
+        fail Problem { code: "mass", at: "mass", message: "Задай скінченну додатну масу кожної кулі в кг." }
+    }
+    if !(p.restitution >= 0.0 && p.restitution <= 1.0) {
+        fail Problem { code: "restitution", at: "restitution", message: "Вибери коефіцієнт відновлення від 0 до 1." }
+    }
+    if p.friction is .Constant(mu) && (!std.f64.is_finite(mu) || mu < 0.0) {
+        fail Problem { code: "friction", at: "friction", message: "Вибери скінченний невід’ємний коефіцієнт тертя." }
+    }
+    for (name, state) in [("a", a), ("b", b)] {
+        for i in 0u64..9 {
+            if !std.f64.is_finite(state[i]) {
+                fail Problem { code: "finite", at: "$name[$i]", message: "Передай скінченну компоненту стану." }
+            }
+        }
+        if state[4] != 0.0 {
+            fail Problem { code: "vertical", at: "$name[4]", message: "Для удару на сукні задай нульову швидкість уздовж Y." }
+        }
+    }
+    if a[1] != b[1] {
+        fail Problem { code: "height", at: "b[1]", message: "Задай однакову висоту обох центрів." }
+    }
+    let distance = pair_length(b[0] - a[0], b[2] - a[2])
+    if !std.f64.is_finite(distance) { fail pair_range("centres") }
+    if distance < 2.0 * p.radius - p.tolerance() {
+        fail Problem { code: "overlap", at: "centres", message: "Передай стани до перетину куль, у момент першого дотику." }
+    }
+    distance
+}
+
+priv fn Pair.tolerance(p: Pair) -> f64 { 128.0 * std.f64.EPSILON * (2.0 * p.radius) }
+
+// At e=0 a rounded projection may look like a second, infinitesimal
+// approach. Use the same roundoff bound for detection and resolution.
+priv fn pair_approach(a: [f64; 9], b: [f64; 9], distance: f64) -> f64 fails { Problem } {
+    let nx = (b[0] - a[0]) / distance
+    let nz = (b[2] - a[2]) / distance
+    let speed = (a[3] - b[3]) * nx + (a[5] - b[5]) * nz
+    if !std.f64.is_finite(speed) { fail pair_range("velocity") }
+    let scale = std.num.max(std.f64.abs(nx) * std.num.max(std.f64.abs(a[3]), std.f64.abs(b[3])),
+                            std.f64.abs(nz) * std.num.max(std.f64.abs(a[5]), std.f64.abs(b[5])))
+    if speed <= 16.0 * std.f64.EPSILON * scale { return 0.0 }
+    speed
+}
+
+/// Instantaneous response at contact. A separating or tangential pair gets no impulse.
+pub fn Pair.impact(p: Pair, a: [f64; 9], b: [f64; 9]) -> PairImpact fails { Problem } {
+    let distance = pair_validate(p, a, b)?
+    if distance - 2.0 * p.radius > p.tolerance() {
+        fail Problem { code: "gap", at: "centres", message: "Спершу обчисли стани в момент дотику через contact_time." }
+    }
+    let nx = (b[0] - a[0]) / distance
+    let nz = (b[2] - a[2]) / distance
+    let vx = a[3] - b[3]
+    let vz = a[5] - b[5]
+    let approach = pair_approach(a, b, distance)?
+    let hit = PairImpact { a, b, normal_impulse: 0.0, tangent_impulse: 0.0 }
+    if approach <= 0.0 { return hit }
+
+    // Relative surface velocity along t = (-nz, 0, nx) and Y.
+    let sideways = vz * nx - vx * nz
+    let side = sideways - p.radius * (a[7] + b[7])
+    let up = p.radius * ((a[8] + b[8]) * nx - (a[6] + b[6]) * nz)
+    let slip = pair_length(side, up)
+    if !std.f64.is_finite(slip) { fail pair_range("slip") }
+    // Work per unit mass. Coulomb friction cannot reverse the slip.
+    let normal = (0.5 * (1.0 + p.restitution)) * approach
+    let tangent = std.num.min(pair_mu(p.friction, slip) * normal, slip / 7.0)
+    let ratio = if slip > 0.0 { tangent / slip } else { 0.0 }
+    let along = side * ratio
+    let vertical = up * ratio
+    // Reconstruct around the centre of mass. At e=0 the final relative
+    // normal velocity is then zero without subtracting two large impulses.
+    let cx = 0.5 * (a[3] + b[3])
+    let cz = 0.5 * (a[5] + b[5])
+    let rebound = -0.5 * p.restitution * approach
+    let slide = 0.5 * sideways - along
+    let dx = nx * rebound - nz * slide
+    let dz = nz * rebound + nx * slide
+    hit.normal_impulse = p.mass * normal
+    hit.tangent_impulse = p.mass * tangent
+    hit.a[3] = cx + dx
+    hit.a[5] = cz + dz
+    hit.b[3] = cx - dx
+    hit.b[5] = cz - dz
+
+    // The cloth constrains vertical translation. Both torques have the
+    // same sign: the lever arm and the impulse both reverse on B.
+    let k = 2.5 / p.radius
+    let spin = [k * nz * vertical, k * along, -k * nx * vertical]
+    for i in 0u64..3 {
+        hit.a[6 + i] += spin[i]
+        hit.b[6 + i] += spin[i]
+    }
+    if !std.f64.is_finite(hit.normal_impulse) || !std.f64.is_finite(hit.tangent_impulse) {
+        fail pair_range("impulse")
+    }
+    for i in 3u64..9 {
+        if !std.f64.is_finite(hit.a[i]) || !std.f64.is_finite(hit.b[i]) { fail pair_range("result[$i]") }
+    }
+    hit
+}
+
+// Relative position q(t) = (x,z) + v t + h t² on a common interval
+// of constant accelerations. The contact equation |q|² - D² is quartic.
+@derive(Copy)
+priv struct PairArc {
+    x: f64, z: f64, vx: f64, vz: f64, hx: f64, hz: f64, diameter: f64
+}
+
+// Sign of the contact function (order 0) or one of its first three
+// derivatives. Evaluate from q instead of expanding the squared distance.
+priv fn PairArc.value(c: PairArc, order: u64, t: f64) -> f64 fails { Problem } {
+    let dx = c.vx + 2.0 * c.hx * t
+    let dz = c.vz + 2.0 * c.hz * t
+    let x = c.x + (c.vx + c.hx * t) * t
+    let z = c.z + (c.vz + c.hz * t) * t
+    let v = match order {
+        0 => pair_length(x, z) - c.diameter
+        1 => x * dx + z * dz
+        2 => dx * dx + dz * dz + 2.0 * (x * c.hx + z * c.hz)
+        _ => dx * c.hx + dz * c.hz
+    }
+    if !std.f64.is_finite(v) { fail pair_range("contact_time") }
+    v
+}
+
+// Each bracket contains one sign change. Keep the earlier endpoint and
+// stop at adjacent f64 times or after 80 halvings of the interval.
+priv fn PairArc.root(c: PairArc, order: u64, left: f64, right: f64) -> f64 fails { Problem } {
+    let lo = left
+    let hi = right
+    let positive = c.value(order, left)? > 0.0
+    for _ in 0u64..80 {
+        let mid = lo + (hi - lo) * 0.5
+        if mid == lo || mid == hi { break }
+        let value = c.value(order, mid)?
+        if value == 0.0 { return mid }
+        if (value > 0.0) == positive { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// First contact in [0, seconds]. End the interval at the first change
+/// of acceleration on either ball, then call again with the new states.
+pub fn Pair.contact_time(p: Pair, a: [f64; 9], b: [f64; 9], aa: [f64; 3], ab: [f64; 3],
+                         seconds: f64) -> Option<f64> fails { Problem } {
+    let distance = pair_validate(p, a, b)?
+    if !std.f64.is_finite(seconds) || seconds < 0.0 {
+        fail Problem { code: "time", at: "seconds", message: "Задай скінченну невід’ємну тривалість ділянки." }
+    }
+    for (name, acc) in [("aa", aa), ("ab", ab)] {
+        if !std.f64.is_finite(acc[0]) || acc[1] != 0.0 || !std.f64.is_finite(acc[2]) {
+            fail Problem { code: "acceleration", at: name.clone(), message: "Передай скінченне прискорення з нульовою компонентою Y." }
+        }
+    }
+    let arc = PairArc {
+        x: b[0] - a[0], z: b[2] - a[2], vx: b[3] - a[3], vz: b[5] - a[5],
+        hx: 0.5 * (ab[0] - aa[0]), hz: 0.5 * (ab[2] - aa[2]), diameter: 2.0 * p.radius
+    }
+    let touching = distance - arc.diameter <= p.tolerance()
+    if touching {
+        if pair_approach(a, b, distance)? > 0.0 { return .Some(0.0) }
+        if arc.hx == 0.0 && arc.hz == 0.0 { return .None }
+    }
+    if seconds == 0.0 { return .None }
+
+    // Each derivative splits the next lower order into monotone pieces.
+    // This also catches a pass all the way through between two clear endpoints.
+    let cuts: Vec<f64> = [0.0, seconds]
+    for order in [3u64, 2, 1] {
+        let next: Vec<f64> = [0.0]
+        let prev = arc.value(order, 0.0)?
+        for i in 1u64..cuts.len() {
+            let v = arc.value(order, cuts[i])?
+            if (prev < 0.0 && v > 0.0) || (prev > 0.0 && v < 0.0) {
+                next.push(arc.root(order, cuts[i-1], cuts[i])?)
+            }
+            if v == 0.0 && cuts[i] < seconds { next.push(cuts[i]) }
+            prev = v
+        }
+        next.push(seconds)
+        cuts = next
+    }
+    let gap = if touching { 0.0 } else { distance - arc.diameter }
+    for i in 1u64..cuts.len() {
+        let end_gap = arc.value(0, cuts[i])?
+        if gap > 0.0 && end_gap < 0.0 { return .Some(arc.root(0, cuts[i-1], cuts[i])?) }
+        if gap > 0.0 && end_gap <= p.tolerance() { return .Some(cuts[i]) }
+        if gap == 0.0 && end_gap < -p.tolerance() {
+            fail Problem { code: "sustained", at: "centres", message: "Без зближення в точці дотику прискорення притискає кулі. Розв’яжи тривалий контакт окремо." }
+        }
+        gap = end_gap
+    }
+    .None
+}
