@@ -113,9 +113,10 @@ priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
     out.push_u32_be(std.hash.crc32(body))
 }
 
-/// The square 8-bit gray or RGB PNG that Roblox asks for, whichever program wrote it. The host's
-/// own reader would do, but on macOS it also corrects gray for the display, and a reader that
-/// forgives a cut or damaged file would hide what Roblox then refuses.
+/// The square 8-bit gray or RGB PNG that Roblox asks for: a header, pixels and an empty end. The
+/// host's own reader would do, but on macOS it also corrects gray for the display. A reader that
+/// forgives would hide what Roblox refuses, and a block it skips could change the picture without
+/// changing a pixel, as `tRNS` does. So anything else is refused.
 pub fn read_png(file: [u8]) -> Option<Pixels> {
     if file.len() < 45 || file[0..8] != PNG { return .None }
     let px = be32(file, 16)
@@ -128,12 +129,10 @@ pub fn read_png(file: [u8]) -> Option<Pixels> {
         let end = at + 8 + be32(file, at)
         if end + 4 > file.len() || std.hash.crc32(file[at + 4..end]).to_u64() != be32(file, end) { return .None }
         let kind = file[at + 4..at + 8]
-        let head = kind == HEAD
-        if head != (at == 8) || (head && end != at + 21) { return .None }
-        if kind == DATA { packed.push_bytes(file[at + 8..end]) }
-        else if kind == LAST { ended = true }
-        // A capital letter marks a chunk that a reader must understand.
-        else if !head && kind[0] < 'a' { return .None }
+        if at == 8 { if kind != HEAD || end != at + 21 { return .None } }
+        else if kind == DATA { packed.push_bytes(file[at + 8..end]) }
+        else if kind == LAST && end == at + 8 { ended = true }
+        else { return .None }
         at = end + 4
     }
     let plain = file[24] == 8u8 && (file[25] == 0u8 || file[25] == 2u8) && file[26] == 0u8 && file[27] == 0u8 && file[28] == 0u8

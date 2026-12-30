@@ -77,27 +77,36 @@ priv fn Painted.welded(p: Painted) -> Painted {
     out
 }
 
+/// Scratch for `pick`: the last call that met a vertex, and the number the vertex got there. A fresh
+/// table for every group would cost a pass over the whole mesh each time.
+priv struct Met { call: u32 = 0u32, by: Vec<u32>, id: Vec<u32> }
+priv fn Painted.met(p: Painted) -> Met {
+    let n = p.mesh.positions.len()
+    Met { by: Vec.filled(n, 0u32), id: Vec.filled(n, 0u32) }
+}
+
 /// The chosen triangles with only the vertices that they use, in their first-seen order.
-priv fn Painted.pick(p: Painted, tris: [u32]) -> Painted {
+priv fn Painted.pick(p: Painted, tris: [u32], mut met: Met) -> Painted {
     let out = Painted {}
-    let remap: Vec<u32> = Vec.filled(p.mesh.positions.len(), 0xFFFF_FFFFu32)
+    met.call += 1u32
     out.mesh.indices.reserve(tris.len() * 3)
     for t in tris {
         for k in 0u64..3 {
             let v = p.mesh.indices[t.to_u64() * 3 + k].to_u64()
-            if remap[v] == 0xFFFF_FFFFu32 {
-                let id = out.vertex(p.mesh.positions[v], p.mesh.normals[v], p.color[v])
-                out.mesh.uvs[id.to_u64()] = p.mesh.uvs[v]
-                remap[v] = id
+            if met.by[v] != met.call {
+                met.by[v] = met.call
+                met.id[v] = out.vertex(p.mesh.positions[v], p.mesh.normals[v], p.color[v])
+                out.mesh.uvs[met.id[v].to_u64()] = p.mesh.uvs[v]
             }
-            out.mesh.indices.push(remap[v])
+            out.mesh.indices.push(met.id[v])
         }
     }
     out
 }
 
-/// The same triangles in groups that have one colour each, to about two 8-bit steps, with that
-/// colour. A triangle that blends colours counts by its middle.
+/// The same triangles in groups that shine alike, each with its mean colour. The channels of one
+/// group differ by 3 % at most, however strong the glow is, and black stays black. A triangle that
+/// blends colours counts by its middle.
 pub fn Painted.by_color(p: Painted) -> Vec<(bloodshot.V3, Painted)> {
     let slots: Map<u64, u64> = Map.new()
     let sums: Vec<bloodshot.V3> = []
@@ -105,18 +114,20 @@ pub fn Painted.by_color(p: Painted) -> Vec<(bloodshot.V3, Painted)> {
     for t in 0..p.triangles() {
         let c = bloodshot.v3(0.0, 0.0, 0.0)
         for k in 0u64..3 { c = c.add(p.color[p.mesh.indices[t * 3 + k].to_u64()].mul(1.0 / 3.0)) }
-        let key = (shade6(c.x) << 12u64) | (shade6(c.y) << 6u64) | shade6(c.z)
+        let key = (shade(c.x) << 26u64) | (shade(c.y) << 13u64) | shade(c.z)
         let slot = slots.get_cloned(key) ?? tris.len()
         if slot == tris.len() { slots.insert(key, slot); sums.push(bloodshot.v3(0.0, 0.0, 0.0)); tris.push([]) }
         sums[slot] = sums[slot].add(c)
         tris[slot].push(t.to_u32())
     }
     let out: Vec<(bloodshot.V3, Painted)> = []
-    for i in 0..tris.len() { out.push((sums[i].mul(1.0 / tris[i].len().to_f32()), p.pick(tris[i]))) }
+    let met = p.met()
+    for i in 0..tris.len() { out.push((sums[i].mul(1.0 / tris[i].len().to_f32()), p.pick(tris[i], mut met))) }
     out
 }
 
-priv fn shade6(x: f32) -> u64 { (srgb(x) * 63.0 + 0.5).to_u64() }
+/// The exponent and the first five bits of the mantissa: 32 steps for each doubling, and zero alone.
+priv fn shade(x: f32) -> u64 { (std.num.max(x, 0.0) + 0.0).to_bits().to_u64() >> 18u64 }
 
 pub fn Painted.append(mut p: Painted, more: Painted) {
     let base = p.mesh.positions.len().to_u32()
@@ -176,7 +187,8 @@ priv fn Painted.slim(p: Painted, error_m: f32, crease_deg: f32) -> Painted {
             .None => { regions.insert(a, next); next }
         })
     }
-    let flat = w.pick(even)
+    let met = w.met()
+    let flat = w.pick(even, mut met)
     let spec = bloodshot.DecimateSpec { target_tris: 1u32, crease_deg, max_error: .Some(error_m * error_m) }
     let cut = flat.mesh.decimated_with_sources(spec, region_of)
     if cut.sources.len() + blended.len() >= p.triangles() { return p.duplicate() }
@@ -194,7 +206,7 @@ priv fn Painted.slim(p: Painted, error_m: f32, crease_deg: f32) -> Painted {
         }
     }
     if out.triangles() > 0 { out.shade_like(p) }
-    if blended.len() > 0 { out.append(w.pick(blended)) }
+    if blended.len() > 0 { out.append(w.pick(blended, mut met)) }
     out
 }
 
@@ -213,7 +225,7 @@ priv fn Painted.shade_like(mut p: Painted, original: Painted) {
         if !(uses[v] > 0.0) { continue }
         // A step into the vertex's own faces, so a sharp edge asks the right side.
         let at = p.mesh.positions[v].mul(0.95).add(inner[v].mul(0.05 / uses[v]))
-        let hit: Option<Hit> = source.nearest(at, p.mesh.normals[v], p.color[v])
+        let hit: Option<Hit> = source.nearest(at, p.mesh.normals[v], .Some(p.color[v]))
         if hit is .Some(h) && h.normal.dot(p.mesh.normals[v]) > 0.0 { p.mesh.normals[v] = h.normal }
     }
 }
@@ -239,9 +251,10 @@ pub fn Painted.split(p: Painted, limit: u64) -> Vec<Painted> {
     }
     let groups: Vec<Vec<u32>> = []
     gather(units, centers, limit, mut groups)
+    let met = p.met()
     for g in mut groups {
         g.sort()
-        out.push(p.pick(g))
+        out.push(p.pick(g, mut met))
     }
     out
 }

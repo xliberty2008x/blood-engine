@@ -143,6 +143,42 @@ test "engine: the audit catches a spoiled part" {
         let restyled = good.clone()
         restyled.parts[3].look = 0
         assert judged(restyled, good, d, dir)?.has("wrong_material")
+
+        // Half a millionth of a metre high: no camera sees it, but a part may not vanish unnamed.
+        let hair = good.clone()
+        hair.parts.push(good.parts[3].clone())
+        let last = hair.parts.len() - 1
+        hair.parts[last].id = "hair"
+        hair.parts[last].mesh.indices.truncate(3)
+        for i in 0u64..3 {
+            let corner = [bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(0.5, 0.0000005, 0.0)][i]
+            hair.parts[last].mesh.positions[hair.parts[last].mesh.indices[i].to_u64()] = corner
+        }
+        assert judged(good, hair, d, dir)?.has("missing_part")
+        assert judged(hair, hair, d, dir)?.ok
+    }
+}
+
+test "engine: the audit catches a lamp that faces the other way" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("turned")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (d, w) = shelf(dir)?
+        // So far out that a millimetre is less than the rounding a coordinate is allowed.
+        d.roblox.studs_per_meter = 1.0
+        d.lights[0].at = [2000.0, 2.0, 1.0]
+        d.lights[0].kind = .Area { size: [1.0, 1.0], target: [2000.001, 2.0, 1.0] }
+        assert judged(w, w, d, dir)?.ok
+        let path = std.path.join(std.path.join(dir, "package"), "package.json")
+        let p = try { std.json.decode<PackageDoc>(std.sys.Fs.read_text(path)?)? } catch { _ => { assert false; return } }
+        for x in [1999.9995f64, 2000.0] {
+            p.lights[0].target[0] = x
+            std.sys.write_text(path, std.json.encode(p))?
+            let r = Report.new("audit")
+            w.audit(d, std.path.join(dir, "package"), mut r)?
+            assert failed(r, "aim_deg")
+            assert names(r, "lights[0].target")
+        }
     }
 }
 
@@ -291,22 +327,28 @@ test "engine: a PNG reads back, whichever program wrote it" {
         assert five.px == 5
         assert five.bytes == pixels
         assert read_png(file[0..80]).is_none()
-        // Cut after the pixels, a wrong checksum, and a chunk that no reader knows.
+        // Cut after the pixels, and a wrong checksum.
         assert read_png(file[0..file.len() - 12]).is_none()
         for i in [40u64, 60, file.len() - 1] {
             let bad = file.clone()
             bad[i] = bad[i] ^ 1u8
             assert read_png(bad).is_none()
         }
+        // Blocks that are no pixels: before them, instead of them, between them, after them. The
+        // first makes one gray see-through, and a reader that skips it would find the same pixels.
         let odd = Pixels { px: 2, channels: 1, bytes: [7u8, 250u8, 0u8, 31u8] }.png()
-        for kind in ["IDXX", "JDAT", "iDAT"] {
-            let bad: Vec<u8> = []
-            bad.push_bytes(odd[0..33])
-            let at = 33u64
-            let end = odd.len() - 12
-            png_chunk(mut bad, kind, odd[at + 8..end - 4])
-            bad.push_bytes(odd[end..odd.len()])
-            assert read_png(bad).is_none()
+        let pixels_end = odd.len() - 12
+        let body = odd[41..pixels_end - 4]
+        for (n, sound) in [(0u64, true), (1, false), (2, false), (3, false), (4, false), (5, false)] {
+            let made: Vec<u8> = []
+            made.push_bytes(odd[0..33])
+            if n == 1 { png_chunk(mut made, "tRNS", [0u8, 250u8]) }
+            png_chunk(mut made, if n == 2 { "iDAT" } else { "IDAT" }, body[0..5])
+            if n == 3 { png_chunk(mut made, "tEXt", ['k', 0u8, 'v']) }
+            png_chunk(mut made, "IDAT", body[5..body.len()])
+            if n == 4 { png_chunk(mut made, "tIME", [7u8, 234u8, 12u8, 30u8, 1u8, 2u8, 3u8]) }
+            png_chunk(mut made, "IEND", Vec.filled(if n == 5 { 1 } else { 0 }, 0u8))
+            assert read_png(made).is_some() == sound
         }
 
         // And the system reads ours.

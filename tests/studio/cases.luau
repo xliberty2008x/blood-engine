@@ -107,6 +107,8 @@ local function refused(what, code, forbidden)
 end
 studio.files["package.json"] = string.gsub(sound, doc.pieces[1].node, "BE99999_gone", 1)
 refused("a missing mesh", "missing_node")
+studio.files["package.json"] = string.gsub(sound, doc.pieces[2].node, doc.pieces[1].node, 1)
+refused("one mesh in two places", "duplicate_node")
 studio.files["package.json"] = string.gsub(sound, '"materials":%[.-%]', '"materials":[]', 1)
 refused("a piece without its material", "missing_material")
 studio.files["package.json"] = string.gsub(sound, '"triangles":(%d+)', '"triangles":1', 1)

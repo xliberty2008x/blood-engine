@@ -163,13 +163,17 @@ pub fn frame_stats(rgb: [u8]) -> FrameStats {
     FrameStats { mean: s.mean / n.to_f64(), clipped: s.clipped / n.to_f64(), crushed: s.crushed / n.to_f64() }
 }
 
-/// Noise of one frame, in 8-bit steps: two frames differing only in the seed, compared.
-pub fn frame_noise(a: [u8], b: [u8]) -> f64 {
+/// Noise of one frame, in 8-bit steps: two frames differing only in the seed, compared. Each brings
+/// noise of its own, so one has less than they differ by.
+pub fn frame_noise(a: [u8], b: [u8]) -> f64 { frame_distance(a, b) / std.f64.sqrt(2.0) }
+
+/// Root mean square difference of two frames, in 8-bit steps.
+pub fn frame_distance(a: [u8], b: [u8]) -> f64 {
     if a.len() != b.len() || a.len() == 0 { return 255.0 }
     let sum = 0.0f64
     for i in 0..a.len() {
         let d = a[i].to_f64() - b[i].to_f64()
         sum += d * d
     }
-    std.f64.sqrt(sum / a.len().to_f64() / 2.0)
+    std.f64.sqrt(sum / a.len().to_f64())
 }

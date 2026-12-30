@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""The guard must name every kind of private or unsafe file, and leave ordinary work alone."""
+"""The guard must name every kind of private or unsafe file, and leave ordinary work alone. Its hook
+must not push out the hooks that a clone already has."""
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
 
-GUARD = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "guard.py"
+SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+GUARD = SCRIPTS / "guard.py"
 JPEG = b"\xff\xd8\xff\xe0\x00\x04ab"
 PNG = b"\x89PNG\r\n\x1a\n"
 # Written in halves, so the guard does not trip over its own test.
@@ -70,8 +73,10 @@ def main():
             code, out = guard(*args)
             lines = out.splitlines()
             assert code == 1, out
+            assert "secrethouse" not in out.lower(), "the guard gives away what it hides"
             for path, what in want.items():
-                assert any(line.startswith(f"{path}: ") and what in line for line in lines), (args, path, what, out)
+                named = path.replace("secrethouse", "***")
+                assert any(line.startswith(f"{named}: ") and what in line for line in lines), (args, path, what, out)
         assert any(line.startswith("commit ") and "private word" in line for line in lines), out
 
         git("rm", "-q", "-r", *want)
@@ -79,7 +84,37 @@ def main():
         assert guard()[0] == 0
         assert guard("base")[0] == 1, "a deleted file is still in the history"
         assert guard("base", "base") == (0, "guard: 0 files, 0 commits, 0 problems\n")
+    hooks()
     print(f"ok {len(want) + 1} kinds of problems named")
+
+
+def hooks():
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    for own, path in ((False, ""), (True, ""), (False, "elsewhere")):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            def run(*args):
+                return subprocess.run(args, cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+            run("git", "init", "-q")
+            shutil.copytree(SCRIPTS / "hooks", root / "scripts" / "hooks")
+            if path:
+                run("git", "config", "core.hooksPath", path)
+            if own:
+                mine = root / ".git" / "hooks" / "pre-commit"
+                mine.parent.mkdir(exist_ok=True)
+                mine.write_text("#!/bin/sh\n")
+                mine.chmod(0o755)
+            for _ in range(2):
+                done = run(str(root / "scripts" / "hooks" / "install.sh"))
+                now = run("git", "config", "core.hooksPath").stdout.strip()
+                assert done.returncode == 0, done.stderr
+                if own or path:
+                    assert now == path and "nothing checks your commits" in done.stderr, (now, done.stderr)
+                    assert ("pre-commit" in done.stderr) == own, done.stderr
+                else:
+                    assert now == "scripts/hooks" and not done.stderr, (now, done.stderr)
 
 
 if __name__ == "__main__":

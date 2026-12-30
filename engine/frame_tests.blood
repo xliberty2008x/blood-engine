@@ -261,23 +261,31 @@ priv fn fine(rgb: [u8]) -> Vec<f64> {
     out
 }
 
-test "engine: sixteen rays show the same wood as a thousand" {
+test "engine: sixteen rays show the same wood and the same cloth as a thousand" {
     provide { bloodshot.FilmHost } {
-        let scene = r##"{"format":"blood.scene/1","name":"plank","materials":[{"id":"oak","recipe":"oak_quartersawn"},{"id":"wall","color":"#cccccc"}],
-"objects":[{"id":"plank","shape":{"kind":"box","size":[1,0.02,1]},"material":"oak"},
+        let scene = r##"{"format":"blood.scene/1","name":"plank","materials":[{"id":"top","recipe":"RECIPE"},{"id":"wall","color":"#cccccc"}],
+"objects":[{"id":"plank","shape":{"kind":"box","size":[1,0.02,1]},"material":"top"},
  {"id":"wall","shape":{"kind":"box","size":[1,1,0.02]},"at":[0,0.5,-0.5],"material":"wall"}],
-"lights":[{"id":"window","at":[0.6,0.4,0.2],"power":3,"kind":{"kind":"area","size":[0.3,0.3],"target":[0,0,0]}}],
-"cameras":[{"id":"front","eye":[0,0.16,0.1],"target":[0,0,0],"fov_deg":50}],
+"lights":[{"id":"window","at":[0.6,LAMP,0.2],"power":4,"kind":{"kind":"area","size":[0.3,0.3],"target":[0,0,0]}}],
+"cameras":[{"id":"front","eye":[0,EYE],"target":[0,0,0],"fov_deg":50}],
 "render":{"width":96,"height":54,"samples":16,"bounces":4}}"##
-        let few = Trial { scene: scene.clone() }.shoot("few")?
-        let many = Trial { scene, samples: 1024 }.shoot("many")?
-        let (a, b) = (fine(few), fine(many))
-        let (cross, own) = (0.0f64, 0.0f64)
-        for i in 0..a.len() { cross += a[i] * b[i]; own += b[i] * b[i] }
-        // The grain is one and a half steps deep here, so a blurred frame would lose it unnoticed.
-        assert std.f64.sqrt(own / b.len().to_f64()) > 1.2
-        assert std.f64.abs(cross / own - 1.0) < 0.12
-        assert frame_noise(few, many) < 1.0
+        // How deep the pattern of the thousand is, in steps, the share of it that may be lost, and
+        // how far the two frames may differ. Threads are finer than the grain of wood, so the camera
+        // is closer and the light lower. Bloodshot's own filter keeps a tenth of them.
+        for (recipe, eye, lamp, depth, lost, apart) in [
+            ("oak_quartersawn", "0.16,0.1", "0.4", 1.2f64, 0.12f64, 1.4f64)
+            ("linen_natural", "0.05,0.03", "0.16", 2.0, 0.25, 2.7)
+        ] {
+            let one = scene.replace("RECIPE", recipe).replace("EYE", eye).replace("LAMP", lamp)
+            let few = Trial { scene: one.clone() }.shoot("few")?
+            let many = Trial { scene: one, samples: 1024 }.shoot("many")?
+            let (a, b) = (fine(few), fine(many))
+            let (cross, own) = (0.0f64, 0.0f64)
+            for i in 0..a.len() { cross += a[i] * b[i]; own += b[i] * b[i] }
+            assert std.f64.sqrt(own / b.len().to_f64()) > depth
+            assert std.f64.abs(cross / own - 1.0) < lost
+            assert frame_distance(few, many) < apart
+        }
     }
 }
 
@@ -291,4 +299,5 @@ test "engine: frame numbers tell black, white and noise apart" {
     let grain = black.clone()
     for i in 0..grain.len() { if i % 2 == 0 { grain[i] = 10u8 } }
     assert std.f64.abs(frame_noise(black, grain) - 5.0) < 0.0001
+    assert std.f64.abs(frame_distance(black, grain) - std.f64.sqrt(50.0)) < 0.0001
 }

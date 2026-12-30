@@ -212,10 +212,14 @@ local function run()
 		if not hit then
 			finding("error", "missing_node", row.node, "the GLB files do not hold this node")
 			continue
+		elseif hit.placed then
+			finding("error", "duplicate_node", row.node, "package.json places this mesh twice, so another one is missing")
+			continue
 		elseif not surface then
 			finding("error", "missing_material", row.node, `package.json describes no material {row.material}`)
 			continue
 		end
+		hit.placed = true
 		local mesh, faces = buildMesh(hit.file.gltf, hit.file.bytes, hit.file.bin, hit.node)
 		local part = AssetService:CreateMeshPartAsync(Content.fromObject(mesh), {
 			CollisionFidelity = Enum.CollisionFidelity.Default,

@@ -71,12 +71,23 @@ def metadata(data):
     return found
 
 
+def patterns(words):
+    return TEXT + [("a private word", "(?i:" + re.escape(w) + ")") for w in words]
+
+
 def scan(text, words, where=None):
-    for what, pattern in TEXT + [("a private word", "(?i:" + re.escape(w) + ")") for w in words]:
+    for what, pattern in patterns(words):
         hit = re.search(pattern, text)
         if hit:
             # The text itself is not printed: the log of a check is public too.
             yield f"{what} in {where or 'line ' + str(text.count(chr(10), 0, hit.start()) + 1)}"
+
+
+def shown(path, words):
+    """The path as it may stand in a public log."""
+    for _, pattern in patterns(words):
+        path = re.sub(pattern, "***", path)
+    return path
 
 
 def problems(mode, path, data, words):
@@ -122,7 +133,7 @@ def main():
     rows = list(changed(commits) if len(sys.argv) > 1 else tracked())
     for mode, blob, path in rows:
         data = b"" if mode == "160000" else git("cat-file", "blob", blob)
-        found += [f"{path}: {p}" for p in problems(mode, path, data, words)]
+        found += [f"{shown(path, words)}: {p}" for p in problems(mode, path, data, words)]
     for line in found:
         print(line)
     note = "" if words else ", no private/words.txt"

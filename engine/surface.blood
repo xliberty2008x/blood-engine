@@ -8,6 +8,8 @@ pub struct Surface {
     corners: Vec<bloodshot.V3> = []
     normals: Vec<bloodshot.V3> = []
     colors: Vec<bloodshot.V3> = []
+    /// One per triangle: too thin to have a front.
+    thin: Vec<bool> = []
     order: Vec<u32> = []
     nodes: Vec<Branch> = []
 }
@@ -24,8 +26,8 @@ pub struct Spot { pub at: bloodshot.V3, pub normal: bloodshot.V3, pub color: blo
 
 pub fn Surface.triangles(s: Surface) -> u64 { s.corners.len() / 3 }
 
-/// Add a mesh, moved by `offset` and scaled by `scale`. Triangles thinner than a thousandth of a
-/// millimetre are dropped: nobody sees them, and rounding decides which way they face.
+/// Add a mesh, moved by `offset` and scaled by `scale`. Rounding decides which way a triangle
+/// thinner than a thousandth of a millimetre faces, so only its place counts.
 pub fn Surface.add(mut s: Surface, m: bloodshot.Mesh3D, color: [bloodshot.V3], offset: bloodshot.V3, scale: f32) {
     for t in 0..m.indices.len() / 3 {
         let i = [m.indices[t * 3].to_u64(), m.indices[t * 3 + 1].to_u64(), m.indices[t * 3 + 2].to_u64()]
@@ -33,7 +35,7 @@ pub fn Surface.add(mut s: Surface, m: bloodshot.Mesh3D, color: [bloodshot.V3], o
         let b = m.positions[i[1]].add(offset).mul(scale)
         let c = m.positions[i[2]].add(offset).mul(scale)
         let longest = std.num.max(b.sub(a).length(), std.num.max(c.sub(b).length(), a.sub(c).length()))
-        if !(b.sub(a).cross(c.sub(a)).length() > longest * 0.000001) { continue }
+        s.thin.push(!(b.sub(a).cross(c.sub(a)).length() > longest * 0.000001))
         s.corners.push(a)
         s.corners.push(b)
         s.corners.push(c)
@@ -101,8 +103,10 @@ const COLOR_REACH: f32 = 0.00002
 /// The wall of a shallow step may: the ground it stood on faces a right angle away.
 priv fn answers(face: bloodshot.V3, normal: bloodshot.V3) -> bool { face.dot(normal) > -0.5 * face.length() }
 
-/// The nearest point that does not face away from `normal`, a unit vector.
-pub fn Surface.nearest(s: Surface, p: bloodshot.V3, normal: bloodshot.V3, color: bloodshot.V3) -> Option<Hit> {
+/// The nearest point that does not face away from `normal`, a unit vector, or zero for any side.
+/// With a `color`, of two surfaces that lie on each other the one painted alike answers, and thin
+/// triangles do not, because their shading means nothing.
+pub fn Surface.nearest(s: Surface, p: bloodshot.V3, normal: bloodshot.V3, color: Option<bloodshot.V3>) -> Option<Hit> {
     // Kept as distance plus the colour's share, squared, so that branches compare without a root.
     let best = 1.0e30f32
     let distance = 0.0f32
@@ -128,11 +132,12 @@ pub fn Surface.nearest(s: Surface, p: bloodshot.V3, normal: bloodshot.V3, color:
             let a = s.corners[t]
             let b = s.corners[t + 1]
             let c = s.corners[t + 2]
-            if !answers(b.sub(a).cross(c.sub(a)), normal) { continue }
+            if s.thin[t / 3] { if color.is_some() { continue } }
+            else if !answers(b.sub(a).cross(c.sub(a)), normal) { continue }
             let w = closest_on_triangle(p, a, b, c)
             let q = a.mul(w.x).add(b.mul(w.y)).add(c.mul(w.z))
             let d = q.sub(p).length()
-            let far = d + s.blend(s.colors, t, w).sub(color).length() * COLOR_REACH
+            let far = if color is .Some(own) { d + s.blend(s.colors, t, w).sub(own).length() * COLOR_REACH } else { d }
             if far * far < best { best = far * far; distance = d; tri = t; bary = w }
         }
     }
@@ -154,7 +159,7 @@ priv fn Surface.within(s: Surface, p: bloodshot.V3, normal: bloodshot.V3, reach:
             let a = s.corners[t]
             let b = s.corners[t + 1]
             let c = s.corners[t + 2]
-            if !answers(b.sub(a).cross(c.sub(a)), normal) { continue }
+            if !s.thin[t / 3] && !answers(b.sub(a).cross(c.sub(a)), normal) { continue }
             let w = closest_on_triangle(p, a, b, c)
             if a.mul(w.x).add(b.mul(w.y)).add(c.mul(w.z)).sub(p).length() <= reach { return true }
         }
@@ -210,7 +215,8 @@ priv fn closest_on_triangle(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, c
     weights(1.0 - (vb + vc) / whole, vb / whole, vc / whole)
 }
 
-/// `n` points spread evenly over the area. The same surface always gives the same points.
+/// `n` points spread evenly over the area, so none on thin triangles. The same surface always gives
+/// the same points.
 pub fn Surface.spots(s: Surface, n: u64) -> Vec<Spot> {
     let out: Vec<Spot> = Vec.with_capacity(n)
     if s.triangles() == 0 || n == 0 { return out }
@@ -218,9 +224,10 @@ pub fn Surface.spots(s: Surface, n: u64) -> Vec<Spot> {
     let sum = 0.0f64
     for t in 0..s.triangles() {
         let a = s.corners[t * 3]
-        sum += s.corners[t * 3 + 1].sub(a).cross(s.corners[t * 3 + 2].sub(a)).length().to_f64()
+        if !s.thin[t] { sum += s.corners[t * 3 + 1].sub(a).cross(s.corners[t * 3 + 2].sub(a)).length().to_f64() }
         edge.push(sum)
     }
+    if !(sum > 0.0) { return out }
     let t = 0u64
     for i in 0..n {
         let want = (i.to_f64() + 0.5) / n.to_f64() * sum
@@ -268,7 +275,7 @@ const GONE_M: f32 = 1000.0
 
 priv fn Farthest.see(mut f: Farthest, b: Surface, p: bloodshot.V3, face: bloodshot.V3) {
     if b.within(p, face, f.distance) { return }
-    let hit: Option<Hit> = b.nearest(p, face, face)
+    let hit: Option<Hit> = b.nearest(p, face, .None)
     let d = if hit is .Some(h) { h.distance } else { GONE_M }
     if d > f.distance { f = Farthest { distance: d, at: p } }
 }
@@ -276,8 +283,8 @@ priv fn Farthest.see(mut f: Farthest, b: Surface, p: bloodshot.V3, face: bloodsh
 /// How far a surface may be left unmeasured: a centimetre, and less on a small thing.
 const GAP_M: f32 = 0.01
 
-/// Look at every corner and the middle of every triangle, and at rows of points across the large
-/// ones. A share of the points would miss a small thing beside a large one.
+/// Look at every corner and the middle of every triangle, and at rows of points across those longer
+/// than a gap. A share of the points would miss a small thing beside a large one.
 priv fn Surface.farthest_from(a: Surface, b: Surface) -> Farthest {
     let f = Farthest {}
     if a.nodes.len() == 0 { return f }
@@ -285,7 +292,8 @@ priv fn Surface.farthest_from(a: Surface, b: Surface) -> Farthest {
     for t in 0..a.triangles() {
         let p = [a.corners[t * 3], a.corners[t * 3 + 1], a.corners[t * 3 + 2]]
         let twice = p[1].sub(p[0]).cross(p[2].sub(p[0]))
-        let face = twice.unit()
+        let face = if a.thin[t] { bloodshot.v3(0.0, 0.0, 0.0) } else { twice.unit() }
+        f.see(b, p[0].add(p[1]).add(p[2]).mul(1.0 / 3.0), face)
         // The rows run along the longest side.
         let side = 0u64
         for i in 0u64..3 {
@@ -295,7 +303,8 @@ priv fn Surface.farthest_from(a: Surface, b: Surface) -> Farthest {
         let from = p[side]
         let along = p[(side + 1) % 3].sub(from)
         let up = p[(side + 2) % 3].sub(from)
-        let rows = std.f32.ceil(twice.length() / along.length() / gap).to_u64()
+        if along.length() <= gap { continue }
+        let rows = std.num.max(1, std.f32.ceil(twice.length() / along.length() / gap).to_u64())
         for i in 0..rows {
             let v = (i.to_f32() + 0.5) / rows.to_f32()
             let points = std.f32.ceil(along.length() * (1.0 - v) / gap).to_u64()
@@ -311,7 +320,7 @@ priv fn Surface.farthest_from(a: Surface, b: Surface) -> Farthest {
 priv fn Surface.drift(a: Surface, b: Surface, points: u64) -> Drift {
     let d = Drift { farthest: a.farthest_from(b) }
     for p in a.spots(points) {
-        let hit: Option<Hit> = b.nearest(p.at, p.normal, p.color)
+        let hit: Option<Hit> = b.nearest(p.at, p.normal, .Some(p.color))
         if hit is .Some(h) {
             d.turned_deg.push(std.f32.acos(std.f32.clamp(h.normal.dot(p.normal), -1.0, 1.0)) * (180.0 / std.f32.PI))
             let e = std.num.max(step(h.color.x, p.color.x), std.num.max(step(h.color.y, p.color.y), step(h.color.z, p.color.z)))

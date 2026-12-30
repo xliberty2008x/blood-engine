@@ -39,7 +39,7 @@ test "engine: each mistake has its own code" {
         ("[0,0,3]", "[0,0]", "bad_vector")
         ("\"power\":10", "\"power\":-1", "out_of_range")
         ("\"kind\":\"point\"", "\"kind\":\"area\",\"size\":[1,1],\"target\":[0,3,0]", "bad_vector")
-        ("\"target\":[0,0,0]", "\"target\":[0,0,3]", "bad_vector")
+        ("\"target\":[0,0,0]", "\"target\":[0,0,2.9995]", "bad_vector")
         ("\"target\":[0,0,0]", "\"target\":[0,0,0],\"focus_m\":0", "out_of_range")
         ("\"target\":[0,0,0]", "\"target\":[0,0,0],\"focus_m\":-1", "out_of_range")
         ("\"target\":[0,0,0]", "\"target\":[0,0,0],\"up\":[0,0,-5]", "bad_vector")

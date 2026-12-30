@@ -88,6 +88,31 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     w.check_maps(dir, mut r)?
 }
 
+/// Two coordinates may each be right to the last digit and still turn a lamp around, when it stands
+/// close to the point it faces. So the direction is held to a limit of its own.
+priv fn check_aims(want: PackageDoc, have: PackageDoc, mut r: Report) {
+    let aim = Held { name: "aim_deg", limit: 0.1 }
+    for i in 0..std.num.min(want.lights.len(), have.lights.len()) {
+        aim.see(turned_deg(want.lights[i].at, want.lights[i].target, have.lights[i].at, have.lights[i].target), "lights[$i].target")
+    }
+    for i in 0..std.num.min(want.cameras.len(), have.cameras.len()) {
+        aim.see(turned_deg(want.cameras[i].eye, want.cameras[i].target, have.cameras[i].eye, have.cameras[i].target), "cameras[$i].target")
+    }
+    aim.tell(mut r)
+}
+
+/// The angle between `from`-`to` and `from2`-`to2`. A bulb shines every way, so it cannot turn.
+priv fn turned_deg(from: [f64], to: [f64], from2: [f64], to2: [f64]) -> f64 {
+    if from.len() != 3 || to.len() != 3 || from2.len() != 3 || to2.len() != 3 { return 0.0 }
+    let a = [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
+    let b = [to2[0] - from2[0], to2[1] - from2[1], to2[2] - from2[2]]
+    let cross = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    let sine = std.f64.sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2])
+    if a[0] == 0.0 && a[1] == 0.0 && a[2] == 0.0 { return 0.0 }
+    if b[0] == 0.0 && b[1] == 0.0 && b[2] == 0.0 { return 180.0 }
+    std.f64.atan2(sine, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) * 180.0 / std.f64.PI
+}
+
 /// Read package.json. Whatever follows from the scene alone must stand there as the scene gives it.
 priv fn World.read_description(w: World, d: SceneDoc, dir: str, mut r: Report) -> Option<PackageDoc>
 needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -106,6 +131,7 @@ needs { std.sys.Fs } fails { std.sys.IoError } {
         let a = std.json.Doc.parse(std.json.encode(want))?
         let b = std.json.Doc.parse(text)?
         differ(a.root(), b.root(), "", mut apart)
+        check_aims(want, doc, mut r)
         doc
     } catch {
         bad => { r.error("json", bad.path() ?? "package.json", bad.format_in(text)); return .None }
@@ -215,7 +241,7 @@ priv fn World.check_maps(w: World, dir: str, mut r: Report) needs { std.sys.Fs }
             let file = l.map_file(kind)
             let want = l.map(kind)
             let .Some(have) = read_png(std.sys.Fs.read(std.path.join(dir, file))?) else {
-                r.error("bad_map", file, "not a square 8-bit gray or RGB PNG")
+                r.error("bad_map", file, "not the plain square 8-bit gray or RGB PNG that export writes")
                 continue
             }
             if have.px != want.px || have.channels != want.channels {

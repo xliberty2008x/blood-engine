@@ -11,6 +11,14 @@ logs="$(mktemp -d)"
 trap 'rm -rf "$logs"' EXIT
 
 blood_test() ( engine_toolchain; "$BLOOD" test "$@" )
+# Given a source file, Blood picks every test that reaches it and refuses half of Bloodshot on the
+# way. Given the names of the tests, it runs those.
+tests_in() {
+  local names=() name
+  while IFS= read -r name; do names+=("$name"); done < <(
+    awk '/^namespace / { space = $2 } /^test "/ { sub(/^test "/, ""); sub(/" *\{ *$/, ""); print space "." $0 }' "$1")
+  blood_test "${names[@]}"
+}
 denoiser() {
   local cc=(clang-19 -std=c23 -Wall -Werror -Wno-unused-function -I "$ROOT/src/linux" -I "$ROOT/src/linux/trace" -I "$ROOT/src/gpu")
   "${cc[@]}" -DSTUB -shared -fPIC "$REPO/tests/oidn_test.c" -o "$logs/stub.so" &&
@@ -29,10 +37,15 @@ part() { # name command...
   ( "${@:2}" ) > "$logs/$1.log" 2>&1 &
   pids+=($!)
 }
+# On an empty cache several test runs at once race to create its folder, and the loser does not
+# start. This one matches no test and creates it first.
+blood_test engine/scene_tests.blood -k "no test has this name" > /dev/null 2>&1
+
 part guard sh -c 'python3 "$0/scripts/guard.py" && python3 "$0/tests/guard_test.py"' "$REPO"
-for file in "$REPO"/engine/*_tests.blood; do
-  name="$(basename "$file" _tests.blood)"
-  part "$name" blood_test "engine/${name}_tests.blood"
+for file in "$REPO"/*/*.blood; do
+  grep -q '^test "' "$file" || continue
+  name="${file#"$REPO"/}" name="${name%.blood}" name="${name%_tests}" name="${name#engine/}"
+  part "${name//\//-}" tests_in "$file"
 done
 part patches blood_test src/geometry/io/mesh3d_extract_tests.blood src/geometry/mesh/decimate_tests.blood
 # macOS denoises with Bloodshot's own code.
