@@ -1,0 +1,129 @@
+namespace balls
+
+priv fn table() -> Cloth {
+    Cloth { radius: 0.034, gravity: 9.81, sliding: 0.2, rolling: 0.01, spin_decay: 10.0 }
+}
+
+priv fn close(actual: f64, expected: f64) {
+    assert std.f64.abs(actual - expected) <= 0.001 * std.f64.abs(expected)
+}
+
+priv fn centre(speed: f32, distance: f64, time: f64, after: f64, roll: f64) fails { Problem } {
+    let start: [f32; 9] = [0.0, 0.034, 0.0, speed, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let initial = table().sample(start, 0.0)?
+    let t = initial.slide_end ?? -1.0
+    close(t, time)
+    let rolling = table().sample(start, t)?
+    close(rolling.state[0].to_f64(), distance)
+    close(rolling.state[3].to_f64(), after)
+    close(rolling.state[8].to_f64(), -after / 0.034)
+    let stop = initial.roll_end ?? -1.0
+    let rest = table().sample(start, stop)?
+    close(rest.state[0].to_f64() - rolling.state[0].to_f64(), roll)
+    for i in 3u64..9 { assert rest.state[i] == 0.0 }
+    assert table().sample(start, stop + 100.0)?.state == rest.state
+}
+
+test "balls: centre strikes agree with all three rows of issue 18" {
+    centre(1.0, 0.1248, 0.1456, 0.7143, 2.600)?
+    centre(2.0, 0.4993, 0.2912, 1.4286, 10.402)?
+    centre(3.0, 1.1234, 0.4369, 2.1429, 23.404)?
+}
+
+priv fn simple() -> Cloth {
+    Cloth { radius: 0.5, gravity: 2.0, sliding: 1.0, rolling: 0.5, spin_decay: 2.0 }
+}
+
+test "balls: oblique slip changes direction before the straight rolling segment" {
+    // Initial slip (3, 4), so the acceleration is (-1.2, -1.6).
+    let start: [f32; 9] = [1.0, 0.5, -1.0, 3.0, 0.0, 0.0, -8.0, -5.0, 0.0]
+    let s = simple().sample(start, 0.25)?
+    assert s.state == [1.7125, 0.5, -1.05, 2.7, 0.0, -0.4, -6.0, -4.5, -1.5]
+    close(s.slide_end ?? -1.0, 5.0 / 7.0)
+    close(s.roll_end ?? -1.0, 22.0 / 7.0)
+    // At the transition v = (15, -8)/7. Halfway through rolling 3/4 of its path is covered.
+    let mid = simple().sample(start, 27.0 / 14.0)?.state
+    close(mid[0].to_f64(), 1877.0 / 392.0)
+    close(mid[2].to_f64(), -120.0 / 49.0)
+    close(mid[3].to_f64(), 15.0 / 14.0)
+    close(mid[5].to_f64(), -4.0 / 7.0)
+    assert mid[6] == 2.0 * mid[5] && mid[8] == -2.0 * mid[3]
+    let end = simple().sample(start, 10.0)?.state
+    close(end[0].to_f64(), 533.0 / 98.0)
+    close(end[2].to_f64(), -137.0 / 49.0)
+    for i in 3u64..9 { assert end[i] == 0.0 }
+}
+
+test "balls: topspin accelerates the centre and draw can reverse it" {
+    let start: [f32; 9] = [0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -16.0]
+    let top = simple().sample(start, 1.0)?
+    assert top.slide_end == .Some(1.0)
+    assert top.state[3] == 3.0 && top.state[0] == 2.0
+    start[8] = 12.0
+    let draw = simple().sample(start, 1.0)?
+    assert draw.state[3] == -1.0 && draw.state[0] == 0.0
+    assert simple().sample(start, 2.0)?.state[0] == -0.5
+}
+
+test "balls: initial rolling and signed spin have independent end times" {
+    let start: [f32; 9] = [0.0, 0.5, 0.0, 3.0, 0.0, 4.0, 8.0, 12.0, -6.0]
+    let s = simple().sample(start, 2.5)?
+    assert s.slide_end == .Some(0.0) && s.roll_end == .Some(5.0)
+    assert s.spin_end == .Some(6.0)
+    assert s.state == [5.625, 0.5, 7.5, 1.5, 0.0, 2.0, 4.0, 7.0, -3.0]
+    let still = simple().sample(start, 5.0)?.state
+    assert still == [7.5, 0.5, 10.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0]
+    still[7] = -2.0
+    assert simple().sample(still, 0.5)?.state[7] == -1.0
+    still[7] = 0.0
+    assert simple().sample(start, 6.0)?.state == still
+    assert simple().sample(still, 10.0)?.state == still
+}
+
+test "balls: zero friction preserves slip, rolling and vertical spin" {
+    let free = Cloth { sliding: 0.0, rolling: 0.0, spin_decay: 0.0, ..simple() }
+    let start: [f32; 9] = [0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, -3.0, 0.0]
+    let sliding = free.sample(start, 9.0)?
+    assert sliding.state == [9.0, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, -3.0, 0.0]
+    assert sliding.slide_end is .None && sliding.roll_end is .None && sliding.spin_end is .None
+    start[8] = -2.0
+    let rolling = free.sample(start, 9.0)?
+    assert rolling.slide_end == .Some(0.0) && rolling.roll_end is .None
+    assert rolling.state[0] == 9.0 && rolling.state[8] == -2.0
+}
+
+priv fn rejects(c: Cloth, start: [f32], t: f64, code: str, at: str) {
+    let .Err(e) = try c.sample(start, t) else { assert false; return }
+    assert e.code == code && e.at == at && e.message.len() > 0
+}
+
+test "balls: malformed input and overflow point to the field to fix" {
+    let s: [f32; 9] = [0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    rejects(simple(), s[0..8], 0.0, "length", "state")
+    rejects(simple(), s, -0.1, "time", "seconds")
+    rejects(simple(), s, std.f64.NAN, "time", "seconds")
+    rejects(Cloth { radius: 0.0, ..simple() }, s, 1.0, "radius", "radius")
+    rejects(Cloth { gravity: -1.0, ..simple() }, s, 1.0, "rate", "gravity")
+    rejects(Cloth { sliding: std.f32.NAN, ..simple() }, s, 1.0, "rate", "sliding")
+    rejects(Cloth { rolling: -0.1, ..simple() }, s, 1.0, "rate", "rolling")
+    rejects(Cloth { spin_decay: std.f32.INFINITY, ..simple() }, s, 1.0, "rate", "spin_decay")
+    rejects(Cloth { sliding: 0.0, ..simple() }, s, std.f64.MAX, "overflow", "result[0]")
+    s[4] = 1.0
+    rejects(simple(), s, 1.0, "vertical", "state[4]")
+    s[8] = std.f32.NAN
+    rejects(simple(), s, 1.0, "finite", "state[8]")
+}
+
+test "balls: equal inputs reproduce every bit, including at the transitions" {
+    let start: [f32; 9] = [-0.0, 0.034, 0.0, 1.25, 0.0, 2.5, 10.5, 30.0, -4.0]
+    let first = table().sample(start, 0.0)?
+    for i in 0u64..9 { assert start[i].to_bits() == first.state[i].to_bits() }
+    for t in [0.01f64, first.slide_end ?? -1.0, first.spin_end ?? -1.0, first.roll_end ?? -1.0] {
+        let a = table().sample(start, t)?
+        let b = table().sample(start, t)?
+        for i in 0u64..9 { assert a.state[i].to_bits() == b.state[i].to_bits() }
+        assert (a.slide_end ?? -1.0).to_bits() == (b.slide_end ?? -1.0).to_bits()
+        assert (a.roll_end ?? -1.0).to_bits() == (b.roll_end ?? -1.0).to_bits()
+        assert (a.spin_end ?? -1.0).to_bits() == (b.spin_end ?? -1.0).to_bits()
+    }
+}

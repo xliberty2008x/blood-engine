@@ -1,0 +1,126 @@
+namespace balls
+
+@derive(Show, std.Json)
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+/// SI units. Spin decay is the magnitude of the angular acceleration about Y.
+@derive(Copy)
+pub struct Cloth {
+    pub radius: f32
+    pub gravity: f32
+    pub sliding: f32
+    pub rolling: f32
+    pub spin_decay: f32
+}
+
+/// Absolute times from the input state. None means no finite end.
+pub struct Sample {
+    pub state: [f32; 9]
+    pub slide_end: Option<f64>
+    pub roll_end: Option<f64>
+    pub spin_end: Option<f64>
+}
+
+priv fn validate(c: Cloth, state: [f32], seconds: f64) fails { Problem } {
+    if state.len() != 9 {
+        fail Problem { code: "length", at: "state", message: "Передай три трійки xyz для положення, швидкості та обертання." }
+    }
+    for i in 0..state.len() {
+        if !std.f32.is_finite(state[i]) {
+            fail Problem { code: "finite", at: "state[$i]", message: "Заміни NaN або нескінченність скінченним числом." }
+        }
+    }
+    if state[4] != 0.0 {
+        fail Problem { code: "vertical", at: "state[4]", message: "Для руху по сукну задай нульову швидкість уздовж Y." }
+    }
+    if !std.f64.is_finite(seconds) || seconds < 0.0 {
+        fail Problem { code: "time", at: "seconds", message: "Передай скінченний невід’ємний час у секундах." }
+    }
+    if !std.f32.is_finite(c.radius) || c.radius <= 0.0 {
+        fail Problem { code: "radius", at: "radius", message: "Задай скінченний додатний радіус у метрах." }
+    }
+    for (name, value) in [
+        ("gravity", c.gravity), ("sliding", c.sliding),
+        ("rolling", c.rolling), ("spin_decay", c.spin_decay)
+    ] {
+        if !std.f32.is_finite(value) || value < 0.0 {
+            fail Problem { code: "rate", at: name.clone(), message: "Задай скінченне невід’ємне значення." }
+        }
+    }
+}
+
+priv fn duration(speed: f64, deceleration: f64) -> Option<f64> {
+    if speed == 0.0 { return .Some(0.0) }
+    if deceleration == 0.0 { return .None }
+    .Some(speed / deceleration)
+}
+
+/// Sample from the original position, velocity and angular velocity, each in xyz order.
+/// Solve only the intervals up to the requested time. Y spin decays through both.
+pub fn Cloth.sample(c: Cloth, state: [f32], seconds: f64) -> Sample fails { Problem } {
+    validate(c, state, seconds)?
+    let r = c.radius.to_f64()
+    let g = c.gravity.to_f64()
+    let vx = state[3].to_f64()
+    let vz = state[5].to_f64()
+    let wx = state[6].to_f64()
+    let wy = state[7].to_f64()
+    let wz = state[8].to_f64()
+
+    // Slip at the bottom point, v + ω × (0, −R, 0). The impulse changes
+    // rotational part 5/2 times as fast as the centre (I = 2mR²/5).
+    let ux = vx + r * wz
+    let uz = vz - r * wx
+    let slip = std.f64.sqrt(ux * ux + uz * uz)
+    let slide_end = duration(slip, 3.5 * c.sliding.to_f64() * g)
+    let slide = std.num.min(seconds, slide_end ?? seconds)
+    let fraction = if slide_end is .Some(t) && t > 0.0 { slide / t } else { 0.0 }
+    let dvx = -2.0 * ux * fraction / 7.0
+    let dvz = -2.0 * uz * fraction / 7.0
+    let x = state[0].to_f64() + (vx + 0.5 * dvx) * slide
+    let z = state[2].to_f64() + (vz + 0.5 * dvz) * slide
+    let out_vx = vx + dvx
+    let out_vz = vz + dvz
+    let out_wx = wx - 2.5 * dvz / r
+    let out_wz = wz + 2.5 * dvx / r
+
+    let roll_end: Option<f64> = .None
+    if slide_end is .Some(begin) {
+        // v − 2u/7 at the transition. Solve the second interval from this
+        // velocity even when the caller asks for a point before the transition.
+        let rx = (5.0 * vx - 2.0 * r * wz) / 7.0
+        let rz = (5.0 * vz + 2.0 * r * wx) / 7.0
+        let speed = std.f64.sqrt(rx * rx + rz * rz)
+        let span = duration(speed, c.rolling.to_f64() * g)
+        if span is .Some(dt) { roll_end = .Some(begin + dt) }
+        if seconds >= begin {
+            let elapsed = seconds - begin
+            let stopped = roll_end is .Some(end) && seconds >= end
+            let roll = if stopped { span ?? elapsed } else { elapsed }
+            let remaining = if stopped { 0.0 } else if span is .Some(dt) { 1.0 - roll / dt } else { 1.0 }
+            out_vx = rx * remaining
+            out_vz = rz * remaining
+            x += 0.5 * (rx + out_vx) * roll
+            z += 0.5 * (rz + out_vz) * roll
+            out_wx = out_vz / r
+            out_wz = -out_vx / r
+        }
+    }
+
+    let decay = c.spin_decay.to_f64()
+    let spin_end = duration(std.f64.abs(wy), decay)
+    let spin = if spin_end is .Some(end) && seconds >= end { 0.0 }
+               else if wy < 0.0 { wy + decay * seconds } else { wy - decay * seconds }
+    let result: [f32; 9] = [
+        x.to_f32(), state[1], z.to_f32(), out_vx.to_f32(), 0.0, out_vz.to_f32(),
+        out_wx.to_f32(), spin.to_f32(), out_wz.to_f32()
+    ]
+    for i in 0u64..9 {
+        // Adding zero displacement can erase the sign bit of an initial −0.
+        if seconds == 0.0 { result[i] = state[i] }
+        if !std.f32.is_finite(result[i]) {
+            fail Problem { code: "overflow", at: "result[$i]", message: "Результат поза межами f32. Перевір одиниці та масштаб вхідних даних." }
+        }
+    }
+    Sample { state: result, slide_end, roll_end, spin_end }
+}
