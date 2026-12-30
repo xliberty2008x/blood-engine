@@ -1,0 +1,105 @@
+namespace muscle
+
+// Five f32 values per path: rest length, length, excitation, rise and fall time.
+// Output pairs: activation at the end of the interval, radius / rest radius.
+pub fn advance(input: [f32], previous: [f32], dt: f32, mut output: [f32]) -> i32 {
+    if input.len()%5 != 0 || input.len()/5 != previous.len() || output.len() != previous.len()*2 {
+        return -1
+    }
+    if !std.f32.is_finite(dt) || dt < 0.0 { return -2 }
+
+    // Reject the whole step before writing even the first pair.
+    let limit = std.f32.MAX.to_f64()
+    for i in 0u64..previous.len() {
+        let j = 5*i
+        if !positive(input[j]) || !positive(input[j+1]) ||
+           !(input[j+2] >= 0.0 && input[j+2] <= 1.0) ||
+           !positive(input[j+3]) || !positive(input[j+4]) ||
+           !(previous[i] >= 0.0 && previous[i] <= 1.0) { return -2 }
+        if input[j].to_f64() > limit*limit*input[j+1].to_f64() { return -3 }
+    }
+
+    for i in 0u64..previous.len() {
+        let j = 5*i
+        let start = previous[i].to_f64()
+        let goal = input[j+2].to_f64()
+        // Retain tiny rises with expm1 and the tail of a long decay with exp.
+        let active = if goal > start {
+            start - (goal-start)*std.f64.expm1(-dt.to_f64()/input[j+3].to_f64())
+        } else {
+            goal + (start-goal)*std.f64.exp(-dt.to_f64()/input[j+4].to_f64())
+        }
+        output[2*i] = active.to_f32()
+        output[2*i+1] = std.f64.sqrt(input[j].to_f64()/input[j+1].to_f64()).to_f32()
+    }
+    1
+}
+
+@export("muscle_step")
+pub fn ffi_advance(input: [f32], previous: [f32], dt: f32, mut output: [f32]) -> i32 {
+    advance(input, previous, dt, mut output)
+}
+
+test "activation: one rise time and half a release time, independent paths" {
+    let paths = [8.0f32,2.0,1.0,1.0,2.0, 2.0,8.0,0.0,1.0,2.0]
+    let prior = [0.0f32,1.0]
+    let out = [0.0f32; 4]
+    assert advance(paths, prior, 1.0, mut out) == 1
+    // 1 - 1/e, 1/sqrt(e). Halving the length twice doubles the radius.
+    assert std.f32.abs(out[0]-0.63212056) < 0.000001
+    assert std.f32.abs(out[2]-0.60653066) < 0.000001
+    assert out[1] == 2.0 && out[3] == 0.5
+    let half = [0.0f32; 4]
+    for dt in [0.5f32, 0.5] {
+        assert advance(paths, prior, dt, mut half) == 1
+        prior[0] = half[0]
+        prior[1] = half[2]
+    }
+    for i in 0u64..4 { assert std.f32.abs(half[i]-out[i]) < 0.000001 }
+}
+
+test "activation: current length sets the scale even at zero elapsed time" {
+    let paths = [5.0f32,4.0,0.8,0.5,1.0]
+    let out = [0.0f32; 2]
+    assert advance(paths, [0.25f32], 0.0, mut out) == 1
+    assert out[0] == 0.25
+    assert std.f32.abs(out[1]*out[1]*4.0-5.0) < 0.000001
+    let scale = out[1]
+    assert advance(paths, [0.25f32], 100.0, mut out) == 1
+    assert out[0] == 0.8 && out[1] == scale
+}
+
+test "activation: retain tiny positive changes and avoid intermediate overflow" {
+    let out = [0.0f32; 2]
+    let tiny = 1.0e-20f32
+    let paths = [std.f32.MAX,tiny,1.0,1.0,1.0]
+    assert advance(paths, [0.0f32], tiny, mut out) == 1
+    assert out[0] == tiny && std.f32.is_finite(out[1]) && out[1] > 1.0
+    paths[2] = 0.0
+    assert advance(paths, [1.0f32], 50.0, mut out) == 1
+    assert out[0] > 1.92e-22f32 && out[0] < 1.94e-22f32
+    paths[1] = tiny*tiny
+    assert advance(paths, [1.0f32], 1.0, mut out) == -3
+}
+
+test "activation: invalid rows leave the entire output unchanged" {
+    let paths = [1.0f32; 10]
+    let prior = [1.0f32; 2]
+    let out = [7.0f32; 4]
+    assert advance(prior, prior, 1.0, mut out) == -1
+    assert advance(paths, [1.0f32], 1.0, mut out) == -1
+    let short = [7.0f32; 3]
+    assert advance(paths, prior, 1.0, mut short) == -1
+    assert advance(paths, prior, -1.0, mut out) == -2
+    assert advance(paths, prior, std.f32.NAN, mut out) == -2
+    for i in 5u64..10 {
+        paths[i] = if i == 7 { 1.1f32 } else { 0.0f32 }
+        assert advance(paths, prior, 1.0, mut out) == -2
+        paths[i] = std.f32.NAN
+        assert advance(paths, prior, 1.0, mut out) == -2
+        paths[i] = 1.0
+    }
+    prior[1] = std.f32.INFINITY
+    assert advance(paths, prior, 1.0, mut out) == -2
+    for value in out { assert value == 7.0 }
+}

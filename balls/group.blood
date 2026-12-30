@@ -1,0 +1,161 @@
+namespace balls
+
+// Balls closer than their own compression react together. Resolving them
+// pair by pair sends nearly all momentum to the far corners of a rack.
+// Here the contacts overlap in time as stiff springs: Hertz force
+// K δ^1.5 with damping proportional to δ^0.25, which gives the same
+// restitution at every speed. Centres move by less than a compression
+// or two, so only velocities and spins are carried back to the caller.
+
+priv fn quarter(x: f64) -> f64 { std.f64.sqrt(std.f64.sqrt(x)) }
+
+// ln x for 0 < x <= 1 from 2·atanh((x-1)/(x+1)) after halving into [1/2, 1].
+priv fn log01(x: f64) -> f64 {
+    let y = x
+    let twos = 0.0f64
+    while y < 0.5 { y *= 2.0; twos += 1.0 }
+    let z = (y - 1.0) / (y + 1.0)
+    let sum = 0.0f64
+    for i in 0u64..14 { sum = 1.0/(27 - 2*i).to_f64() + z*z*sum }
+    2.0*z*sum - twos*0.6931471805599453
+}
+
+// Greatest compression of two free balls closing at v.
+priv fn compression(s: Shot, v: f64) -> f64 {
+    let x = 0.625 * s.pair.mass * v * v / s.stiffness
+    // x^0.4 = sqrt(x)^0.8, by Newton on y^5 = x².
+    let y = std.f64.sqrt(quarter(x) * std.f64.sqrt(quarter(x)))
+    if y == 0.0 { return 0.0 }
+    for _ in 0u64..40 {
+        let q = y*y*y*y
+        let next = y - (y*q - x*x) / (5.0*q)
+        if std.f64.abs(next - y) <= 1e-15*y { break }
+        y = next
+    }
+    y
+}
+
+@derive(Copy)
+priv struct Link { a: u64, b: u64, seen: bool }
+
+/// True when a third ball stood within reach and the whole group was solved.
+priv fn group(s: Shot, i: u64, j: u64, cue_id: u64, time: f64, gone: Vec<Option<f64>>,
+              mut states: Vec<[f64; 9]>, mut events: Vec<ShotEvent>) -> bool {
+    let r = s.pair.radius
+    let nx = states[j][0] - states[i][0]
+    let nz = states[j][2] - states[i][2]
+    let l = pair_length(nx, nz)
+    let v = ((states[i][3]-states[j][3])*nx + (states[i][5]-states[j][5])*nz) / l
+    if !(v > 1e-6) { return false }
+    let deep = compression(s, v)
+    let reach = 1.5 * deep
+    // Members chained to the first pair by gaps within reach.
+    let inside: Vec<bool> = []
+    for _ in 0..states.len() { inside.push(false) }
+    inside[i] = true
+    inside[j] = true
+    let queue: Vec<u64> = [i, j]
+    let at = 0u64
+    while at < queue.len() {
+        let a = queue[at]
+        at += 1
+        for b in 0..states.len() {
+            if inside[b] || (gone.len() > 0 && gone[b] is .Some(_)) { continue }
+            if pair_length(states[a][0]-states[b][0], states[a][2]-states[b][2]) - 2.0*r > reach { continue }
+            inside[b] = true
+            queue.push(b)
+        }
+    }
+    if queue.len() < 3 { return false }
+
+    let links: Vec<Link> = []
+    for x in 0..queue.len() {
+        for y in x+1..queue.len() {
+            let a = queue[x]
+            let b = queue[y]
+            if pair_length(states[a][0]-states[b][0], states[a][2]-states[b][2]) < 2.0*r + 20.0*deep {
+                links.push(Link { a, b, seen: false })
+            }
+        }
+    }
+    let work = states.clone()
+    let hits: Vec<ShotEvent> = []
+    // One contact of the fastest pair lasts about 2.94 δ/v.
+    let h = 2.94 * deep / v / 150.0
+    let e = s.pair.restitution
+    let ln = if e > 1e-6 { log01(e) } else { -14.0f64 }
+    let ratio = -ln / std.f64.sqrt(ln*ln + std.f64.PI*std.f64.PI)
+    let damp = 2.23606797749979 * ratio * std.f64.sqrt(0.5 * s.pair.mass * s.stiffness)
+    let d = 2.0 * r
+    for n in 0u64..40000 {
+        let push: Vec<[f64; 5]> = []
+        for _ in 0..work.len() { push.push([0.0, 0.0, 0.0, 0.0, 0.0]) }
+        let busy = false
+        for k in 0..links.len() {
+            let a = links[k].a
+            let b = links[k].b
+            let x = work[b][0] - work[a][0]
+            let z = work[b][2] - work[a][2]
+            let far = x*x + z*z
+            let dist = std.f64.sqrt(far)
+            let ux = x / dist
+            let uz = z / dist
+            let vx = work[a][3] - work[b][3]
+            let vz = work[a][5] - work[b][5]
+            let closing = vx*ux + vz*uz
+            let over = d - dist
+            if over <= 0.0 {
+                // Contacts due within a few steps still belong to this impact.
+                if closing > 0.0 && -over < closing * h * 20.0 { busy = true }
+                continue
+            }
+            busy = true
+            if !links[k].seen && closing > 0.0 {
+                links[k].seen = true
+                let id = if b == cue_id { b } else { a }
+                let state = work[id]
+                state[0] = states[id][0]
+                state[2] = states[id][2]
+                hits.push(ShotEvent { time, id, kind: .Hit(if b == cue_id { a } else { b }), state })
+            }
+            let root = std.f64.sqrt(over)
+            let force = std.num.max(0.0f64, s.stiffness*over*root + damp*std.f64.sqrt(root)*closing)
+            let normal = force * h / s.pair.mass
+            let sideways = vz*ux - vx*uz
+            let side = sideways - r*(work[a][7] + work[b][7])
+            let up = r*((work[a][8] + work[b][8])*ux - (work[a][6] + work[b][6])*uz)
+            let slip = pair_length(side, up)
+            let tangent = std.num.min(pair_mu(s.pair.friction, slip)*normal, slip/7.0)
+            let share = if slip > 0.0 { tangent/slip } else { 0.0 }
+            let along = side*share
+            let vertical = up*share
+            let gx = normal*ux - along*uz
+            let gz = normal*uz + along*ux
+            let q = 2.5 / r
+            push[a][0] -= gx
+            push[a][1] -= gz
+            push[b][0] += gx
+            push[b][1] += gz
+            for m in [a, b] {
+                push[m][2] += q*uz*vertical
+                push[m][3] += q*along
+                push[m][4] -= q*ux*vertical
+            }
+        }
+        if !busy {
+            for m in queue { for k in 3u64..9 { states[m][k] = work[m][k] } }
+            for hit in hits { record(mut events, move hit) }
+            return true
+        }
+        for m in queue {
+            work[m][3] += push[m][0]
+            work[m][5] += push[m][1]
+            work[m][6] += push[m][2]
+            work[m][7] += push[m][3]
+            work[m][8] += push[m][4]
+            work[m][0] += work[m][3]*h
+            work[m][2] += work[m][5]*h
+        }
+    }
+    false
+}

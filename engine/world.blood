@@ -270,6 +270,8 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
         worn.push(if k is .Some(j) { files[j].body } else { .None })
         opened.push(k)
     }
+    // What a missing file would have brought is not worth a finding of its own.
+    for k in opened { if k.is_none() { return w } }
     w.motion = Motion.plan(d, bodies, worn, mut r)
     if r.ok { w.motion.review(d, mut r) }
     let actors = 0u64

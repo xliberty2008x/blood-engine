@@ -1,0 +1,156 @@
+// How much of the lamp a point sees past spheres and boxes. No shadow map, no random samples.
+// The lamp is cut into strips along X. On a strip both the light and the shadow of a convex
+// thing have closed forms, across the strip a box edge gives its covered share.
+@group(0) @binding(1) var<storage, read> blockers: array<vec4f>;
+// Spheres first, then centre and half sizes of boxes, then colour and material of each in the same order.
+fn boxes_after(spheres: u32) -> u32 { return (arrayLength(&blockers) - 3u * spheres) / 4u; }
+
+const NEAR = 8; // blockers that can shade one point at once
+
+// Integral of (a + b x) / (x x + r2)^2, the light of a strip on a tilted surface.
+fn strip(x: f32, r2: f32, a: f32, b: f32) -> f32 {
+  let r = sqrt(r2);
+  let q = 1.0 / (x * x + r2);
+  return a * (x * q + atan(x / r) / r) / (2.0 * r2) - 0.5 * b * q;
+}
+
+struct Cut { start: f32, to: f32, share: f32 } // part of the strip in shade, share of its width
+const CLEAR = Cut(0.0, 0.0, 0.0);
+
+// c is the centre from the point, the strip runs at height h and depth z.
+fn sphere_cut(c: vec3f, n: vec3f, radius: f32, h: f32, z: f32) -> Cut {
+  let far = dot(c, c) - radius * radius;
+  if (far <= 1e-4 * radius * radius) {
+    // Either the surface of the sphere itself or a surface that it touches.
+    if (dot(c, n) > 0.0) { return Cut(-1e9, 1e9, 1.0); }
+    return CLEAR;
+  }
+  let r2 = h * h + z * z;
+  let m = c.y * h + c.z * z;
+  // Tangent rays satisfy (c.x x + m)^2 = far (x x + r2).
+  let q2 = c.x * c.x - far;
+  let q1 = c.x * m;
+  let q0 = m * m - far * r2;
+  let disc = q1 * q1 - q2 * q0;
+  if (disc <= 0.0) { return CLEAR; }
+  // Roots without subtracting close numbers when the rim points along the lamp.
+  let w = -(q1 + select(-1.0, 1.0, q1 >= 0.0) * sqrt(disc));
+  let one = w / select(q2, 1e-12, abs(q2) < 1e-12);
+  let two = q0 / select(w, 1e-12, abs(w) < 1e-12);
+  let low = min(one, two);
+  let high = max(one, two);
+  if (q2 < 0.0) {
+    if (0.5 * (low + high) * c.x + m <= 0.0) { return CLEAR; } // behind the point
+    return Cut(low, high, 1.0);
+  }
+  if (c.x > 0.0) { return Cut(high, 1e9, 1.0); }
+  return Cut(-1e9, low, 1.0);
+}
+
+fn box_cut(c: vec3f, half: vec3f, h: f32, z: f32, width: f32) -> Cut {
+  let low = c - half;
+  let high = c + half;
+  let y0 = max(low.y, 1e-5);
+  let y1 = min(high.y, h);
+  if (y1 <= y0) { return CLEAR; }
+  // Shadow of the YZ side on the lamp plane, then the part of the strip under it.
+  let a = min(low.z / y0, low.z / y1) * h;
+  let b = max(high.z / y0, high.z / y1) * h;
+  let start = max(a, z - 0.5 * width);
+  let to = min(b, z + 0.5 * width);
+  if (to <= start) { return CLEAR; }
+  // Heights at which the ray to the middle of that part is inside the side.
+  let s = 0.5 * (start + to) / h;
+  var u = y0;
+  var v = y1;
+  if (abs(s) > 1e-6) {
+    u = max(u, min(low.z / s, high.z / s));
+    v = min(v, max(low.z / s, high.z / s));
+  }
+  if (v <= u) { return CLEAR; }
+  return Cut(min(low.x / u, low.x / v) * h, max(high.x / u, high.x / v) * h, (to - start) / width);
+}
+
+// Share of the lamp's light on a matte surface that arrives, from 0 to 1.
+fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
+  let h = lamp.at.y - p.y;
+  if (h <= 0.0) { return 1.0; }
+  let boxes = boxes_after(spheres);
+  // Keep only the blockers that some ray to the lamp can meet. At the height of its centre
+  // such a ray passes within the radius times the slant of the longest ray.
+  let away = lamp.at - p;
+  let slant = length(vec3f(abs(away.xz) + lamp.half, h).xzy) / h;
+  var close: array<u32, NEAR>;
+  var kept = 0u;
+  for (var i = 0u; i < spheres + boxes && kept < NEAR; i++) {
+    let k = select(spheres + 2u * (i - spheres), i, i < spheres);
+    let c = blockers[k].xyz - p;
+    let half = select(blockers[k + 1u].xyz, blockers[k].www, i < spheres);
+    let size = select(length(half), half.x, i < spheres);
+    let t = clamp(c.y / h, 0.0, 1.0);
+    if (c.y + half.y <= 1e-5 || any(abs(c.xz - t * away.xz) > t * lamp.half + size * slant)) { continue; }
+    close[kept] = i;
+    kept++;
+  }
+  if (kept == 0u) { return 1.0; }
+  let step = 2.0 * lamp.half.y / f32(strips);
+  let middle = lamp.at.x - p.x;
+  var whole = 0.0;
+  var shade = 0.0;
+  for (var s = 0u; s < strips; s++) {
+    let z = lamp.at.z - p.z - lamp.half.y + (f32(s) + 0.5) * step;
+    let r2 = h * h + z * z;
+    let a = n.y * h + n.z * z;
+    // Only the part above the horizon of the surface gives light.
+    var start = middle - lamp.half.x;
+    var to = middle + lamp.half.x;
+    if (n.x > 1e-5) { start = max(start, -a / n.x); } else if (n.x < -1e-5) { to = min(to, -a / n.x); } else if (a <= 0.0) { continue; }
+    if (to <= start) { continue; }
+    var cuts: array<Cut, NEAR>;
+    var found = 0;
+    for (var j = 0u; j < kept; j++) {
+      let i = close[j];
+      var cut: Cut;
+      if (i < spheres) {
+        let ball = blockers[i];
+        cut = sphere_cut(ball.xyz - p, n, ball.w, h, z);
+      } else {
+        let k = spheres + 2u * (i - spheres);
+        cut = box_cut(blockers[k].xyz - p, blockers[k + 1u].xyz, h, z, step);
+      }
+      cut.start = max(cut.start, start);
+      cut.to = min(cut.to, to);
+      if (cut.to <= cut.start || cut.share <= 0.0) { continue; }
+      // In order of their start, so that overlapping shadows count once.
+      var at = found;
+      for (; at > 0 && cuts[at - 1].start > cut.start; at--) { cuts[at] = cuts[at - 1]; }
+      cuts[at] = cut;
+      found++;
+    }
+    whole += strip(to, r2, a, n.x) - strip(start, r2, a, n.x);
+    var done = start;
+    for (var i = 0; i < found; i++) {
+      let begin = max(cuts[i].start, done);
+      if (cuts[i].to <= begin) { continue; }
+      shade += cuts[i].share * (strip(cuts[i].to, r2, a, n.x) - strip(begin, r2, a, n.x));
+      done = cuts[i].to;
+    }
+  }
+  if (whole <= 0.0) { return 1.0; }
+  return clamp(1.0 - shade / whole, 0.0, 1.0);
+}
+
+// The glare looks at the part of the lamp around the mirror direction, wider on a rough surface.
+fn glare_seen(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, roughness: f32, spheres: u32) -> f32 {
+  let r = reflect(-v, n);
+  let h = lamp.at.y - p.y;
+  let way = h / max(r.y, 0.05);
+  let low = lamp.at.xz - lamp.half;
+  let high = lamp.at.xz + lamp.half;
+  let spread = vec2f(max(roughness * roughness, 0.002) * way);
+  let aim = clamp(p.xz + r.xz * way, low, high);
+  let start = max(aim - spread, low);
+  let to = min(aim + spread, high);
+  let part = Lamp(vec3f(0.5 * (start.x + to.x), lamp.at.y, 0.5 * (start.y + to.y)), max(0.5 * (to - start), vec2f(1e-4)));
+  return lamp_seen(part, p, n, spheres, 3u);
+}
