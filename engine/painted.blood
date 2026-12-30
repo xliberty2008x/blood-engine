@@ -1,0 +1,344 @@
+/// Painted triangles: simplify and cut them without moving a colour edge. Roblox takes at most
+/// 20,000 triangles in one mesh and reads one colour per vertex, so both must survive together.
+namespace engine
+
+pub struct Painted {
+    pub mesh: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    /// Linear colour per vertex, as many as `mesh.positions`.
+    pub color: Vec<bloodshot.V3> = []
+}
+
+const SHRINK: f32 = 0.7
+
+pub fn Painted.triangles(p: Painted) -> u64 { p.mesh.indices.len() / 3 }
+
+pub fn Painted.duplicate(p: Painted) -> Painted {
+    let m = bloodshot.Mesh3D {}
+    m.positions = p.mesh.positions.clone()
+    m.normals = p.mesh.normals.clone()
+    m.uvs = p.mesh.uvs.clone()
+    m.indices = p.mesh.indices.clone()
+    Painted { mesh: m, color: p.color.clone() }
+}
+
+pub fn Painted.vertex(mut p: Painted, at: bloodshot.V3, normal: bloodshot.V3, color: bloodshot.V3) -> u32 {
+    let id = p.mesh.positions.len().to_u32()
+    p.mesh.vertex(at, normal, 0.0, 0.0)
+    p.color.push(color)
+    id
+}
+
+/// One place in space, compared bit by bit. `paint` separates colours that meet there.
+@derive(Copy, Eq, Hash)
+priv struct Corner { x: u32, y: u32, z: u32, paint: u64 }
+
+// Adding zero turns -0.0 into 0.0, so both land on one key.
+priv fn corner(p: bloodshot.V3, paint: u64) -> Corner {
+    Corner { x: (p.x + 0.0).to_bits(), y: (p.y + 0.0).to_bits(), z: (p.z + 0.0).to_bits(), paint }
+}
+
+priv fn unit16(x: f32) -> u64 { (std.f32.clamp(x, 0.0, 1.0) * 65535.0 + 0.5).to_u64() }
+
+/// Colour at 16 bits a channel, the precision that the file keeps.
+priv fn paint_bits(c: bloodshot.V3) -> u64 {
+    (unit16(c.x) << 32u64) | (unit16(c.y) << 16u64) | unit16(c.z)
+}
+
+/// Merge vertices that share a place and a colour. Without this every flat-shaded triangle is an
+/// island, and the simplifier must treat each of its edges as a border.
+priv fn Painted.welded(p: Painted) -> Painted {
+    let out = Painted {}
+    let ids: Map<Corner, u32> = Map.new()
+    let n = p.mesh.positions.len()
+    let remap = Vec.with_capacity<u32>(n)
+    for i in 0..n {
+        let key = corner(p.mesh.positions[i], paint_bits(p.color[i]))
+        let id = match ids.get_cloned(key) {
+            .Some(known) => known
+            .None => {
+                let fresh = out.vertex(p.mesh.positions[i], bloodshot.v3(0.0, 0.0, 0.0), p.color[i])
+                ids.insert(key, fresh)
+                fresh
+            }
+        }
+        out.mesh.normals[id.to_u64()] = out.mesh.normals[id.to_u64()].add(p.mesh.normals[i])
+        remap.push(id)
+    }
+    for v in mut out.mesh.normals { v = v.unit() }
+    for t in 0..p.triangles() {
+        let a = remap[p.mesh.indices[t * 3].to_u64()]
+        let b = remap[p.mesh.indices[t * 3 + 1].to_u64()]
+        let c = remap[p.mesh.indices[t * 3 + 2].to_u64()]
+        if a == b || b == c || a == c { continue }
+        out.mesh.indices.push(a)
+        out.mesh.indices.push(b)
+        out.mesh.indices.push(c)
+    }
+    out
+}
+
+/// Scratch for `pick`: the last call that met a vertex, and the number the vertex got there. A fresh
+/// table for every group would cost a pass over the whole mesh each time.
+priv struct Met { call: u32 = 0u32, by: Vec<u32>, id: Vec<u32> }
+priv fn Painted.met(p: Painted) -> Met {
+    let n = p.mesh.positions.len()
+    Met { by: Vec.filled(n, 0u32), id: Vec.filled(n, 0u32) }
+}
+
+/// The chosen triangles with only the vertices that they use, in their first-seen order.
+priv fn Painted.pick(p: Painted, tris: [u32], mut met: Met) -> Painted {
+    let out = Painted {}
+    met.call += 1u32
+    out.mesh.indices.reserve(tris.len() * 3)
+    for t in tris {
+        for k in 0u64..3 {
+            let v = p.mesh.indices[t.to_u64() * 3 + k].to_u64()
+            if met.by[v] != met.call {
+                met.by[v] = met.call
+                met.id[v] = out.vertex(p.mesh.positions[v], p.mesh.normals[v], p.color[v])
+                out.mesh.uvs[met.id[v].to_u64()] = p.mesh.uvs[v]
+            }
+            out.mesh.indices.push(met.id[v])
+        }
+    }
+    out
+}
+
+/// The same triangles in groups that shine alike, each with its mean colour. The channels of one
+/// group differ by a 32nd at most, however strong the glow is, and black stays black. A triangle that
+/// blends colours counts by its middle.
+pub fn Painted.by_color(p: Painted) -> Vec<(bloodshot.V3, Painted)> {
+    let slots: Map<u64, u64> = Map.new()
+    let sums: Vec<bloodshot.V3> = []
+    let tris: Vec<Vec<u32>> = []
+    for t in 0..p.triangles() {
+        let c = bloodshot.v3(0.0, 0.0, 0.0)
+        for k in 0u64..3 { c = c.add(p.color[p.mesh.indices[t * 3 + k].to_u64()].mul(1.0 / 3.0)) }
+        let key = (shade(c.x) << 26u64) | (shade(c.y) << 13u64) | shade(c.z)
+        let slot = slots.get_cloned(key) ?? tris.len()
+        if slot == tris.len() { slots.insert(key, slot); sums.push(bloodshot.v3(0.0, 0.0, 0.0)); tris.push([]) }
+        sums[slot] = sums[slot].add(c)
+        tris[slot].push(t.to_u32())
+    }
+    let out: Vec<(bloodshot.V3, Painted)> = []
+    let met = p.met()
+    for i in 0..tris.len() { out.push((sums[i].mul(1.0 / tris[i].len().to_f32()), p.pick(tris[i], mut met))) }
+    out
+}
+
+/// The exponent and the first five bits of the mantissa: 32 steps for each doubling, and zero alone.
+priv fn shade(x: f32) -> u64 { (std.num.max(x, 0.0) + 0.0).to_bits().to_u64() >> 18u64 }
+
+pub fn Painted.append(mut p: Painted, more: Painted) {
+    let base = p.mesh.positions.len().to_u32()
+    p.mesh.positions.append_copy(more.mesh.positions)
+    p.mesh.normals.append_copy(more.mesh.normals)
+    p.mesh.uvs.append_copy(more.mesh.uvs)
+    p.color.append_copy(more.color)
+    for i in more.mesh.indices { p.mesh.indices.push(base + i) }
+}
+
+pub fn Painted.surface(p: Painted) -> Surface {
+    let s = Surface {}
+    s.add(p.mesh, p.color, bloodshot.v3(0.0, 0.0, 0.0), 1.0)
+    s.build()
+    s
+}
+
+/// The coarsest version that moves no point farther than `error_m` and still looks like the
+/// original. The simplifier only estimates its error, and a screw head or a thin print can lose its
+/// shape within it. So the result is measured, and the estimate shrinks until everything holds.
+pub fn Painted.coarse(p: Painted, error_m: f32, crease_deg: f32) -> Painted {
+    if !(error_m > 0.0) || p.triangles() < 32 { return p.duplicate() }
+    let before = p.surface()
+    let e = error_m
+    while e > error_m * 0.05 {
+        let out = p.slim(e, crease_deg)
+        let c = before.change(out.surface())
+        // A little inside the audit's limits, because it measures the finished pieces at other points.
+        let shape = c.moved_mm <= error_m.to_f64() * 800.0
+        if shape && c.turned_deg <= TURNED_DEG * 0.8 && c.painted_steps <= PAINTED_STEPS * 0.8 { return out }
+        e *= SHRINK
+    }
+    p.duplicate()
+}
+
+/// Fewer triangles, with the surface moved by about `error_m` at most. Edges between colours stay
+/// where they are. Triangles that blend several colours carry detail the shape alone cannot show,
+/// so they are kept as they were.
+priv fn Painted.slim(p: Painted, error_m: f32, crease_deg: f32) -> Painted {
+    let w = p.welded()
+    let even: Vec<u32> = []
+    let blended: Vec<u32> = []
+    let regions: Map<u64, u32> = Map.new()
+    let region_of: Vec<u32> = []
+    for t in 0..w.triangles() {
+        let a = paint_bits(w.color[w.mesh.indices[t * 3].to_u64()])
+        let b = paint_bits(w.color[w.mesh.indices[t * 3 + 1].to_u64()])
+        let c = paint_bits(w.color[w.mesh.indices[t * 3 + 2].to_u64()])
+        if a != b || b != c {
+            blended.push(t.to_u32())
+            continue
+        }
+        even.push(t.to_u32())
+        let next = regions.len().to_u32()
+        region_of.push(match regions.get_cloned(a) {
+            .Some(id) => id
+            .None => { regions.insert(a, next); next }
+        })
+    }
+    let met = w.met()
+    let flat = w.pick(even, mut met)
+    let spec = bloodshot.DecimateSpec { target_tris: 1u32, crease_deg, max_error: .Some(error_m * error_m) }
+    let cut = flat.mesh.decimated_with_sources(spec, region_of)
+    if cut.sources.len() + blended.len() >= p.triangles() { return p.duplicate() }
+    let out = Painted { mesh: move cut.mesh }
+    let none = bloodshot.v3(-1.0, -1.0, -1.0)
+    out.color = Vec.filled(out.mesh.positions.len(), none)
+    for t in 0..cut.sources.len() {
+        let c = flat.color[flat.mesh.indices[cut.sources[t].to_u64() * 3].to_u64()]
+        for k in 0u64..3 {
+            let v = out.mesh.indices[t * 3 + k].to_u64()
+            if out.color[v].x < 0.0 { out.color[v] = c }
+            else if paint_bits(out.color[v]) != paint_bits(c) {
+                out.mesh.indices[t * 3 + k] = out.vertex(out.mesh.positions[v], out.mesh.normals[v], c)
+            }
+        }
+    }
+    if out.triangles() > 0 { out.shade_like(p) }
+    if blended.len() > 0 { out.append(w.pick(blended, mut met)) }
+    out
+}
+
+/// Take the shading from the original surface. Fewer triangles with normals of their own would
+/// turn soft cloth into facets, although the shape itself hardly moved.
+priv fn Painted.shade_like(mut p: Painted, original: Painted) {
+    let source = original.surface()
+    let inner: Vec<bloodshot.V3> = Vec.filled(p.mesh.positions.len(), bloodshot.v3(0.0, 0.0, 0.0))
+    let uses: Vec<f32> = Vec.filled(p.mesh.positions.len(), 0.0)
+    for t in 0..p.triangles() {
+        let i = [p.mesh.indices[t * 3].to_u64(), p.mesh.indices[t * 3 + 1].to_u64(), p.mesh.indices[t * 3 + 2].to_u64()]
+        let mid = p.mesh.positions[i[0]].add(p.mesh.positions[i[1]]).add(p.mesh.positions[i[2]]).mul(1.0 / 3.0)
+        for k in i { inner[k] = inner[k].add(mid); uses[k] += 1.0 }
+    }
+    for v in 0..p.mesh.positions.len() {
+        if !(uses[v] > 0.0) { continue }
+        // A step into the vertex's own faces, so a sharp edge asks the right side.
+        let at = p.mesh.positions[v].mul(0.95).add(inner[v].mul(0.05 / uses[v]))
+        let hit: Option<Hit> = source.nearest(at, p.mesh.normals[v], .Some(p.color[v]))
+        if hit is .Some(h) && h.normal.dot(p.mesh.normals[v]) > 0.0 { p.mesh.normals[v] = h.normal }
+    }
+}
+
+/// Cut into pieces of at most `limit` triangles. Loose parts stay whole while they fit; a larger
+/// surface is cut across its longest side.
+pub fn Painted.split(p: Painted, limit: u64) -> Vec<Painted> {
+    let out: Vec<Painted> = []
+    if p.triangles() <= limit { out.push(p.duplicate()); return out }
+    let centers = Vec.with_capacity<bloodshot.V3>(p.triangles())
+    for t in 0..p.triangles() {
+        let a = p.mesh.positions[p.mesh.indices[t * 3].to_u64()]
+        let b = p.mesh.positions[p.mesh.indices[t * 3 + 1].to_u64()]
+        let c = p.mesh.positions[p.mesh.indices[t * 3 + 2].to_u64()]
+        centers.push(a.add(b).add(c).mul(1.0 / 3.0))
+    }
+    let units: Vec<Vec<u32>> = []
+    for island in p.islands() {
+        let ones: Vec<Vec<u32>> = []
+        if island.len() <= limit { units.push(island.clone()); continue }
+        for t in island { ones.push([t]) }
+        gather(ones, centers, limit, mut units)
+    }
+    let groups: Vec<Vec<u32>> = []
+    gather(units, centers, limit, mut groups)
+    let met = p.met()
+    for g in mut groups {
+        g.sort()
+        out.push(p.pick(g, mut met))
+    }
+    out
+}
+
+/// Halve the units along the longest side of their centres until each group fits.
+priv fn gather(units: [Vec<u32>], centers: [bloodshot.V3], limit: u64, mut out: Vec<Vec<u32>>) {
+    let total = 0u64
+    let mid = Vec.with_capacity<bloodshot.V3>(units.len())
+    let box = Bounds {}
+    for u in units {
+        let sum = bloodshot.v3(0.0, 0.0, 0.0)
+        for t in u { sum = sum.add(centers[t.to_u64()]) }
+        let c = sum.mul(1.0 / u.len().to_f32())
+        mid.push(c)
+        box = box.join(Bounds { lo: c, hi: c })
+        total += u.len()
+    }
+    if total <= limit || units.len() < 2 {
+        let all: Vec<u32> = Vec.with_capacity(total)
+        for u in units { all.append_copy(u) }
+        if all.len() > 0 { out.push(all) }
+        return
+    }
+    let size = box.size()
+    let axis = if size.x >= size.y && size.x >= size.z { 0u64 } else if size.y >= size.z { 1u64 } else { 2u64 }
+    let order: Vec<(f32, u64)> = []
+    for i in 0..mid.len() { order.push((coord(mid[i], axis), i)) }
+    order.sort_by(|a, b| -> std.Ordering {
+        if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) }
+    })
+    let low: Vec<Vec<u32>> = []
+    let high: Vec<Vec<u32>> = []
+    let seen = 0u64
+    for i in 0..order.len() {
+        let u = units[order[i].1]
+        let first = low.len() == 0
+        let last = i + 1 == order.len() && high.len() == 0
+        if (first || (seen * 2 < total)) && !last { low.push(u.clone()) } else { high.push(u.clone()) }
+        seen += u.len()
+    }
+    gather(low, centers, limit, mut out)
+    gather(high, centers, limit, mut out)
+}
+
+pub fn coord(p: bloodshot.V3, axis: u64) -> f32 { if axis == 0 { p.x } else if axis == 1 { p.y } else { p.z } }
+
+/// Groups of triangles that touch, in the order of their first triangle.
+priv fn Painted.islands(p: Painted) -> Vec<Vec<u32>> {
+    let ids: Map<Corner, u32> = Map.new()
+    let at = Vec.with_capacity<u32>(p.mesh.positions.len())
+    for q in p.mesh.positions {
+        let key = corner(q, 0)
+        let next = ids.len().to_u32()
+        at.push(match ids.get_cloned(key) {
+            .Some(id) => id
+            .None => { ids.insert(key, next); next }
+        })
+    }
+    let up: Vec<u32> = Vec.from_fn(ids.len(), |i| i.to_u32())
+    for t in 0..p.triangles() {
+        let a = root(mut up, at[p.mesh.indices[t * 3].to_u64()])
+        for k in 1u64..3 {
+            let b = root(mut up, at[p.mesh.indices[t * 3 + k].to_u64()])
+            if a < b { up[b.to_u64()] = a } else if b < a { up[a.to_u64()] = b; a = b }
+        }
+    }
+    let slot: Vec<u32> = Vec.filled(ids.len(), 0xFFFF_FFFFu32)
+    let out: Vec<Vec<u32>> = []
+    for t in 0..p.triangles() {
+        let r = root(mut up, at[p.mesh.indices[t * 3].to_u64()]).to_u64()
+        if slot[r] == 0xFFFF_FFFFu32 {
+            slot[r] = out.len().to_u32()
+            out.push([])
+        }
+        out[slot[r].to_u64()].push(t.to_u32())
+    }
+    out
+}
+
+priv fn root(mut up: Vec<u32>, start: u32) -> u32 {
+    let i = start
+    while up[i.to_u64()] != i {
+        up[i.to_u64()] = up[up[i.to_u64()].to_u64()]
+        i = up[i.to_u64()]
+    }
+    i
+}

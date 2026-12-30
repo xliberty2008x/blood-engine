@@ -1,0 +1,66 @@
+/// Cloth, paper and lampshades: thin things that glow when a light stands behind them.
+///
+/// `translucency` speaks about the sheet, not about its mesh. One modeller leaves a curtain as a
+/// single surface, another gives it 2 mm of thickness, and then light has two surfaces to cross.
+/// Both must look the same, so a sheet with two sides gets the paint and the share that make its
+/// two surfaces together behave like one.
+namespace engine
+
+/// The two sides of one sheet lie nearer than this.
+const SHEET_M: f32 = 0.008
+
+/// Does most of this surface have another one, facing away, right behind it?
+pub fn Part.two_sided(p: Part) -> bool {
+    let m = p.mesh
+    let count = m.indices.len() / 3
+    let tries = std.num.min(count, 48)
+    let all = 0.0f32
+    let backed = 0.0f32
+    for k in 0..tries {
+        let t = k * count / tries
+        let a = m.positions[m.indices[t * 3].to_u64()]
+        let b = m.positions[m.indices[t * 3 + 1].to_u64()]
+        let c = m.positions[m.indices[t * 3 + 2].to_u64()]
+        let face = b.sub(a).cross(c.sub(a))
+        let area = face.length()
+        if !(area > 0.0) { continue }
+        all += area
+        if m.backing(a.add(b).add(c).mul(1.0 / 3.0), face.unit().mul(-1.0)) { backed += area }
+    }
+    backed * 2.0 > all
+}
+
+/// Does a ray going into the sheet leave through its other side within `SHEET_M`?
+priv fn bloodshot.Mesh3D.backing(m: bloodshot.Mesh3D, from: bloodshot.V3, dir: bloodshot.V3) -> bool {
+    let arm = bloodshot.v3(SHEET_M, SHEET_M, SHEET_M)
+    let near = Bounds { lo: from.sub(arm), hi: from.add(arm) }
+    for t in 0..m.indices.len() / 3 {
+        let a = m.positions[m.indices[t * 3].to_u64()]
+        let b = m.positions[m.indices[t * 3 + 1].to_u64()]
+        let c = m.positions[m.indices[t * 3 + 2].to_u64()]
+        if !(Bounds { lo: a.min(b).min(c), hi: a.max(b).max(c) }).touches(near) { continue }
+        if !(b.sub(a).cross(c.sub(a)).dot(dir) > 0.0) { continue }
+        if ray_triangle(from, dir, a, b, c) is .Some(d) && d > 0.00001 && d < SHEET_M { return true }
+    }
+    false
+}
+
+/// What one surface returns and passes when two of them, with light bouncing between, must return
+/// and pass as much as a single one of this colour and share.
+priv fn halves(color: f32, share: f32) -> (f32, f32) {
+    let through = color * share
+    let back = color * (1.0 - share) / (1.0 + through)
+    (back, std.f32.sqrt(through * (1.0 - back * back)))
+}
+
+/// Paint and share for each side of a two-sided sheet.
+pub fn two_sides(color: bloodshot.V3, share: f32) -> bloodshot.V3 {
+    let x = halves(color.x, share)
+    let y = halves(color.y, share)
+    let z = halves(color.z, share)
+    bloodshot.v3(x.0 + x.1, y.0 + y.1, z.0 + z.1)
+}
+pub fn side_share(color: bloodshot.V3, share: f32) -> f32 {
+    let (back, through) = halves((color.x + color.y + color.z) / 3.0, share)
+    if back + through > 0.0 { through / (back + through) } else { share }
+}

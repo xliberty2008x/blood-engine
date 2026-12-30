@@ -1,0 +1,179 @@
+/// Path-traced frames of a world. This is the reference picture: what the scene looks like when
+/// light is simulated, with no step an artist would paint by hand.
+namespace engine
+
+pub struct Draw { mesh: bloodshot.MeshId, look: bloodshot.Material3D }
+
+/// One camera on one world, ready for the renderer.
+pub struct Shot {
+    draws: Vec<Draw>
+    lights: Vec<LightDoc>
+    card: bloodshot.MeshId
+    camera: bloodshot.Camera3D
+    trace: bloodshot.Trace3D
+}
+
+impl bloodshot.Painter for Shot {
+    fn draw(r: Shot, _sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("scene", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            stage.scene3d.begin(r.camera, r.trace)
+            for d in r.draws {
+                stage.scene3d.instance(d.mesh, bloodshot.Transform3D {}, d.look)
+            }
+            for l in r.lights { place_light(mut stage.scene3d, r.card, l) }
+        }
+    }
+}
+
+priv fn place_light(mut s: bloodshot.Scene3D, card: bloodshot.MeshId, l: LightDoc) {
+    let at = vec3(l.at) ?? bloodshot.v3(0.0, 0.0, 0.0)
+    let flux = (color(l.color) ?? bloodshot.v3(1.0, 1.0, 1.0)).mul(l.power.to_f32())
+    match l.kind {
+        .Area { size, target } => {
+            let to = vec3(target) ?? bloodshot.v3(0.0, 0.0, 0.0)
+            let dir = to.sub(at).unit()
+            let up = if std.f32.abs(dir.y) > 0.98 { bloodshot.v3(0.0, 0.0, 1.0) } else { bloodshot.v3(0.0, 1.0, 0.0) }
+            s.area_light_onesided(card, at, to, up, size[0].to_f32(), size[1].to_f32(), flux)
+            s.set_light_ignore(BULB)
+        }
+        .Point { radius } => s.point_light(card, bloodshot.PointLight3D {
+            position: at, intensity: flux.mul(1.0 / (4.0 * std.f32.PI))
+            softening2: (radius * radius).to_f32(), radius: radius.to_f32(), ignore: BULB
+        })
+    }
+}
+
+/// The level right-hand direction of a view, chosen the same way as in the tracer.
+pub fn level_right(forward: bloodshot.V3) -> bloodshot.V3 {
+    let r = bloodshot.v3(-forward.z, 0.0, forward.x)
+    if r.length() > 0.000001 { r.unit() } else { bloodshot.v3(1.0, 0.0, 0.0) }
+}
+
+/// How far `up` leans the camera clockwise from level, or none when `up` says nothing about it.
+pub fn CameraDoc.roll_deg(c: CameraDoc) -> Option<f32> {
+    if c.up.len() == 0 { return .Some(0.0) }
+    let .Some(up) = vec3(c.up) else { return .None }
+    let .Some(eye) = vec3(c.eye) else { return .None }
+    let .Some(target) = vec3(c.target) else { return .None }
+    let forward = target.sub(eye).unit()
+    let right = level_right(forward)
+    let x = up.dot(right)
+    let y = up.dot(right.cross(forward))
+    // Within a degree of the view direction the lean is decided by rounding.
+    if !(std.f32.sqrt(x * x + y * y) > 0.0175 * up.length()) { return .None }
+    .Some(std.f32.atan2(x, y) * 180.0 / std.f32.PI)
+}
+
+pub fn CameraDoc.lens(c: CameraDoc) -> bloodshot.Camera3D {
+    let eye = vec3(c.eye) ?? bloodshot.v3(0.0, 0.0, 1.0)
+    let target = vec3(c.target) ?? bloodshot.v3(0.0, 0.0, 0.0)
+    let focus = (c.focus_m ?? target.sub(eye).length().to_f64()).to_f32()
+    let lens = bloodshot.Camera3D {
+        eye, target, fov_y_deg: c.fov_deg.to_f32(), focus_distance: focus, roll_deg: c.roll_deg() ?? 0.0
+    }
+    // A full-frame sensor, 24 mm high.
+    if c.f_stop > 0.0 { lens.f_stop(0.024, c.f_stop.to_f32()) } else { lens }
+}
+
+priv fn mean_paint(color: [bloodshot.V3]) -> bloodshot.V3 {
+    let sum = bloodshot.v3(0.0, 0.0, 0.0)
+    for c in color { sum = sum.add(c) }
+    sum.mul(1.0 / std.num.max(color.len(), 1).to_f32())
+}
+
+/// What a command line may change without editing the scene.
+@derive(Copy)
+pub struct FrameOptions {
+    pub samples: u64
+    pub seed: u64 = 1
+}
+
+/// Render one camera to a PNG.
+pub fn World.render(w: World, d: SceneDoc, c: CameraDoc, opt: FrameOptions, path: str)
+needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let looks: Vec<bloodshot.Material3D> = []
+    for l in w.looks { looks.push(l.trace(mut g, w.metric_uv)?) }
+    let draws: Vec<Draw> = []
+    for p in w.parts {
+        let look = w.looks[p.look]
+        let doubled = look.translucency > 0.0 && p.two_sided()
+        // Vertex paint reaches neither the glow nor the light that goes through. The first takes a
+        // draw for each colour, the second the mean colour of the part.
+        let m = looks[p.look].clone()
+        if doubled { m.diffuse_transmission = side_share(mean_paint(p.color), look.translucency) }
+        let groups: Vec<(bloodshot.V3, Painted)> = []
+        if look.glow > 0.0 { groups = p.shape().by_color() } else { groups.push((look.tint, p.shape())) }
+        for (own, piece) in groups {
+            let paint: Vec<bloodshot.Paint3D> = Vec.with_capacity(piece.color.len())
+            for i in 0..piece.color.len() {
+                let c = if doubled { two_sides(piece.color[i], look.translucency) } else { piece.color[i] }
+                paint.push(bloodshot.Paint3D { tint: look.paint(c), source: piece.mesh.positions[i] })
+            }
+            let shone = m.clone()
+            if look.glow > 0.0 { shone.emission = look.paint(own).mul(look.glow) }
+            draws.push(Draw { mesh: g.painted_mesh(piece.mesh.clone(), paint)?, look: shone })
+        }
+    }
+    let card = g.add(bloodshot.Mesh3D.panel())
+    let ambient = (color(d.render.ambient) ?? bloodshot.v3(0.0, 0.0, 0.0)).mul(d.render.ambient_power.to_f32())
+    let shot = Shot {
+        draws, lights: d.lights.clone(), card, camera: c.lens()
+        trace: bloodshot.Trace3D {
+            spp: opt.samples.to_u32(), bounces: d.render.bounces.to_u32()
+            sample_key: .Some(opt.seed), denoise_passes: 4u32
+            // Without this the pixels on an outline keep their raw noise and read as dotted lines.
+            coverage_filter: 0.62
+            exposure: d.render.exposure.to_f32(), environment: ambient
+        }
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("frame")
+    let wide = bloodshot.EvenPx(d.render.width.to_u32())
+    let high = bloodshot.EvenPx(d.render.height.to_u32())
+    let spec = bloodshot.CanvasSpec.hd1080p60().with_size_px(wide, high)
+    let scene = bloodshot.Scene<Shot> {
+        title: d.name.clone(), duration_ns: bloodshot.ms(100), rig: move shot, geometry: move g
+        spec, tl: seq.compile_timeline()?, audio: []
+    }
+    bloodshot.render_still(scene, scene.spec, 0, path)?
+}
+
+/// Numbers that say whether a frame is worth looking at.
+@derive(Copy)
+pub struct FrameStats {
+    pub mean: f64 = 0.0
+    /// Share of pixels with no detail left at the bright and the dark end.
+    pub clipped: f64 = 0.0
+    pub crushed: f64 = 0.0
+}
+
+pub fn frame_stats(rgb: [u8]) -> FrameStats {
+    let s = FrameStats {}
+    let n = rgb.len() / 3
+    if n == 0 { return s }
+    for i in 0..n {
+        let r = rgb[i * 3]
+        let g = rgb[i * 3 + 1]
+        let b = rgb[i * 3 + 2]
+        s.mean += (r.to_f64() * 0.2126 + g.to_f64() * 0.7152 + b.to_f64() * 0.0722) / 255.0
+        if r >= 254u8 && g >= 254u8 && b >= 254u8 { s.clipped += 1.0 }
+        if r <= 2u8 && g <= 2u8 && b <= 2u8 { s.crushed += 1.0 }
+    }
+    FrameStats { mean: s.mean / n.to_f64(), clipped: s.clipped / n.to_f64(), crushed: s.crushed / n.to_f64() }
+}
+
+/// Noise of one frame, in 8-bit steps: two frames differing only in the seed, compared. Each brings
+/// noise of its own, so one has less than they differ by.
+pub fn frame_noise(a: [u8], b: [u8]) -> f64 { frame_distance(a, b) / std.f64.sqrt(2.0) }
+
+/// Root mean square difference of two frames, in 8-bit steps.
+pub fn frame_distance(a: [u8], b: [u8]) -> f64 {
+    if a.len() != b.len() || a.len() == 0 { return 255.0 }
+    let sum = 0.0f64
+    for i in 0..a.len() {
+        let d = a[i].to_f64() - b[i].to_f64()
+        sum += d * d
+    }
+    std.f64.sqrt(sum / a.len().to_f64())
+}
