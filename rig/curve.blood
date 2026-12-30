@@ -1,0 +1,212 @@
+namespace rig
+
+// Equally spaced samples. Use one tangent per knot, including across a loop.
+// Scalar channels stop at reversals and never depart from a hold.
+priv fn curve_slope(l: f64, r: f64) -> f64 {
+    if l*r<=0.0 { return 0.0 }
+    2.0*l*r/(l+r)
+}
+
+priv fn curve_at(a: f32, b: f32, c: f32, d: f32, t: f64) -> f32 {
+    if b==c || t==0.0 { return b }
+    if t==1.0 { return c }
+    let l=b.to_f64()-a.to_f64()
+    let m=c.to_f64()-b.to_f64()
+    let r=d.to_f64()-c.to_f64()
+    let s=1.0-t
+    let z=s*s*(1.0+2.0*t)*b.to_f64()+t*t*(1.0+2.0*s)*c.to_f64()
+    (z+s*t*(s*curve_slope(l,m)-t*curve_slope(m,r))).to_f32()
+}
+
+// Marker rows (e.g. contact targets) use the same clock as the skeleton.
+pub fn curve_values(a: [f32], b: [f32], c: [f32], d: [f32], t: f32, mut out: [f32]) -> i32 {
+    let n=out.len()
+    if n==0 || a.len()!=n || b.len()!=n || c.len()!=n || d.len()!=n { return -1 }
+    if !(t>=0.0f32 && t<=1.0f32) { return -2 }
+    for i in 0u64..n {
+        for v in [a[i],b[i],c[i],d[i]] {
+            if !std.f32.is_finite(v) { return -4 }
+        }
+        out[i]=curve_at(a[i],b[i],c[i],d[i],t.to_f64())
+    }
+    1
+}
+
+priv fn curve_dot(q: [f64], i: u64, j: u64) -> f64 {
+    let v=0.0f64
+    for k in 0u64..4 { v+=q[i+k]*q[j+k] }
+    v
+}
+
+// Project the two secants onto the same tangent plane. Dampen corners and
+// stop at reversals. The result is invariant under a common rotation.
+priv fn curve_tangent(q: [f64], start: u64, mut v: [f64]) {
+    let b=start+4
+    let l=curve_dot(q,start,b)
+    let r=curve_dot(q,b,b+4)
+    let (dot,norm)=(0.0f64,0.0f64)
+    for i in 0u64..4 {
+        let x=l*q[b+i]-q[start+i]
+        let y=q[b+4+i]-r*q[b+i]
+        dot+=x*y
+        norm+=x*x+y*y
+        v[i]=x+y
+    }
+    let scale=if dot>0.0 { dot/norm } else { 0.0 }
+    for i in 0u64..4 { v[i]*=scale }
+}
+
+pub fn curve(a: [f32], b: [f32], c: [f32], d: [f32], t: f32, mut out: [f32]) -> i32 {
+    let n=out.len()
+    if n==0 || n%10!=0 || a.len()!=n || b.len()!=n || c.len()!=n || d.len()!=n { return -1 }
+    if !(t>=0.0f32 && t<=1.0f32) { return -2 }
+    let q=[0.0f64;16]
+    let (left,right)=([0.0f64;4],[0.0f64;4])
+    let u=t.to_f64()
+    let s=1.0-u
+    for j in 0u64..n/10 {
+        let k=10*j
+        for i in [k,k+1,k+2,k+7,k+8,k+9] {
+            for v in [a[i],b[i],c[i],d[i]] {
+                if !std.f32.is_finite(v) { return -4 }
+            }
+            out[i]=curve_at(a[i],b[i],c[i],d[i],u)
+        }
+        for i in 0u64..4 {
+            q[i]=a[k+3+i].to_f64()
+            q[4+i]=b[k+3+i].to_f64()
+            q[8+i]=c[k+3+i].to_f64()
+            q[12+i]=d[k+3+i].to_f64()
+        }
+        // Match the sign across each edge. At an exact half-turn use the
+        // largest component of each unit quaternion to break the tie.
+        let prev=1.0f64
+        for h in [0u64,4,8,12] {
+            let nn=curve_dot(q,h,h)
+            if !(std.f64.abs(nn-1.0)<=0.01) { return -4 }
+            let pivot=q[h]
+            for i in 1u64..4 {
+                if std.f64.abs(q[h+i])>std.f64.abs(pivot) { pivot=q[h+i] }
+            }
+            let sign=if pivot<0.0 { -1.0f64 } else { 1.0f64 }
+            let dot=if h==0 { 1.0f64 } else { curve_dot(q,h-4,h) }
+            let flip=if dot<0.0 { -1.0 } else if dot==0.0 { prev*sign } else { 1.0 }
+            prev=flip*sign
+            // Keep both arguments of every sign check at their original
+            // precision. Scaling just one can round an exact zero away.
+            left[h/4]=1.0/std.f64.sqrt(nn)
+            for i in 0u64..4 { q[h+i]*=flip }
+        }
+        if t==0.0f32 || t==1.0f32 {
+            for i in k+3..k+7 { out[i]=if t==0.0f32 { b[i] } else { c[i] } }
+        } else {
+            for i in 0u64..16 { q[i]*=left[i/4] }
+            curve_tangent(q,0,mut left)
+            curve_tangent(q,4,mut right)
+            // The convex part has norm >= sqrt(1/2). Both tangents have
+            // norm <= 1, so their combined contribution is at most 1/4.
+            for i in 0u64..4 {
+                q[i]=s*s*(1.0+2.0*u)*q[4+i]+u*u*(1.0+2.0*s)*q[8+i]+s*u*(s*left[i]-u*right[i])
+            }
+            let m=1.0/std.f64.sqrt(curve_dot(q,0,0))
+            for i in 0u64..4 { out[k+3+i]=(q[i]*m).to_f32() }
+        }
+    }
+    1
+}
+
+@export("rig_curve")
+pub fn ffi_curve(a: [f32], b: [f32], c: [f32], d: [f32], t: f32, mut out: [f32]) -> i32 {
+    curve(a,b,c,d,t,mut out)
+}
+
+@export("rig_curve_values")
+pub fn ffi_curve_values(a: [f32], b: [f32], c: [f32], d: [f32], t: f32, mut out: [f32]) -> i32 {
+    curve_values(a,b,c,d,t,mut out)
+}
+
+priv fn curve_key(at: f32, angle: f32) -> Vec<f32> {
+    [at,0.0,0.0, 0.0,0.0,std.f32.sin(angle),std.f32.cos(angle), 1.0,1.0,1.0]
+}
+
+test "curve: monotone markers, a held contact and a turn back" {
+    let a=[0.0f32,-1.0,1.0,-3.0e38]
+    let b=[1.0f32,0.0,0.0,-3.0e38]
+    let c=[4.0f32,0.0,1.0,3.0e38]
+    let d=[9.0f32,2.0,0.0,3.0e38]
+    let p=[0.0f32;4]
+    assert ffi_curve_values(a,b,c,d,0.5f32,mut p)==1
+    // Tangents at 1 and 4 are 3/2 and 15/4. Their difference adds -9/32.
+    assert p[0]==2.21875f32 && p[3]==0.0f32
+    let last=1.0f32
+    for i in 0u64..33 {
+        assert curve_values(a,b,c,d,i.to_f32()/32.0f32,mut p)==1
+        assert p[0]>=last && p[0]<=4.0f32 && p[1]==0.0f32
+        assert p[2]>=0.0f32 && p[2]<=1.0f32 && std.f32.is_finite(p[3])
+        last=p[0]
+    }
+}
+
+test "curve: shared knot velocity survives a sign change" {
+    let a=curve_key(0.0,0.0)
+    let b=curve_key(1.0,0.1)
+    let c=curve_key(4.0,0.3)
+    let d=curve_key(9.0,0.8)
+    let e=curve_key(16.0,1.1)
+    let (l,r)=([0.0f32;10],[0.0f32;10])
+    let h=0.001f32
+    for i in 3u64..7 { c[i] = -c[i] }
+    assert curve(a,b,c,d,1.0f32-h,mut l)==1
+    assert curve(b,c,d,e,h,mut r)==1
+    assert std.f32.abs((r[0]-l[0])/(2.0f32*h)-3.75f32)<0.002f32
+    // World rotation about Z. Unequal angular steps would give different
+    // one-sided velocities for two independent spherical interpolations.
+    let before=2.0f32*std.f32.asin(if l[6]<0.0f32 { -l[5] } else { l[5] })
+    let after=2.0f32*std.f32.asin(if r[6]<0.0f32 { -r[5] } else { r[5] })
+    assert before<0.6f32 && after>0.6f32
+    assert std.f32.abs((0.6f32-before)-(after-0.6f32))<0.000004f32
+    assert ffi_curve(a,b,c,d,1.0f32,mut l)==1
+    assert curve(b,c,d,e,0.0f32,mut r)==1
+    for i in 0u64..10 { assert l[i]==c[i] && r[i]==c[i] }
+}
+
+test "curve: a half turn takes the same path with either encoding" {
+    let b=curve_key(2.0,0.0)
+    let c=curve_key(9.0,0.0)
+    let p=[0.0f32;10]
+    c[6]=0.0f32
+    for z in [1.0f32,-1.0f32] {
+        c[5]=z
+        assert curve(b,b,c,c,0.5f32,mut p)==1
+        assert std.f32.abs(p[5]-0.70710678f32)<0.000001f32
+        assert p[6]==p[5] && p[0]==5.5f32
+    }
+}
+
+test "curve: reject malformed rows, nonfinite neighbors and bad time" {
+    let a=curve_key(1.0,0.0)
+    let d=curve_key(4.0,0.2)
+    let p=[0.0f32;10]
+    assert curve(a,a,a,a[0..9],0.5f32,mut p)==-1
+    assert curve(a,a,a,a,std.f32.NAN,mut p)==-2
+    assert curve_values(a,a,a,d,-0.1f32,mut p)==-2
+    assert curve_values(a,a,a[0..8],d,0.5f32,mut p)==-1
+    d[6]=0.0f32
+    assert curve(a,a,a,d,0.0f32,mut p)==-4
+    d[0]=std.f32.INFINITY
+    assert curve_values(d,a,a,a,1.0f32,mut p)==-4
+    assert curve(d,a,a,a,0.5f32,mut p)==-4
+}
+
+test "curve: an oblique half turn retraces its path" {
+    let b=curve_key(0.0,0.0)
+    let c=curve_key(0.0,0.0)
+    b[5]=0.03f32
+    b[6]=0.9995499253f32
+    c[5] = -b[6]
+    c[6]=b[5]
+    let (f,r)=([0.0f32;10],[0.0f32;10])
+    assert curve(b,b,c,c,0.5f32,mut f)==1
+    assert curve(c,c,b,b,0.5f32,mut r)==1
+    assert std.f32.abs(f[5]*r[5]+f[6]*r[6])>0.999999f32
+}
