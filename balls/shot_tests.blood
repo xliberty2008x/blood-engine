@@ -1,0 +1,286 @@
+namespace balls
+
+test "shot: nanometre contact tolerance includes drift but excludes a real gap" {
+    let p = Pair { radius: 0.034, mass: 0.281, restitution: 0.95, friction: .Alciatore }
+    let a: [f64; 9] = [2.8, 0.034, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let b: [f64; 9] = [2.868, 0.034, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for drift in [-5e-10f64, 5e-10] {
+        b[0] = 2.868 + drift
+        assert p.impact(a, b)?.normal_impulse > 0.0
+    }
+    b[0] = 2.868 + 2e-9
+    let .Err(gap) = try p.impact(a, b) else { assert false; return }
+    assert gap.code == "gap"
+}
+
+priv fn sample_shot() -> Shot {
+    Shot {
+        origin: [0.0, 0.0], size: [3.0, 1.5],
+        pair: Pair { radius: 0.03, mass: 0.17, restitution: 0.95, friction: .Alciatore },
+        cushion: Cushion { radius: 0.03, height: 0.0, restitution: 0.75, friction: 0.2 },
+        gravity: 10.0, sliding: 0.2, rolling: 0.01, spin_decay: 10.0, line: .None
+    }
+}
+
+priv fn center_cue(speed: f64) -> Cue {
+    Cue { speed, direction: [1.0, 0.0], tip: [0.0, 0.0], max_offset: .None }
+}
+
+priv fn same_events(a: [ShotEvent], b: [ShotEvent]) {
+    assert a.len() == b.len()
+    for i in 0..a.len() {
+        assert a[i].id == b[i].id && a[i].kind == b[i].kind
+        assert a[i].time.to_bits() == b[i].time.to_bits()
+        for k in 0u64..9 { assert a[i].state[k].to_bits() == b[i].state[k].to_bits() }
+        if i > 0 { assert a[i].time >= a[i-1].time }
+    }
+}
+
+test "shot: resolve hit, line and rail inside one 8 ms interval" {
+    let s = sample_shot()
+    s.pair.restitution = 1.0
+    s.pair.friction = .Constant(0.0)
+    s.line = .Some(ShotLine { point: [2.966, 0.75], normal: [2.0, 0.0] })
+    let centers: [f64; 6] = [2.962, 0.03, 0.75, 2.896, 0.03, 0.75]
+    let a = s.play(centers, 1, center_cue(3.0), 1.0/125.0)?
+    let b = s.play(centers, 1, center_cue(3.0), 0.1)?
+    same_events(a.events, b.events)
+    // Equal masses exchange normal velocity. Both slide at 2 m/s², so
+    // the three speeds follow from v² = 9 − 4s on the combined path.
+    for (i, path, kind) in [(0u64, 0.006f64, ShotKind.Hit(0)), (1, 0.010, .Cross(1)), (2, 0.014, .Rail(1))] {
+        assert a.events[i].kind == kind
+        let v = std.f64.sqrt(9.0 - 4.0 * path)
+        assert std.f64.abs(a.events[i].time - (3.0-v)/2.0) < 1e-12
+        assert std.f64.abs(a.events[i].state[3] - v) < 1e-12
+    }
+    assert a.events[0].id == 1 && a.events[1].id == 0 && a.events[2].id == 0
+    assert a.events[3].kind == .Cross(-1)
+    assert a.events[3].time < a.times[1] && a.times[1] == 0.008
+}
+
+test "shot: out-of-order synthetic events keep both tie orders" {
+    let b: [f64; 9] = [0.0, 0.03, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for (first, second) in [(ShotKind.Rail(2), ShotKind.Hit(1)), (ShotKind.Hit(1), ShotKind.Rail(2))] {
+        let events: Vec<ShotEvent> = []
+        for (time, kind) in [(0.006f64, ShotKind.Cross(-1)), (0.004, first), (0.001, .Cross(1)), (0.004, second)] {
+            record(mut events, ShotEvent { time, id: 0, kind, state: b })
+        }
+        assert events[0].kind == .Cross(1) && events[3].kind == .Cross(-1)
+        assert events[1].kind == first && events[2].kind == second
+    }
+}
+
+priv fn break_table() -> Shot {
+    let s = sample_shot()
+    s.size = [3.5, 1.75]
+    s.pair.radius = 0.034
+    s.cushion.radius = 0.034
+    s.cushion.height = 0.006
+    s.pair.mass = 0.281
+    s.gravity = 9.81
+    s
+}
+
+priv fn rack() -> Vec<f64> {
+    let centers: Vec<f64> = [0.65, 0.034, 0.875]
+    for row in 0u64..5 {
+        for j in 0..row+1 {
+            centers.push(2.4 + std.f64.sqrt(3.0) * 0.034 * row.to_f64())
+            centers.push(0.034)
+            centers.push(0.875 + (2.0*j.to_f64() - row.to_f64()) * 0.034)
+        }
+    }
+    centers
+}
+
+priv fn check_break(a: Track) {
+    let reach = std.f64.sqrt(0.034*0.034 - 0.006*0.006)
+    for n in 0..a.times.len() {
+        assert a.times[n] == 0.008*n.to_f64()
+        for i in 0u64..16 {
+            let k = n*48 + i*3
+            let x = a.positions[k]
+            let z = a.positions[k+2]
+            assert x >= reach - 1e-9 && x <= 3.5-reach + 1e-9
+            assert z >= reach - 1e-9 && z <= 1.75-reach + 1e-9
+            for j in 0..i {
+                let dx = x - a.positions[n*48+j*3]
+                let dz = z - a.positions[n*48+j*3+2]
+                assert std.f64.sqrt(dx*dx + dz*dz) >= 0.068 - 1e-9
+            }
+        }
+    }
+}
+
+test "shot: 16-ball break to rest, repeat all bits and bound every frame" {
+    let s = break_table()
+    let c = rack()
+    let a = s.play(c, 0, center_cue(4.5), 0.008)?
+    let b = s.play(c, 0, center_cue(4.5), 0.008)?
+    same_events(a.events, b.events)
+    assert a.events[0].kind == .Hit(1)
+    assert a.events[a.events.len()-1].kind == .Stop
+    let stopped = [false; 16]
+    let rails = 0u64
+    for e in a.events {
+        if e.kind is .Rail(_) { rails += 1 }
+        if e.kind == .Stop { stopped[e.id] = true }
+    }
+    assert rails > 0
+    for done in stopped { assert done }
+    assert a.positions.len() == 48*a.times.len() && a.times.len() == b.times.len()
+    for i in 0..a.times.len() { assert a.times[i].to_bits() == b.times[i].to_bits() }
+    for i in 0..a.positions.len() { assert a.positions[i].to_bits() == b.positions[i].to_bits() }
+    check_break(a)
+}
+
+test "shot: absolute plane, roll after a top strike and spin after translation stops" {
+    let s = sample_shot()
+    let cue = center_cue(0.5)
+    cue.tip = [0.006, 0.012]
+    s.line = .Some(ShotLine { point: [0.5, 1.0], normal: [1.0, 1.0] })
+    let a = s.play([0.5, 0.03, 0.75], 0, cue, 0.008)?
+    s.origin = [-4.0, 1.0]
+    s.line = .Some(ShotLine { point: [-3.5, 2.0], normal: [1.0, 1.0] })
+    let b = s.play([-3.5, 1.03, 1.75], 0, cue, 0.008)?
+    // Rω = v immediately, so x(t)=0.5+0.5t−0.05t² until t=5.
+    assert a.events.len() == 2 && b.events.len() == 2
+    for i in 0..a.times.len() {
+        let t = a.times[i]
+        assert std.f64.abs(a.positions[i*3] - (0.5 + 0.5*t - 0.05*t*t)) < 1e-12
+        for (k, shift) in [(0u64, -4.0f64), (1, 1.0), (2, 1.0)] {
+            assert std.f64.abs(b.positions[i*3+k] - a.positions[i*3+k] - shift) < 1e-12
+        }
+    }
+    for tr in [a, b] {
+        assert tr.events[0].kind == .Cross(1)
+        assert std.f64.abs(tr.events[0].time - (5.0-std.f64.sqrt(20.0))) < 1e-12
+        assert tr.events[1].kind == .Stop
+        assert std.f64.abs(tr.events[1].time - 5.0) < 1e-12
+    }
+    s.spin_decay = 1.0
+    let spin = s.play([-3.5, 1.03, 1.75], 0, cue, 0.008)?
+    assert std.f64.abs(spin.events[1].time - 2.5*0.006*0.5/(0.03*0.03)) < 1e-12
+    assert std.f64.abs(spin.positions[700*3] - (-2.25)) < 1e-12
+}
+
+test "shot: invalid geometry, zero speed and invalid time" {
+    let s = sample_shot()
+    let cue = center_cue(0.0)
+    let tr = s.play([0.03, 0.03, 0.75], 0, cue, 0.008)?
+    assert tr.times.len() == 1 && tr.times[0] == 0.0 && tr.events.len() == 0
+    let .Err(a) = try s.play([0.8, 0.03, 0.75, 0.85, 0.03, 0.75], 0, cue, 0.008) else { assert false; return }
+    assert a.code == "overlap"
+    let .Err(b) = try s.play([0.8, 0.03, 0.75], 0, cue, 0.0) else { assert false; return }
+    assert b.code == "step"
+    let .Err(c) = try s.play([3.0, 0.03, 0.75], 0, cue, 0.008) else { assert false; return }
+    assert c.code == "bounds"
+    s.line = .Some(ShotLine { point: [1.5, 0.0], normal: [0.0, 0.0] })
+    let .Err(d) = try s.play([0.8, 0.03, 0.75], 0, cue, 0.008) else { assert false; return }
+    assert d.code == "line"
+}
+
+priv fn total_energy(s: Shot, states: [[f64; 9]]) -> f64 {
+    let e = 0.0f64
+    for b in states {
+        for k in 0u64..3 {
+            e += 0.5*s.pair.mass*b[3+k]*b[3+k] + 0.2*s.pair.mass*s.pair.radius*s.pair.radius*b[6+k]*b[6+k]
+        }
+    }
+    e
+}
+
+test "shot: kinetic energy and distances at every phase and impact in a break" {
+    let s = break_table()
+    let c = rack()
+    let bounds = limits(s, c, 0, 0.008)?
+    let states: Vec<[f64; 9]> = []
+    for i in 0u64..16 {
+        states.push([c[i*3], c[i*3+1], c[i*3+2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    }
+    states[0][3] = 4.5
+    let events: Vec<ShotEvent> = []
+    for _ in 0u64..1000 {
+        let fs: Vec<Flight> = []
+        for b in states { fs.push(flight(s, b)) }
+        let edge = next_boundary(s, fs, bounds)?
+        if edge.dt == std.f64.INFINITY { break }
+        let before = total_energy(s, states)
+        for i in 0..states.len() {
+            states[i] = advance(s, fs[i], edge.dt)
+            for j in 0..i {
+                let x = states[i][0] - states[j][0]
+                let z = states[i][2] - states[j][2]
+                assert std.f64.sqrt(x*x+z*z) >= 0.068-1e-9
+            }
+        }
+        let incoming = total_energy(s, states)
+        assert incoming <= before + 1e-12
+        resolve(s, bounds, 0, 0.0, edge, mut states, mut events)?
+        assert total_energy(s, states) <= incoming + 1e-12
+    }
+    assert total_energy(s, states) == 0.0
+}
+
+test "shot: reaching a line at the rail is a touch, crossing at the roll boundary counts once" {
+    let s = sample_shot()
+    s.line = .Some(ShotLine { point: [2.97, 0.0], normal: [1.0, 0.0] })
+    let tr = s.play([2.9, 0.03, 0.75], 0, center_cue(1.0), 0.008)?
+    assert tr.events[0].kind == .Rail(1) && tr.events[1].kind == .Stop
+    s.size[0] = 6.0
+    s.line = .Some(ShotLine { point: [0.5 + 6.0/49.0, 0.0], normal: [1.0, 0.0] })
+    let roll = s.play([0.5, 0.03, 0.75], 0, center_cue(1.0), 0.008)?
+    assert roll.events.len() == 2 && roll.events[0].kind == .Cross(1)
+    assert std.f64.abs(roll.events[0].time - 1.0/7.0) < 1e-12
+}
+
+test "shot: shallow break with repeated contacts below coordinate resolution" {
+    let s = break_table()
+    let cue = center_cue(4.545)
+    cue.direction = [1.0, 0.006]
+    let tr = s.play(rack(), 0, cue, 0.008)?
+    assert tr.events[tr.events.len()-1].kind == .Stop
+    check_break(tr)
+}
+
+test "shot: caller budgets return explicit failures instead of partial tracks" {
+    let s = sample_shot()
+    let c: [f64; 3] = [0.5, 0.03, 0.75]
+    let .Err(a) = try s.play(c, 0, center_cue(0.5), 0.008, 3) else { assert false; return }
+    assert a.code == "frames"
+    let .Err(b) = try s.play(c, 0, center_cue(0.5), 0.008, 10000, 0) else { assert false; return }
+    assert b.code == "events"
+}
+
+test "shot: 200 dense breaks with varying tip, direction and speed stay below 5000 events each" {
+    let s = break_table()
+    let centers = rack()
+    for n in 0u64..200 {
+        let cue = center_cue(1.3 + 5.5*((n*17)%200).to_f64()/200.0)
+        cue.direction = [1.0, 0.18*((n*101)%200).to_f64()/200.0 - 0.09]
+        cue.tip = [0.02*((n*37)%200).to_f64()/200.0 - 0.01, 0.02*((n*73)%200).to_f64()/200.0 - 0.01]
+        if n == 0 { cue.speed = 1.342; cue.tip = [0.0080, -0.0052] }
+        if n == 1 { cue.speed = 2.851; cue.tip = [0.0116, -0.0024] }
+        if n == 2 { cue.speed = 6.281; cue.tip = [-0.0073, 0.0097] }
+        let tr = s.play(centers, 0, cue, 0.008, 12000000, 5000)?
+        assert tr.events[0].kind is .Hit(_)
+        assert tr.events.len() < 5000 && tr.events[tr.events.len()-1].kind == .Stop
+    }
+}
+
+test "shot: weak contacts use available energy and preserve pair momentum" {
+    let s = break_table()
+    for spin in [0.0f64, 0.001, 5.0] {
+        for rail in [false, true] {
+            let a: [f64; 9] = [0.0, 0.034, 0.0, 0.0001, 0.0, 0.0, 0.0, spin, 0.0]
+            let b: [f64; 9] = [0.0, 0.034, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            let before = total_energy(s, [a, b])
+            separate(mut a, mut b, [1.0, 0.0], s.pair.radius, rail)
+            let after = total_energy(s, [a, b])
+            assert std.f64.abs(after-before) <= 1e-12 * before
+            if !rail { assert std.f64.abs(a[3]+b[3] - 0.0001) < 1e-15 }
+            if spin == 5.0 { assert std.f64.abs(a[3]-b[3] - 0.001) < 1e-15 }
+            if spin == 0.0 { assert a[3] == 0.0001 && b[3] == 0.0 }
+        }
+    }
+}
