@@ -1,0 +1,47 @@
+namespace groom
+
+// Perspective with a specified vertical span in the plane of interest.
+// Geometry is expressed in the same units as the camera. A thin aperture
+// gives a BLUR RADIUS in pixels = factor * abs(z-focus)/(distance-z).
+// z is signed distance toward the viewer from the framing plane.
+// The last component converts a circle of confusion to pixels, not texels.
+pub fn lens(span: f32, distance: f32, focus: f32, radius: f32, height: f32, mut result: [f32]) -> i32 {
+    if result.len()!=4 || !(span>0.0f32 && distance>0.0f32 && focus<distance && radius>=0.0f32 && height>0.0f32) {return -1}
+    if !std.f32.is_finite(distance) || !std.f32.is_finite(focus) || !std.f32.is_finite(span) {return -1}
+    result[0]=1.0f32/distance
+    result[1]=focus
+    result[2]=(radius.to_f64()*height.to_f64()/span.to_f64()*distance.to_f64()/(distance.to_f64()-focus.to_f64())).to_f32()
+    result[3]=height/span
+    for f in result { if !std.f32.is_finite(f) {return -1} }
+    1
+}
+
+test "stop down and move focus" {
+    let m=[0.0f32;4]
+    assert lens(10.0f32,50.0f32,10.0f32,0.2f32,800.0f32,mut m)==1
+    assert std.f32.abs(m[2]-20.0f32)<0.0001f32
+    assert lens(10.0f32,50.0f32,10.0f32,0.0f32,800.0f32,mut m)==1
+    assert m[2]==0.0f32
+    assert lens(10.0f32,50.0f32,50.0f32,0.1f32,800.0f32,mut m)==-1
+}
+
+// Three samples of a measured profile. Dimensionless lateral coordinate
+// u in [-1,1]. A quadratic Bezier with a separate middle control value.
+// Apply the offset before closure, scaled by sqrt(1-u^2), so that the ends
+// coincide at both canthi for all values of the controls.
+pub fn lid_profile(u: f32, inner: f32, middle: f32, outer: f32) -> f32 {
+    let a=std.f32.clamp(0.5f32+0.5f32*u,0.0f32,1.0f32)
+    let b=1.0f32-a
+    2.0f32*std.f32.sqrt(a*b)*(b*b*inner+2.0f32*a*b*middle+a*a*outer)
+}
+
+test "profile has pinned endpoints" {
+    assert lid_profile(-1.0f32,0.2f32,0.3f32,0.4f32)==0.0f32
+    assert lid_profile(1.0f32,0.2f32,0.3f32,0.4f32)==0.0f32
+    assert std.f32.abs(lid_profile(0.0f32,0.2f32,0.3f32,0.4f32)-0.3f32)<0.00001f32
+}
+
+@export("groom_lens")
+pub fn ffi_lens(span: f32, distance: f32, focus: f32, radius: f32, height: f32, mut result: [f32]) -> i32 {
+    lens(span, distance, focus, radius, height, mut result)
+}
