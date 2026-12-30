@@ -1,0 +1,68 @@
+diff --git a/src/geometry/io/mesh3d_extract_tests.blood b/src/geometry/io/mesh3d_extract_tests.blood
+index f022e69..8108f26 100644
+--- a/src/geometry/io/mesh3d_extract_tests.blood
++++ b/src/geometry/io/mesh3d_extract_tests.blood
+@@ -179,3 +179,21 @@ test "bloodshot.mesh3d_extract: rejects groom, out-of-bounds IDs, and corrupted
+     let g_ioob = meshextract_single_bank(); g_ioob.indices[1] = 3u32
+     assert meshextract_is_invalid(g_ioob, id0)
+ }
++
++test "bloodshot.3d: mesh_paint reads back every paint record and stays empty without paint" {
++    let g = bloodshot.Geometry3D {}
++    let plain = g.add(meshextract_tri())
++    let p = bloodshot.Paint3D { tint: bloodshot.v3(0.25, 0.5, 1.0), source: bloodshot.v3(3.0, 4.0, 5.0) }
++    let q = bloodshot.Paint3D { roughness_delta: -0.25, metallic_delta: 0.5, ..p }
++    let id = g.painted_mesh(meshextract_tri(), [p, q, p])?
++    assert g.mesh_paint(plain)?.len() == 0
++    let back = g.mesh_paint(id)?
++    assert back.len() == 3 && g.mesh(id)?.positions.len() == 3
++    assert back[0].tint.x == 0.25 && back[2].source.z == 5.0
++    assert back[1].roughness_delta == -0.25 && back[1].metallic_delta == 0.5 && back[0].metallic_delta == 0.0
++    let missing = try { let _ = g.mesh_paint(bloodshot.MeshId { index: 9u32 })?; false } catch {
++        bloodshot.Error { kind: bloodshot.ErrorKind.InvalidInput, .. } => true
++        bloodshot.Error { .. } => false
++    }
++    assert missing
++}
+diff --git a/src/geometry/io/mesh3d_io.blood b/src/geometry/io/mesh3d_io.blood
+index 686c239..4d1f746 100644
+--- a/src/geometry/io/mesh3d_io.blood
++++ b/src/geometry/io/mesh3d_io.blood
+@@ -136,6 +136,37 @@ pub fn Geometry3D.mesh(g: Geometry3D, id: MeshId) -> Mesh3D fails { Error } {
+     out
+ }
+ 
++/// Reads back the `Paint3D` records of a painted mesh, one per vertex in `Geometry3D.mesh`
++/// order, so an importer can edit or re-export vertex colour. Empty for an unpainted mesh.
++/// Fails with `ErrorKind.InvalidInput` for an out-of-bounds `id` or a truncated paint block.
++pub fn Geometry3D.mesh_paint(g: Geometry3D, id: MeshId) -> Vec<Paint3D> fails { Error } {
++    let idx = id.index.to_u64()
++    if id.index == MESH_INVALID_ID || idx >= g.spans.len() / 4 {
++        fail err(ErrorKind.InvalidInput, "Geometry3D.mesh_paint: mesh ${id.index} is out of bounds")
++    }
++    let v_start = g.spans[idx * 4].to_u64()
++    let tag = g.spans[idx * 4 + 1]
++    let out: Vec<Paint3D> = []
++    if (tag & SPAN_PAINT) == 0u32 { return out }
++    let v_count = (tag & SPAN_COUNT_MASK).to_u64()
++    let pose_v = if (tag & SPAN_MOVING) != 0u32 { v_count * 2 } else { v_count }
++    let total_v = g.vertices.len() / 8
++    if v_start > total_v || pose_v + v_count > total_v - v_start {
++        fail err(ErrorKind.InvalidInput, "Geometry3D.mesh_paint: mesh ${id.index} paint block is out of bounds")
++    }
++    out.reserve(v_count)
++    for i in 0..v_count {
++        let f = (v_start + pose_v + i) * 8
++        out.push(Paint3D {
++            tint: v3(g.vertices[f], g.vertices[f + 1], g.vertices[f + 2])
++            source: v3(g.vertices[f + 3], g.vertices[f + 4], g.vertices[f + 5])
++            roughness_delta: g.vertices[f + 6]
++            metallic_delta: g.vertices[f + 7]
++        })
++    }
++    out
++}
++
+ priv fn write_u32_le_slice_at(mut dst: [u32], bytes: [u8], byte_off: u64, words: u64) {
+     let i: u64 = 0
+     let bulk = words - (words & 7u64)

@@ -1,0 +1,13 @@
+/// `engine`: the agent-facing layer of Blood Engine. It reads one scene described as data and
+/// produces checked frames and Roblox packages on top of a pinned Bloodshot.
+Package {
+    name: "engine"
+    entry: "engine.main"
+    caps: [.Fs, .Process, .Clock, .Env, .Stdio, .Net, .Scheduler]
+    test_caps: [.Fs, .Process, .Clock, .Env, .Stdio, .Net, .Scheduler]
+    deps: [
+        Dep { name: "bloodshot", allow_ffi: true, caps: [.Fs, .Process, .Clock, .Env, .Stdio, .Net, .Scheduler] }
+        Dep { name: "materials" }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

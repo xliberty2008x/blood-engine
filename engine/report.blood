@@ -1,0 +1,102 @@
+/// The only thing a command says: one JSON object on stdout. An agent reads `ok`, then the
+/// findings. `code` is stable and safe to branch on; `message` is for the log.
+namespace engine
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Level { Error, Warning }
+
+@derive(std.Json)
+pub struct Finding {
+    pub level: Level
+    pub code: str
+    /// Where to look: a field path in the scene (`objects[2].material`), a node or a file.
+    pub at: str
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct Output {
+    pub path: str
+    pub bytes: u64
+    pub sha256: str
+}
+
+/// One measured number and the limit it was held to. A gate is green only when every row is.
+@derive(std.Json)
+pub struct Measure {
+    pub name: str
+    pub value: f64
+    pub limit: f64
+    /// `max`: value must not exceed the limit. `min`: value must reach it. `note`: no limit.
+    pub rule: str
+    pub ok: bool
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub ok: bool = true
+    pub command: str
+    pub scene: str = ""
+    pub findings: Vec<Finding> = []
+    pub measures: Vec<Measure> = []
+    pub outputs: Vec<Output> = []
+    pub elapsed_ms: u64 = 0
+}
+
+pub fn Report.new(command: str) -> Report { Report { command: command.clone() } }
+
+pub fn Report.error(mut r: Report, code: str, at: str, message: str) {
+    r.ok = false
+    r.findings.push(Finding { level: .Error, code: code.clone(), at: at.clone(), message: message.clone() })
+}
+
+pub fn Report.warn(mut r: Report, code: str, at: str, message: str) {
+    r.findings.push(Finding { level: .Warning, code: code.clone(), at: at.clone(), message: message.clone() })
+}
+
+pub fn Report.at_most(mut r: Report, name: str, value: f64, limit: f64) {
+    r.measure(name, value, limit, "max", value <= limit)
+}
+
+pub fn Report.at_least(mut r: Report, name: str, value: f64, limit: f64) {
+    r.measure(name, value, limit, "min", value >= limit)
+}
+
+/// A number worth knowing that no limit applies to.
+pub fn Report.note(mut r: Report, name: str, value: f64) {
+    r.measures.push(Measure { name: name.clone(), value, limit: 0.0, rule: "note", ok: true })
+}
+
+priv fn Report.measure(mut r: Report, name: str, value: f64, limit: f64, rule: str, ok: bool) {
+    if !ok {
+        r.error("limit", name, "$name is $value, the $rule is $limit")
+    }
+    r.measures.push(Measure { name: name.clone(), value, limit, rule: rule.clone(), ok })
+}
+
+/// Has this finding code been reported? For tests and for callers that react to one case.
+pub fn Report.has(r: Report, code: str) -> bool {
+    for f in r.findings { if f.code == code { return true } }
+    false
+}
+
+/// Write a file and record its size and hash, so another agent can check what it received.
+pub fn Report.write(mut r: Report, path: str, move data: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hash = std.crypto.Sha256.new()
+    hash.update(data)
+    let hex = hex_lower(hash.finish())
+    let bytes = data.len()
+    std.sys.Fs.write(path, data)?
+    r.outputs.push(Output { path: path.clone(), bytes, sha256: hex })
+}
+
+priv fn hex_lower(digest: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(digest.len() * 2)
+    for b in digest {
+        out.push_byte(digits.byte((b >> 4u8).to_u64()))
+        out.push_byte(digits.byte((b & 15u8).to_u64()))
+    }
+    out.to_str() ?? ""
+}
