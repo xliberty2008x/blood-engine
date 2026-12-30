@@ -1,0 +1,90 @@
+namespace reference
+
+/// Один канал лінійної яскравості. Формат записів у README, довжини в метрах.
+pub struct Scene {
+    pub plane: Vec<f32> = []
+    pub boxes: Vec<f32> = []
+    pub spheres: Vec<f32> = []
+    pub lamps: Vec<f32> = []
+    pub sky: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Options {
+    pub seed: u64
+    pub side: u32
+    pub bounces: u32 = 0
+}
+
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+priv fn problem(code: str, at: str, message: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
+}
+
+priv fn records(a: [f32], name: str, size: u64) fails { Problem } {
+    if a.len() % size != 0 {
+        fail problem("stride", name, "передай повні записи по $size чисел")
+    }
+    for i in 0u64..a.len() {
+        if !std.f32.is_finite(a[i]) {
+            fail problem("number", "$name[$i]", "заміни значення скінченним числом")
+        }
+    }
+}
+
+priv fn materials(a: [f32], name: str, size: u64) fails { Problem } {
+    records(a, name, size)?
+    for j in 0u64..(a.len()/size) {
+        let i = (j+1)*size-3
+        for index in i..(i+2) {
+            if a[index] < 0.0 || a[index] > 1.0 {
+                fail problem("material", "$name[$index]", "задай частку від 0 до 1")
+            }
+        }
+        if a[i+2] < 1.0 {
+            fail problem("material", "$name[${i+2}]", "задай показник заломлення від 1")
+        }
+    }
+}
+
+priv fn validate(s: Scene, rays: [f32], options: Options) fails { Problem } {
+    if options.side == 0 { fail problem("samples", "side", "задай хоча б одну пробу на вісь") }
+    if !std.f32.is_finite(s.sky) || s.sky < 0.0 {
+        fail problem("radiance", "sky", "задай скінченну невід’ємну яскравість")
+    }
+    if s.plane.len() > 4 { fail problem("plane", "plane", "передай одну площину або порожній масив") }
+    materials(s.plane, "plane", 4)?
+    materials(s.boxes, "boxes", 9)?
+    materials(s.spheres, "spheres", 7)?
+    records(s.lamps, "lamps", 6)?
+    records(rays, "rays", 6)?
+    for k in 0u64..(s.boxes.len()/9) {
+        for j in 0u64..3 {
+            let i = 9*k+j
+            if s.boxes[i] >= s.boxes[i+3] {
+                fail problem("bounds", "boxes[$i]", "задай мінімум строго меншим за максимум")
+            }
+        }
+    }
+    for k in 0u64..(s.spheres.len()/7) {
+        let i = 7*k+3
+        if s.spheres[i] <= 0.0 { fail problem("radius", "spheres[$i]", "збільш радіус до додатного") }
+    }
+    for k in 0u64..(s.lamps.len()/6) {
+        let i = 6*k+3
+        for index in i..(i+2) {
+            if s.lamps[index] <= 0.0 {
+                fail problem("lamp", "lamps[$index]", "задай додатний розмір у метрах")
+            }
+        }
+        if s.lamps[i+2] < 0.0 {
+            fail problem("lamp", "lamps[${i+2}]", "задай невід’ємну яскравість")
+        }
+    }
+    for k in 0u64..(rays.len()/6) {
+        let i = 6*k+3
+        let d = xyz(rays,i)
+        if dot(d,d) == 0.0 { fail problem("direction", "rays[$i]", "задай ненульовий напрям") }
+    }
+}

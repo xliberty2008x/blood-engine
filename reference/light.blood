@@ -1,0 +1,108 @@
+namespace reference
+
+// Для неполяризованого світла усереднюємо енергетичні коефіцієнти s та p.
+priv fn fresnel(cosine: f64, ior: f64) -> f64 {
+    if ior == 1.0 { return 0.0 }
+    let c = std.num.clamp(cosine, 0.0, 1.0)
+    let t = std.f64.sqrt(1.0 - (1.0-c*c)/(ior*ior))
+    let s = (c-ior*t)/(c+ior*t)
+    let p = (ior*c-t)/(ior*c+t)
+    0.5*(s*s+p*p)
+}
+
+priv fn reflect(d: V, normal: V) -> V {
+    unit(add(d, mul(normal, -2.0*dot(d,normal))))
+}
+
+// Рівномірний диск проєктуємо на півсферу. Густина cos(θ)/π скорочується з вагою Ламберта.
+priv fn diffuse(n: V, mut rng: std.rand.Rng) -> V {
+    let up = if std.f64.abs(n.y) < 0.9 { V { x: 0.0, y: 1.0, z: 0.0 } }
+             else { V { x: 1.0, y: 0.0, z: 0.0 } }
+    let u = unit(cross(n,up))
+    let r2 = rng.unit()
+    let (sn,cs) = std.f64.sin_cos(std.f64.TAU*rng.unit())
+    let tangent = add(mul(u,cs), mul(cross(n,u),sn))
+    unit(add(mul(tangent,std.f64.sqrt(r2)), mul(n,std.f64.sqrt(1.0-r2))))
+}
+
+// Проба площі кожної лампи. До неї має дійти промінь без ближчого перетину.
+priv fn direct(s: Scene, p: V, n: V, u: f64, v: f64) -> f64 {
+    let sum = 0.0f64
+    for k in 0u64..(s.lamps.len()/6) {
+        let i = 6*k
+        let w = s.lamps[i+3].to_f64()
+        let h = s.lamps[i+4].to_f64()
+        let offset = V { x: (u-0.5)*w, y: 0.0, z: (v-0.5)*h }
+        let delta = add(add(xyz(s.lamps,i), offset), mul(p,-1.0))
+        if delta.y <= 0.0 || dot(n,delta) <= 0.0 { continue }
+        let d = unit(delta)
+        let hit = first(s,p,d)
+        if hit.lamp is .Some(id) {
+            if id == i {
+                sum += hit.emission*w*h*d.y*dot(n,d) / (std.f64.PI*dot(delta,delta))
+            }
+        }
+    }
+    sum
+}
+
+priv fn path(s: Scene, o: V, d: V, hit: Hit, u: f64, v: f64, bounces: u32, mut rng: std.rand.Rng) -> f64 {
+    let h = hit.clone()
+    let incoming = d
+    let p = add(o, mul(d,h.t))
+    let weight = 1.0f64
+    let sum = 0.0f64
+    for depth in 0u64..=bounces.to_u64() {
+        let coat = fresnel(-dot(incoming,h.normal), h.ior)
+        let spec = h.mirror + (1.0-h.mirror)*coat
+        let matte = (1.0-spec)*h.albedo
+        if matte > 0.0 {
+            let x = if depth == 0 { u } else { rng.unit() }
+            let z = if depth == 0 { v } else { rng.unit() }
+            sum += weight*matte*direct(s,p,h.normal,x,z)
+        }
+        let total = spec + matte
+        if total == 0.0 { break }
+        // Вибір однієї гілки пропорційно внеску зберігає енергію.
+        let mirror = rng.unit()*total < spec
+        incoming = if mirror { reflect(incoming,h.normal) } else { diffuse(h.normal,mut rng) }
+        weight *= total
+        h = first(s,p,incoming)
+        if h.emission >= 0.0 {
+            // Лампу після матового відбиття вже враховано у direct. Небо враховуємо завжди.
+            if mirror || h.lamp.is_none() { sum += weight*h.emission }
+            break
+        }
+        p = add(p,mul(incoming,h.t))
+    }
+    sum
+}
+
+/// Один промінь [x,y,z,dx,dy,dz] на піксель або контрольну точку.
+pub fn render(scene: Scene, rays: [f32], options: Options) -> Vec<f32> fails { Problem } {
+    validate(scene,rays,options)?
+    let out: Vec<f32> = []
+    let side = options.side.to_u64()
+    for k in 0u64..(rays.len()/6) {
+        let o = xyz(rays,6*k)
+        let d = unit(xyz(rays,6*k+3))
+        let h = first(scene,o,d)
+        if h.emission >= 0.0 { out.push(h.emission.to_f32()); continue }
+        // Та сама послідовність для окремої точки й відповідного пікселя в кадрі.
+        let rng = std.rand.seeded(options.seed)
+        let sum = 0.0f64
+        for j in 0u64..side {
+            for i in 0u64..side {
+                let u = (i.to_f64()+rng.unit())/side.to_f64()
+                let v = (j.to_f64()+rng.unit())/side.to_f64()
+                sum += path(scene,o,d,h,u,v,options.bounces,mut rng)
+            }
+        }
+        let value = sum/(side*side).to_f64()
+        if !std.f64.is_finite(value) || value > std.f32.MAX.to_f64() {
+            fail problem("range", "pixel[$k]", "зменш яскравість або зміни масштаб сцени")
+        }
+        out.push(value.to_f32())
+    }
+    out
+}

@@ -1,0 +1,26 @@
+namespace core
+
+/// Freestanding wasm32 entry. Exercise geometry without host imports.
+fn sample() fails { Problem } {
+    let size = v3(1.0, 2.0, 3.0)
+    let box = box_mesh(size)?
+    assert box.indices.len() == 12*3
+    let a = corner(box, 0)
+    let b = corner(box, 1)
+    let c = corner(box, 2)
+    let center = a.add(b).add(c).scale(1.0/3.0)
+    assert b.sub(a).cross(c.sub(a)).dot(center) > 0.0
+    assert beveled_box(size, 0.125)?.indices.len() == 44*3
+    assert cylinder(0.5, 1.0, 64)?.indices.len() == 256*3
+    let m = sphere(1.0, 64, 32)?
+    assert m.positions.len() == (31*64+2)*3
+    let scale: [f32; 12] = [2.0,0.0,0.0,0.0, 0.0,2.0,0.0,0.0, 0.0,0.0,2.0,0.0]
+    let p = point(compose(inverse(scale)?, scale), size)
+    assert p.dot(size) == 14.0
+    assert std.f32.abs(to_srgb(to_linear(0.5)?)? - 0.5) < 0.000001
+}
+
+priv fn corner(m: Mesh, i: u64) -> V3 {
+    let j = 3*m.indices[i].to_u64()
+    v3(m.positions[j], m.positions[j+1], m.positions[j+2])
+}

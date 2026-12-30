@@ -1,0 +1,92 @@
+namespace rigglb
+
+fn word(b: [u8], i: u64) -> u64 {
+    b[i].to_u64() | (b[i+1].to_u64()<<8u64) | (b[i+2].to_u64()<<16u64) | (b[i+3].to_u64()<<24u64)
+}
+
+fn unpack(data: [u8]) -> (Document,u64) fails { Problem } {
+    if data.len()<28 || word(data,0)!=0x46546c67 || word(data,4)!=2 || word(data,8)!=data.len() {
+        fail issue("header","header","expected a complete GLB 2 file")
+    }
+    let end = 20+word(data,12)
+    if end%4!=0 || end+8>data.len() || word(data,16)!=0x4e4f534a || word(data,end+4)!=0x004e4942 {
+        fail issue("chunk","chunks","expected JSON, then a BIN chunk")
+    }
+    let size = word(data,end)
+    if size%4!=0 || end+8+size!=data.len() {
+        fail issue("chunk","BIN","expected one complete aligned binary chunk")
+    }
+    let text = try { std.text.from_utf8_slice(data[20..end])? } catch {
+        _ => fail issue("encoding","JSON","encode as UTF-8")
+    }
+    let doc = try { std.json.decode<Document>(text)? } catch {
+        e => fail issue("json",e.path() ?? "JSON","check glTF field types and required properties")
+    }
+    if doc.asset.version!="2.0" || doc.required.len()!=0 {
+        fail issue("format","asset","export core glTF 2.0 without required extensions")
+    }
+    if doc.buffers.len()!=1 || doc.buffers[0].uri is .Some(_) || doc.buffers[0].size>size || size-doc.buffers[0].size>3 {
+        fail issue("buffer","buffers","embed one buffer in BIN with 0 to 3 padding bytes")
+    }
+    (doc,end+8)
+}
+
+/// The entire span is validated once, before any element is addressed.
+@derive(Copy)
+struct Span { start: u64, stride: u64, count: u64, component: u64, bytes: u64 }
+
+fn span(doc: Document, index: u64, shape: str, lanes: u64, role: str) -> Span fails { Problem } {
+    let at = "accessors[$index]"
+    if index>=doc.accessors.len() { fail issue("reference",at,"missing accessor for $role") }
+    let a = doc.accessors[index]
+    let .Some(id) = a.view_id else { fail issue("storage",at,"supply a bufferView") }
+    if id>=doc.views.len() || a.sparse is .Some(_) {
+        fail issue("storage",at,"expected a dense accessor with a valid bufferView")
+    }
+    let v = doc.views[id]
+    let length = doc.buffers[0].size
+    if v.buffer!=0 || v.offset>length || v.size>length-v.offset || a.offset>v.size {
+        fail issue("bounds",at,"bufferView or offset exceeds BIN")
+    }
+    let c = a.component
+    let small = c==5121 || c==5123
+    let ok = if role=="joints" { small && !a.normalized }
+        else if role=="weights" { (small && a.normalized) || (c==5126 && !a.normalized) }
+        else if role=="indices" { (small || c==5125) && !a.normalized }
+        else { c==5126 && !a.normalized }
+    if !ok || a.shape!=shape || a.count==0 {
+        fail issue("format",at,"check count, shape ($shape), componentType and normalized for $role")
+    }
+    let bytes = if c==5121 {1u64} else if c==5123 {2u64} else {4u64}
+    let width = bytes*lanes
+    let attribute = role=="joints" || role=="weights" || role=="positions" || role=="normals"
+    if !attribute && v.stride is .Some(_) {
+        fail issue("stride",at,"use tightly packed data outside vertex attributes")
+    }
+    if attribute && a.offset%4!=0 { fail issue("alignment",at,"align vertex attributes to four bytes") }
+    let stride = v.stride ?? width
+    let start = v.offset+a.offset
+    if a.offset%bytes!=0 || start%bytes!=0 || stride<width || (v.stride is .Some(_) && (stride%4!=0 || stride>252)) {
+        fail issue("alignment",at,"check byteOffset and byteStride")
+    }
+    // Subtraction and division avoid overflow even for a malformed count.
+    let remaining = v.size-a.offset
+    if remaining<width || a.count-1>(remaining-width)/stride {
+        fail issue("bounds",at,"accessor crosses its bufferView")
+    }
+    Span { start, stride, count: a.count, component: c, bytes }
+}
+
+fn Span.uint(s: Span, b: [u8], row: u64, lane: u64) -> u64 {
+    let i=s.start+s.stride*row+s.bytes*lane
+    if s.bytes==1 { b[i].to_u64() }
+    else if s.bytes==2 { b[i].to_u64() | (b[i+1].to_u64()<<8u64) }
+    else { word(b,i) }
+}
+
+fn Span.number(s: Span, b: [u8], row: u64, lane: u64) -> f32 {
+    let u=s.uint(b,row,lane)
+    if s.component==5126 { std.f32.from_bits(u.to_u32()) }
+    else if s.component==5121 { u.to_f32()/255.0f32 }
+    else { u.to_f32()/65535.0f32 }
+}

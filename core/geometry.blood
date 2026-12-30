@@ -1,0 +1,86 @@
+namespace core
+
+@derive(Show, std.Json)
+pub struct Problem { pub code: str, pub at: str, pub message: str, pub hint: str }
+
+fn problem(code: str, at: str, message: str, hint: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone(), hint: hint.clone() }
+}
+
+@derive(Copy)
+pub struct V3 { pub x: f32, pub y: f32, pub z: f32 }
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x+b.x, a.y+b.y, a.z+b.z) }
+pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x-b.x, a.y-b.y, a.z-b.z) }
+pub fn V3.scale(a: V3, k: f32) -> V3 { v3(a.x*k, a.y*k, a.z*k) }
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x*b.x + a.y*b.y + a.z*b.z }
+pub fn V3.cross(a: V3, b: V3) -> V3 {
+    v3(a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x)
+}
+
+/// Row-major 3x4, with an implicit final row (0,0,0,1).
+pub fn point(m: [f32; 12], p: V3) -> V3 {
+    v3(m[0]*p.x + m[1]*p.y + m[2]*p.z + m[3],
+       m[4]*p.x + m[5]*p.y + m[6]*p.z + m[7],
+       m[8]*p.x + m[9]*p.y + m[10]*p.z + m[11])
+}
+
+/// Apply b first, then a.
+pub fn compose(a: [f32; 12], b: [f32; 12]) -> [f32; 12] {
+    let out = a
+    for i in 0..3 {
+        let r = i*4
+        for j in 0..4 {
+            out[r+j] = a[r]*b[j] + a[r+1]*b[j+4] + a[r+2]*b[j+8]
+        }
+        out[r+3] += a[r+3]
+    }
+    out
+}
+
+/// Cyclic row/column order includes the cofactor sign. Transpose while writing.
+pub fn inverse(m: [f32; 12]) -> [f32; 12] fails { Problem } {
+    let adj: [f64; 12] = [0.0; 12]
+    for i in 0..3 {
+        let r = ((i+1)%3)*4
+        let s = ((i+2)%3)*4
+        for j in 0..3 {
+            let u = (j+1)%3
+            let v = (j+2)%3
+            adj[j*4+i] = m[r+u].to_f64()*m[s+v].to_f64() - m[r+v].to_f64()*m[s+u].to_f64()
+        }
+    }
+    let det = m[0].to_f64()*adj[0] + m[1].to_f64()*adj[4] + m[2].to_f64()*adj[8]
+    if det == 0.0 {
+        fail problem("singular", "matrix", "Zero determinant", "Use three independent axes")
+    }
+    let out = m
+    for i in 0..3 {
+        let r = i*4
+        for j in 0..3 { adj[r+3] -= adj[r+j]*m[4*j+3].to_f64() }
+        for j in 0..4 {
+            out[r+j] = (adj[r+j]/det).to_f32()
+            if !std.f32.is_finite(out[r+j]) {
+                fail problem("non_finite", "matrix", "Invalid inverse", "Use a finite, well-scaled matrix")
+            }
+        }
+    }
+    out
+}
+
+fn channel(x: f32) fails { Problem } {
+    if !(x >= 0.0 && x <= 1.0) {
+        fail problem("bad_channel", "channel", "Invalid intensity", "Use a finite value from 0 to 1")
+    }
+}
+
+pub fn to_linear(x: f32) -> f32 fails { Problem } {
+    channel(x)?
+    if x <= 0.04045 { x/12.92 } else { std.f32.pow((x+0.055)/1.055, 2.4) }
+}
+
+pub fn to_srgb(x: f32) -> f32 fails { Problem } {
+    channel(x)?
+    if x <= 0.0031308 { 12.92*x } else { 1.055*std.f32.pow(x, 1.0/2.4) - 0.055 }
+}

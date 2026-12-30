@@ -1,0 +1,134 @@
+namespace rigglb
+
+// by_node[node id] and slot[skin joint index] address the same output palette.
+// A non-joint on the path to a joint must remain a static identity.
+struct Order { by_node: Vec<u64>, slot: Vec<u64>, bridge: Vec<bool> }
+
+fn check_key(key: [f32], at: str) fails { Problem } {
+    for v in key {
+        if !std.f32.is_finite(v) { fail issue("number",at,"expected finite TRS values") }
+    }
+    let q=0.0f32
+    for j in 3u64..7u64 { q+=key[j]*key[j] }
+    if !(std.f32.abs(q-1.0f32)<=0.01f32) { fail issue("rotation",at,"normalize the quaternion") }
+    for j in 7u64..10u64 {
+        if std.f32.abs(key[j]-1.0f32)>=0.00001f32 { fail issue("scale",at,"bake scale into geometry and inverse binds") }
+    }
+}
+
+priv fn rest_key(node: Node, id: u64) -> Vec<f32> fails { Problem } {
+    let at="nodes[$id]"
+    if node.matrix is .Some(_) || node.translation.len()!=3 || node.rotation.len()!=4 || node.scale.len()!=3 {
+        fail issue("transform",at,"export local translation, rotation and scale as TRS")
+    }
+    let key: Vec<f32>=[]
+    for x in node.translation { key.push(x) }
+    for x in node.rotation { key.push(x) }
+    for x in node.scale { key.push(x) }
+    check_key(key,at)?
+    key
+}
+
+priv fn bind_row(inv: Option<Span>, bin: [u8], joint: u64, mut dst: Vec<f32>) fails { Problem } {
+    let a=[0.0f32;16]
+    if inv is .Some(access) {
+        for i in 0u64..16u64 { a[i]=access.number(bin,joint,i) }
+    } else {
+        for i in 0u64..4u64 { a[i*5]=1.0f32 }
+    }
+    // Input is column-major MAT4. The rig expects affine, proper rigid
+    // transforms because the same basis rotates both points and normals.
+    let at="inverseBindMatrices[$joint]"
+    for x in a { if !std.f32.is_finite(x) { fail issue("number",at,"expected finite matrix elements") } }
+    if a[3]!=0.0f32 || a[7]!=0.0f32 || a[11]!=0.0f32 || a[15]!=1.0f32 {
+        fail issue("bind",at,"expected an affine matrix")
+    }
+    for r in 0u64..3u64 {
+        for c in 0u64..3u64 {
+            let dot=0.0f32
+            for k in 0u64..3u64 { dot+=a[4*r+k]*a[4*c+k] }
+            let expected=if r==c {1.0f32} else {0.0f32}
+            if !(std.f32.abs(dot-expected)<0.0001f32) { fail issue("bind",at,"remove scale and shear from the bind pose") }
+        }
+        for c in 0u64..4u64 { dst.push(a[4*c+r]) }
+    }
+    let det=a[0]*(a[5]*a[10]-a[6]*a[9])-a[4]*(a[1]*a[10]-a[2]*a[9])+a[8]*(a[1]*a[6]-a[2]*a[5])
+    if det<0.0f32 { fail issue("bind",at,"remove mirrored bind transforms") }
+}
+
+fn skeleton(doc: Document, bin: [u8], skin: u64, mut model: Model) -> Order fails { Problem } {
+    if skin>=doc.skins.len() { fail issue("skin","skins[$skin]","select an existing skin") }
+    let s=doc.skins[skin]
+    let n=s.joints.len()
+    let size=doc.nodes.len()
+    if n==0 || n>size { fail issue("joints","skins[$skin].joints","expected distinct joint nodes") }
+    let inv: Option<Span> = if s.inverse is .Some(index) {
+        let a=span(doc,index,"MAT4",16,"bind")?
+        if a.count<n { fail issue("bind","skins[$skin]","provide one inverse bind matrix per joint") }
+        .Some(a)
+    } else { .None }
+    let parent=Vec.filled(size,size)
+    for i in 0u64..size {
+        for c in doc.nodes[i].children {
+            if c>=size || parent[c]!=size { fail issue("parent","nodes[$i].children","expected distinct nodes with a single parent") }
+            parent[c]=i
+        }
+    }
+    // A declared skeleton must contain every joint. Without it we infer the
+    // topmost ancestor of the first joint and require one connected tree.
+    let root=s.skeleton ?? size
+    if s.skeleton is .Some(id) && id>=size { fail issue("root","skins[$skin].skeleton","select an existing root") }
+    let covered=Vec.filled(size,false)
+    let original=Vec.filled(size,n)
+    for j in 0u64..n {
+        let i=s.joints[j]
+        if i>=size || original[i]!=n { fail issue("joint","skins[$skin].joints[$j]","invalid or duplicate joint") }
+        original[i]=j
+    }
+    // Resolve every ancestor once. Following parents first retains the file's
+    // original order whenever it was already topological. No recursion.
+    let by_node=Vec.filled(size,n)
+    let slot=Vec.filled(n,n)
+    let bridge=Vec.filled(size,false)
+    let seen=Vec.filled(size,0u8)
+    let nearest=Vec.filled(size,n)
+    for joint in s.joints {
+        let path: Vec<u64>=[]
+        let i=joint
+        while i!=size && seen[i]!=2u8 {
+            if seen[i]==1u8 { fail issue("cycle","nodes[$i]","joint hierarchy contains a cycle") }
+            seen[i]=1u8
+            path.push(i)
+            i=parent[i]
+        }
+        let p=if i==size {n} else {nearest[i]}
+        for k in 0u64..path.len() {
+            let id=path[path.len()-1-k]
+            if root==size { root=id }
+            covered[id]=id==root || (parent[id]!=size && covered[parent[id]])
+            let key=rest_key(doc.nodes[id],id)?
+            if original[id]==n {
+                for j in 0u64..6u64 {
+                    if key[j]!=0.0f32 { fail issue("ancestor","nodes[$id]","bake non-joint transforms or include the ancestor in the skin") }
+                }
+                for j in 7u64..10u64 {
+                    if key[j]!=1.0f32 { fail issue("ancestor","nodes[$id]","bake the exact ancestor scale into the skin") }
+                }
+                bridge[id]=true
+            } else {
+                let index=model.nodes.len()
+                model.nodes.push(id)
+                model.parents.push(if p==n {-1i32} else {p.to_i32()})
+                for v in key { model.rest.push(v) }
+                bind_row(inv,bin,original[id],mut model.bind)?
+                by_node[id]=index
+                slot[original[id]]=index
+                p=index
+            }
+            nearest[id]=p
+            seen[id]=2u8
+        }
+        if !covered[joint] { fail issue("root","skins[$skin]","select a common ancestor of all joints") }
+    }
+    Order { by_node, slot, bridge }
+}

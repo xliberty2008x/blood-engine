@@ -1,0 +1,104 @@
+namespace reference
+
+// Вхід і вихід у f32. Нормалі, перетини й суми рахуємо у f64.
+@derive(Copy)
+priv struct V { x: f64, y: f64, z: f64 }
+
+priv fn xyz(a: [f32], i: u64) -> V {
+    V { x: a[i].to_f64(), y: a[i+1].to_f64(), z: a[i+2].to_f64() }
+}
+
+priv fn add(a: V, b: V) -> V { V { x: a.x+b.x, y: a.y+b.y, z: a.z+b.z } }
+priv fn mul(a: V, k: f64) -> V { V { x: a.x*k, y: a.y*k, z: a.z*k } }
+priv fn dot(a: V, b: V) -> f64 { a.x*b.x + a.y*b.y + a.z*b.z }
+priv fn unit(a: V) -> V { mul(a, 1.0 / std.f64.sqrt(dot(a, a))) }
+priv fn cross(a: V, b: V) -> V {
+    V { x: a.y*b.z-a.z*b.y, y: a.z*b.x-a.x*b.z, z: a.x*b.y-a.y*b.x }
+}
+
+priv struct Hit {
+    t: f64 = std.f64.INFINITY
+    normal: V = V { x: 0.0, y: 1.0, z: 0.0 }
+    albedo: f64 = 0.0
+    mirror: f64 = 0.0
+    ior: f64 = 1.0
+    emission: f64 = 0.0
+    lamp: Option<u64> = .None
+}
+
+// Відкидаємо перетин із початком вторинного променя в межах 1 нм.
+priv const EPS: f64 = 1e-9
+
+priv fn surface(t: f64, n: V, a: [f32], i: u64) -> Hit {
+    Hit { t, normal: n, albedo: a[i].to_f64(), mirror: a[i+1].to_f64(),
+          ior: a[i+2].to_f64(), emission: -1.0 }
+}
+
+// Перетин трьох проміжків уздовж променя. Паралельна вісь не потребує ділення.
+priv fn slab(o: V, d: V, a: [f32], i: u64, mut h: Hit) {
+    let p = [o.x, o.y, o.z]
+    let v = [d.x, d.y, d.z]
+    let near = -std.f64.INFINITY
+    let far = std.f64.INFINITY
+    let face = 0u64
+    let exit_face = 0u64
+    for j in 0u64..3 {
+        let lo = a[i+j].to_f64()
+        let hi = a[i+j+3].to_f64()
+        if v[j] == 0.0 {
+            if p[j] < lo || p[j] > hi { return }
+            continue
+        }
+        let u = (lo-p[j])/v[j]
+        let w = (hi-p[j])/v[j]
+        if std.num.min(u,w) > near { near = std.num.min(u,w); face = j }
+        if std.num.max(u,w) < far { far = std.num.max(u,w); exit_face = j }
+        if near > far { return }
+    }
+    if near <= EPS { near = far; face = exit_face }
+    if near <= EPS || near >= h.t { return }
+    let n: [f64; 3] = [0.0, 0.0, 0.0]
+    n[face] = if v[face] < 0.0 { 1.0 } else { -1.0 }
+    h = surface(near, V { x: n[0], y: n[1], z: n[2] }, a, i+6)
+}
+
+// Напрям одиничний. Нормаль матової або дзеркальної поверхні обернена до спостерігача.
+priv fn first(s: Scene, o: V, d: V) -> Hit {
+    let h = Hit { emission: s.sky.to_f64() }
+    if d.y != 0.0 && !s.plane.is_empty() {
+        let t = (s.plane[0].to_f64()-o.y)/d.y
+        if t > EPS {
+            let ny = if d.y < 0.0 { 1.0 } else { -1.0 }
+            h = surface(t, V { x: 0.0, y: ny, z: 0.0 }, s.plane, 1)
+        }
+    }
+    for k in 0u64..(s.boxes.len()/9) { slab(o, d, s.boxes, 9*k, mut h) }
+    for k in 0u64..(s.spheres.len()/7) {
+        let i = 7*k
+        let to_center = add(xyz(s.spheres,i), mul(o,-1.0))
+        let radius = s.spheres[i+3].to_f64()
+        let b = dot(to_center,d)
+        let lateral = cross(to_center,d)
+        let square = radius*radius - dot(lateral,lateral)
+        if square < 0.0 { continue }
+        let delta = std.f64.sqrt(square)
+        let t = if b-delta > EPS { b-delta } else { b+delta }
+        if t > EPS && t < h.t {
+            let normal = unit(add(mul(d,t), mul(to_center,-1.0)))
+            h = surface(t, if dot(normal,d) > 0.0 { mul(normal,-1.0) } else { normal }, s.spheres, i+4)
+        }
+    }
+    if d.y == 0.0 { return h }
+    for k in 0u64..(s.lamps.len()/6) {
+        let i = 6*k
+        let c = xyz(s.lamps,i)
+        let t = (c.y-o.y)/d.y
+        if t <= EPS || t >= h.t { continue }
+        if std.f64.abs(o.x+t*d.x-c.x) <= 0.5*s.lamps[i+3].to_f64() &&
+           std.f64.abs(o.z+t*d.z-c.z) <= 0.5*s.lamps[i+4].to_f64() {
+            let emission = if d.y > 0.0 { s.lamps[i+5].to_f64() } else { 0.0 }
+            h = Hit { t, emission, lamp: .Some(i) }
+        }
+    }
+    h
+}

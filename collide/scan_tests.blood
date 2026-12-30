@@ -1,0 +1,133 @@
+namespace collide
+
+// At each height a right triangle occupies x,z >= 0 and x+z <= 2.
+// The full scan uses these inequalities only, without any tree or vector code.
+priv fn layers(n: u64, mut vertices: Vec<f32>, mut indices: Vec<u32>) {
+    for i in 0u64..n {
+        let y = i.to_f32()*0.5f32
+        for v in [0.0f32,y,0.0, 0.0,y,2.0, 2.0,y,0.0] { vertices.push(v) }
+        for j in 0u64..3 { indices.push((i*3+j).to_u32()) }
+    }
+}
+
+priv fn sample(mut seed: u64) -> f32 {
+    seed = (seed*48271)%2147483647
+    (seed%4096).to_f32()/1024.0f32-1.0f32
+}
+
+priv fn same(a: Hit, b: Hit) -> bool {
+    if a.triangle != b.triangle || a.t.to_bits() != b.t.to_bits() ||
+       a.distance.to_bits() != b.distance.to_bits() { return false }
+    for k in 0u64..3 {
+        if a.point[k].to_bits() != b.point[k].to_bits() { return false }
+    }
+    true
+}
+
+priv fn agree(a: Option<Hit>, b: Option<Hit>) -> bool {
+    if a is .Some(x) {
+        if b is .Some(y) { return same(x,y) }
+        return false
+    }
+    b is .None
+}
+
+priv fn matches(h: Option<Hit>, id: u64, t: f64, p: [f32], d: [f32]) -> bool {
+    let .Some(a) = h else { return false }
+    if a.triangle != id || std.f64.abs(a.t-t) > 0.000001 { return false }
+    for k in 0u64..3 {
+        let target = p[k].to_f64()+t*d[k].to_f64()
+        if std.f64.abs(a.point[k].to_f64()-target) > 0.000001 { return false }
+    }
+    true
+}
+
+test "collide: 10000 nearest, ray and sweep queries against a full scan and rebuild" {
+    let vertices: Vec<f32> = []
+    let indices: Vec<u32> = []
+    layers(8,mut vertices,mut indices)
+    let mesh = build(vertices,indices)?
+    // Reverse the layers, changing both child bounds on every level.
+    for i in 0u64..8 {
+        for j in 0u64..3 { vertices[9*i+3*j+1] = 2.0f32-i.to_f32()*0.5f32 }
+    }
+    mesh.refit(vertices)?
+    let rebuilt = build(vertices,indices)?
+    let seed = 45u64
+    let ray_hits = 0u64
+    let sweep_hits = 0u64
+    for trial in 0u64..10000 {
+        let p = [sample(mut seed),sample(mut seed),sample(mut seed)]
+        let dy = if trial%2 == 0 { 2.0f32 } else { -2.0f32 }
+        let d = [sample(mut seed)-1.0f32,dy,sample(mut seed)-1.0f32]
+        let dt = (sample(mut seed)+1.0f32)/8.0f32
+        let x = p[0].to_f64()
+        let y = p[1].to_f64()
+        let z = p[2].to_f64()
+        let qx = if x < 0.0 { 0.0f64 } else { x }
+        let qz = if z < 0.0 { 0.0f64 } else { z }
+        if qx+qz > 2.0 {
+            qx = std.f64.clamp((x-z+2.0)/2.0,0.0,2.0)
+            qz = 2.0-qx
+        }
+        let nearest_id = 0u64
+        let dist2 = 100.0f64
+        let id = 8u64
+        let first = 100.0f64
+        for i in 0u64..8 {
+            let height = vertices[9*i+1].to_f64()
+            let sq = (x-qx)*(x-qx)+(y-height)*(y-height)+(z-qz)*(z-qz)
+            if sq < dist2 { nearest_id = i; dist2 = sq }
+            let t = (height-y)/dy.to_f64()
+            let u = x+t*d[0].to_f64()
+            let v = z+t*d[2].to_f64()
+            if t >= 0.0 && t < first && u >= 0.0 && v >= 0.0 && u+v <= 2.0 {
+                id = i
+                first = t
+            }
+        }
+        let q = mesh.nearest(p)?
+        let ray = mesh.ray(p,d)?
+        let sweep = mesh.sweep(p,d,dt)?
+        assert q.triangle == nearest_id && std.f64.abs(q.distance-std.f64.sqrt(dist2)) <= 0.000001
+        assert q.point[0] == qx.to_f32() && q.point[1] == vertices[9*nearest_id+1] && q.point[2] == qz.to_f32()
+        if id == 8 { assert ray is .None } else {
+            assert matches(ray,id,first,p,d)
+            ray_hits += 1
+        }
+        if first > dt.to_f64() { assert sweep is .None } else {
+            assert matches(sweep,id,first,p,d)
+            sweep_hits += 1
+        }
+        assert same(q,rebuilt.nearest(p)?) && same(q,mesh.nearest(p)?)
+        assert agree(ray,rebuilt.ray(p,d)?) && agree(ray,mesh.ray(p,d)?)
+        assert agree(sweep,rebuilt.sweep(p,d,dt)?) && agree(sweep,mesh.sweep(p,d,dt)?)
+    }
+    assert ray_hits == 2017 && sweep_hits == 865
+}
+
+// Only the test harness reads the clock. Run with --show-output in dev mode.
+test "collide: build and query timings for 1000 and 50000 triangles" {
+    for n in [1000u64,50000u64] {
+        let vertices: Vec<f32> = []
+        let indices: Vec<u32> = []
+        layers(n,mut vertices,mut indices)
+        let start = std.perf.now_ns()
+        let mesh = build(vertices,indices)?
+        let built = std.perf.now_ns()
+        let hits = 0u64
+        for i in 0u64..1000 {
+            let x = i.to_f32()/1000.0f32
+            let p = [x,-1.0f32,0.5f32]
+            let d = [0.0f32,1.0,0.0]
+            if mesh.ray(p,d)? is .Some(h) {
+                if h.triangle == 0 && h.distance == 1.0 { hits += 1 }
+            }
+        }
+        let done = std.perf.now_ns()
+        assert hits == 1000
+        let build_ns = built-start
+        let rays_ns = done-built
+        dbg("triangles=$n build_ns=$build_ns rays_1000_ns=$rays_ns")
+    }
+}

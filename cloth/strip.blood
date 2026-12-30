@@ -1,0 +1,48 @@
+namespace cloth
+
+/// Нерозтяжна консоль під власною вагою, на одиницю ширини.
+/// Від вільного кінця (нульовий момент) до краю столу. Кути від горизонталі
+/// вниз у серединах відрізків. На останній півклітинці до затиску лишається
+/// половина повороту. Від’ємний кут означає замалий нахил вільного кінця.
+priv fn trace(mut angles: Vec<f64>, tip: f64, load: f64) -> f64 {
+    let theta = tip
+    let turn = 0.0
+    for i in 0..angles.len() {
+        angles[angles.len() - 1 - i] = theta
+        turn += load * (i.to_f64() + 0.5) * std.f64.cos(theta)
+        if i + 1 == angles.len() { return theta - turn * 0.5 }
+        theta -= turn
+        if theta < 0.0 { return theta }
+    }
+    theta
+}
+
+/// Статичний профіль xyz від краю столу вздовж +Z. Довжина в м,
+/// поверхнева густина в кг/м², жорсткість на згин у Н·м.
+pub fn cantilever(length: f32, density: f32, rigidity: f32, segments: u32) -> Vec<f32> fails { Problem } {
+    positive(length, "length")?
+    positive(density, "density")?
+    positive(rigidity, "rigidity")?
+    if segments == 0 {
+        fail Problem { code: "segments", at: "segments", message: "Порожній профіль.", hint: "Задайте хоча б один відрізок." }
+    }
+    let ds = length.to_f64() / segments.to_f64()
+    let load = GRAVITY * density.to_f64() * ds * ds * ds / rigidity.to_f64()
+    let angles = Vec.filled(segments.to_u64(), 0.0f64)
+    let (lo, hi) = (0.0f64, std.f64.PI * 0.5)
+    for _ in 0..56 {
+        let mid = (lo + hi) * 0.5
+        if trace(mut angles, mid, load) < 0.0 { lo = mid } else { hi = mid }
+    }
+    if std.f64.abs(trace(mut angles, hi, load)) > 1.0e-8 {
+        fail Problem { code: "convergence", at: "length", message: "Не вдалося узгодити нахил на краю столу.", hint: "Перевірте одиниці жорсткості та зменште звис." }
+    }
+    let profile: Vec<f32> = [0.0, 0.0, 0.0]
+    let (y, z) = (0.0f64, 0.0f64)
+    for theta in angles {
+        y -= ds * std.f64.sin(theta)
+        z += ds * std.f64.cos(theta)
+        profile.append_copy([0.0f32, y.to_f32(), z.to_f32()])
+    }
+    profile
+}

@@ -1,0 +1,112 @@
+namespace collide
+
+/// Original zero-based face, point and distance in metres. For a cast the
+/// parameter satisfies point = origin + t * direction (seconds for a sweep).
+@derive(Copy, Show)
+pub struct Hit {
+    pub triangle: u64
+    pub point: [f32; 3]
+    pub distance: f64
+    pub t: f64
+}
+
+priv fn vector(values: [f32], at: str) -> V fails { Problem } {
+    if values.len() != 3 { fail problem("vector",at,"supply exactly three components") }
+    finite(values,at)?
+    xyz(values,0)
+}
+
+priv fn hit(id: u64, p: V, q: V, t: f64) -> Hit {
+    Hit {
+        triangle: id
+        point: [q.x.to_f32(),q.y.to_f32(),q.z.to_f32()]
+        distance: std.f64.sqrt(squared(sub(q,p)))
+        t
+    }
+}
+
+priv fn lower_bound(b: Bounds, p: V) -> f64 {
+    let sum = 0.0f64
+    for k in 0u64..3 {
+        let x = axis(p,k)
+        let gap = high(0.0,high(axis(b.lo,k)-x,x-axis(b.hi,k)))
+        sum += gap*gap
+    }
+    sum
+}
+
+pub fn Mesh.nearest(mesh: Mesh, point: [f32]) -> Hit fails { Problem } {
+    let p = vector(point,"point")?
+    let q = closest(face(mesh.positions,mesh.indices,0),p)
+    let best = squared(sub(q,p))
+    let id = 0u64
+    let i = 0u64
+    while i < mesh.nodes.len() {
+        let node = mesh.nodes[i]
+        i += 1
+        if lower_bound(node.bounds,p) > best {
+            i = node.next
+        } else if node.next == i && node.id != 0 {
+            let candidate = closest(face(mesh.positions,mesh.indices,node.id),p)
+            let dist = squared(sub(candidate,p))
+            if dist < best || (dist == best && node.id < id) {
+                id = node.id
+                best = dist
+                q = candidate
+            }
+        }
+    }
+    hit(id,p,q,0.0)
+}
+
+priv fn reaches(b: Bounds, p: V, d: V, limit: f64) -> bool {
+    let first = 0.0f64
+    let last = limit
+    for k in 0u64..3 {
+        let x = axis(p,k)
+        let v = axis(d,k)
+        if !clip(x-axis(b.lo,k),v,mut first,mut last) ||
+           !clip(axis(b.hi,k)-x,-v,mut first,mut last) { return false }
+    }
+    true
+}
+
+priv fn cast(mesh: Mesh, p: V, d: V, limit: f64) -> Option<Hit> {
+    let best = limit
+    let id = mesh.indices.len()/3
+    let i = 0u64
+    while i < mesh.nodes.len() {
+        let node = mesh.nodes[i]
+        i += 1
+        if !reaches(node.bounds,p,d,best) {
+            i = node.next
+        } else if node.next == i {
+            let f = face(mesh.positions,mesh.indices,node.id)
+            if crossing(f,p,d,best) is .Some(t) {
+                if t < best || node.id < id {
+                    best = t
+                    id = node.id
+                }
+            }
+        }
+    }
+    if id == mesh.indices.len()/3 { return .None }
+    .Some(hit(id,p,along(p,d,best),best))
+}
+
+pub fn Mesh.ray(mesh: Mesh, origin: [f32], direction: [f32]) -> Option<Hit> fails { Problem } {
+    let p = vector(origin,"origin")?
+    let d = vector(direction,"direction")?
+    if squared(d) == 0.0 { fail problem("direction","direction","supply a nonzero direction") }
+    // Larger than any finite f32 coordinate span divided by a nonzero f32.
+    cast(mesh,p,d,1.0e100f64)
+}
+
+pub fn Mesh.sweep(mesh: Mesh, origin: [f32], velocity: [f32], dt: f32) -> Option<Hit> fails { Problem } {
+    let p = vector(origin,"origin")?
+    let d = vector(velocity,"velocity")?
+    if !std.f32.is_finite(dt) || dt < 0.0 {
+        fail problem("step","dt","supply a finite nonnegative duration in seconds")
+    }
+    cast(mesh,p,d,dt.to_f64())
+}

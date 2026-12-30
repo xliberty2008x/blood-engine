@@ -1,0 +1,58 @@
+namespace particles
+
+priv const G: f64 = 9.81
+
+// Integrals of exp(-k t), once and twice. Use the series where t - travel loses digits.
+priv fn integrals(k: f64, t: f64) -> (f64, f64) {
+    if k == 0.0 { return (t, t * t * 0.5) }
+    let x = k * t
+    let travel = -std.f64.expm1(-x) / k
+    let fall = if x < 0.0001 { t * t * (0.5 - x / 6.0 + x * x / 24.0) } else { (t - travel) / k }
+    (travel, fall)
+}
+
+// All drops start with the same vertical motion. In age order each impact is solved once.
+@derive(Copy)
+priv struct Arc {
+    start: f64
+    height: f64
+    speed: f64
+}
+
+priv fn Arc.sample(a: Arc, k: f64, t: f64) -> (f64, f64) {
+    let (travel, fall) = integrals(k, t)
+    (a.height + a.speed * travel - G * fall, a.speed * std.f64.exp(-k * t) - G * travel)
+}
+
+priv fn advance(mut a: Arc, src: Source, age: f64) -> (f64, f64) {
+    let k = src.drag.to_f64()
+    loop {
+        if a.height == 0.0 && a.speed == 0.0 { return (0.0, 0.0) }
+        let t = age - a.start
+        // Equal elastic flights repeat forever. Skip complete periods in one operation.
+        if k == 0.0 && a.height == 0.0 && a.speed > 0.0 && src.restitution == 1.0 {
+            t = std.f64.rem_euclid(t, 2.0 * a.speed / G)
+        }
+        let (y, v) = a.sample(k, t)
+        if y > 0.0 || (y == 0.0 && v >= 0.0) { return (y, v) }
+
+        // The descending crossing is unique, including when both faces were passed.
+        let low = 0.0
+        let high = t
+        for _ in 0..48 {
+            let mid = (low + high) * 0.5
+            let (h, _) = a.sample(k, mid)
+            if h >= 0.0 { low = mid } else { high = mid }
+        }
+        let (_, incoming) = a.sample(k, high)
+        if a.start + high == a.start && a.speed > 0.0 {
+            a.speed = 0.0
+            return (0.0, 0.0)
+        }
+        a.start += high
+        a.height = 0.0
+        a.speed = -incoming * src.restitution.to_f64()
+        // Resolve the finite-time accumulation of rebounds below a nanometre.
+        if a.speed * a.speed < 2.0 * G * 1e-9 { a.speed = 0.0 }
+    }
+}
