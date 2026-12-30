@@ -1,0 +1,123 @@
+namespace simplify
+
+/// Uniform barycentric lattice on every face, including vertices and edges.
+pub const DIVISIONS: u64 = 8
+
+priv struct Face { a: V, b: V, c: V, n: V }
+
+priv fn face(m: Mesh, f: u64) -> Face {
+    let a = vertex(m,m.indices[3*f])
+    let b = vertex(m,m.indices[3*f+1])
+    let c = vertex(m,m.indices[3*f+2])
+    Face { a: a, b: b, c: c, n: normal(a,b,c) }
+}
+
+priv fn segment2(p: V, a: V, b: V) -> f64 {
+    let d = sub(b,a)
+    let w = sub(p,a)
+    let t = std.f64.clamp(inner(d,w)/inner(d,d),0.0,1.0)
+    let r = sub(w,scale(d,t))
+    inner(r,r)
+}
+
+// For a projection inside the three oriented edges, use the plane.
+// Otherwise the nearest point lies on a side (possibly at its endpoint).
+priv fn distance2(p: V, f: Face) -> f64 {
+    let pa = sub(p,f.a)
+    if inner(cross(sub(f.b,f.a),pa),f.n) >= 0.0 &&
+        inner(cross(sub(f.c,f.b),sub(p,f.b)),f.n) >= 0.0 &&
+        inner(cross(sub(f.a,f.c),sub(p,f.c)),f.n) >= 0.0 {
+        let h = inner(pa,f.n)
+        return h*h/inner(f.n,f.n)
+    }
+    std.f64.min(segment2(p,f.a,f.b),std.f64.min(segment2(p,f.b,f.c),segment2(p,f.c,f.a)))
+}
+
+priv struct Node {
+    lo: V, hi: V
+    begin: u64, end: u64
+    left: u64 = NONE, right: u64 = NONE
+}
+
+priv fn coord(v: V, axis: u64) -> f64 {
+    if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z }
+}
+
+priv fn center3(f: Face, axis: u64) -> f64 {
+    coord(f.a,axis)+coord(f.b,axis)+coord(f.c,axis)
+}
+
+// Temporary median tree. It belongs only to the distance pass and never
+// uses quadrics, source IDs, collapse order or vertex correspondence.
+priv fn index_faces(mut faces: Vec<Face>, mut nodes: Vec<Node>, begin: u64, end: u64) -> u64 {
+    let lo = faces[begin].a
+    let hi = lo
+    for i in begin..end {
+        for v in [faces[i].a,faces[i].b,faces[i].c] {
+            lo.x = std.f64.min(lo.x,v.x)
+            lo.y = std.f64.min(lo.y,v.y)
+            lo.z = std.f64.min(lo.z,v.z)
+            hi.x = std.f64.max(hi.x,v.x)
+            hi.y = std.f64.max(hi.y,v.y)
+            hi.z = std.f64.max(hi.z,v.z)
+        }
+    }
+    let node = Node { lo: lo, hi: hi, begin: begin, end: end }
+    if end-begin > 6 {
+        let d = sub(hi,lo)
+        let axis = if d.x >= d.y && d.x >= d.z { 0u64 } else if d.y >= d.z { 1u64 } else { 2u64 }
+        let part = faces.items.slice_mut(begin,end)
+        part.sort_by { a,b => center3(a,axis).cmp(center3(b,axis)) }
+        let mid = (begin+end)/2
+        node.left = index_faces(mut faces,mut nodes,begin,mid)
+        node.right = index_faces(mut faces,mut nodes,mid,end)
+    }
+    nodes.push(node)
+    nodes.len()-1
+}
+
+priv fn box2(p: V, n: Node) -> f64 {
+    let x = p.x-std.f64.clamp(p.x,n.lo.x,n.hi.x)
+    let y = p.y-std.f64.clamp(p.y,n.lo.y,n.hi.y)
+    let z = p.z-std.f64.clamp(p.z,n.lo.z,n.hi.z)
+    x*x+y*y+z*z
+}
+
+priv fn nearest2(p: V, faces: [Face], nodes: [Node], i: u64, limit: f64) -> f64 {
+    let n = nodes[i]
+    let best = limit
+    if n.left == NONE {
+        for j in n.begin..n.end { best = std.f64.min(best,distance2(p,faces[j])) }
+    } else {
+        let l = box2(p,nodes[n.left])
+        let r = box2(p,nodes[n.right])
+        if std.f64.min(l,r) < best {
+            best = nearest2(p,faces,nodes,if l < r { n.left } else { n.right },best)
+        }
+        if std.f64.max(l,r) < best {
+            best = nearest2(p,faces,nodes,if l < r { n.right } else { n.left },best)
+        }
+    }
+    best
+}
+
+priv fn sample_distance(a: Mesh, b: Mesh) -> f64 {
+    let faces = Vec.new<Face>()
+    for f in 0u64..b.indices.len()/3 { faces.push(face(b,f)) }
+    let nodes = Vec.new<Node>()
+    let root = index_faces(mut faces,mut nodes,0,faces.len())
+    let worst = 0.0f64
+    for i in 0u64..a.indices.len()/3 {
+        let f = face(a,i)
+        for j in 0u64..DIVISIONS+1 {
+            for k in 0u64..DIVISIONS+1-j {
+                let a0 = scale(f.a,(DIVISIONS-j-k).to_f64())
+                let b0 = scale(f.b,j.to_f64())
+                let c0 = scale(f.c,k.to_f64())
+                let p = scale(plus(plus(a0,b0),c0),1.0/DIVISIONS.to_f64())
+                worst = std.f64.max(worst,nearest2(p,faces,nodes,root,std.f64.INFINITY))
+            }
+        }
+    }
+    std.f64.sqrt(worst)
+}

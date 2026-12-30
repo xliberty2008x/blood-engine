@@ -1,0 +1,80 @@
+namespace simplify
+
+@derive(Copy)
+priv struct V { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+
+priv fn vertex(m: Mesh, v: u32) -> V {
+    let i = v.to_u64()*3
+    V { x: m.xyz[i].to_f64(), y: m.xyz[i+1].to_f64(), z: m.xyz[i+2].to_f64() }
+}
+
+priv fn plus(a: V, b: V) -> V { V { x: a.x+b.x, y: a.y+b.y, z: a.z+b.z } }
+priv fn sub(a: V, b: V) -> V { V { x: a.x-b.x, y: a.y-b.y, z: a.z-b.z } }
+priv fn scale(a: V, k: f64) -> V { V { x: k*a.x, y: k*a.y, z: k*a.z } }
+priv fn inner(a: V, b: V) -> f64 { a.x*b.x+a.y*b.y+a.z*b.z }
+priv fn cross(a: V, b: V) -> V {
+    V { x: a.y*b.z-a.z*b.y, y: a.z*b.x-a.x*b.z, z: a.x*b.y-a.y*b.x }
+}
+
+priv fn normal(a: V, b: V, c: V) -> V { cross(sub(b,a),sub(c,a)) }
+
+priv fn face_normal(m: Mesh, i: u64) -> V {
+    normal(vertex(m,m.indices[i]),vertex(m,m.indices[i+1]),vertex(m,m.indices[i+2]))
+}
+
+// Symmetric part A, linear coefficient b and constant k of p'Ap + 2b'p + k.
+priv struct Quadric {
+    xx: f64 = 0.0, xy: f64 = 0.0, xz: f64 = 0.0
+    yy: f64 = 0.0, yz: f64 = 0.0, zz: f64 = 0.0
+    b: V = V {}
+    k: f64 = 0.0
+}
+
+priv fn combine(a: Quadric, b: Quadric) -> Quadric {
+    Quadric {
+        xx: a.xx+b.xx, xy: a.xy+b.xy, xz: a.xz+b.xz
+        yy: a.yy+b.yy, yz: a.yz+b.yz, zz: a.zz+b.zz
+        b: plus(a.b,b.b), k: a.k+b.k
+    }
+}
+
+priv fn quadrics(m: Mesh, normals: [V]) -> Vec<Quadric> {
+    let q = Vec.filled<Quadric>(m.xyz.len()/3, Quadric {})
+    for f in 0u64..normals.len() {
+        let n = normals[f]
+        let d = -inner(n,vertex(m,m.indices[3*f]))
+        let plane = Quadric {
+            xx: n.x*n.x, xy: n.x*n.y, xz: n.x*n.z
+            yy: n.y*n.y, yz: n.y*n.z, zz: n.z*n.z
+            b: scale(n,d), k: d*d
+        }
+        for c in 3u64*f..3u64*f+3 {
+            let i = m.indices[c].to_u64()
+            q[i] = combine(q[i],plane)
+        }
+    }
+    q
+}
+
+priv fn cost(q: Quadric, p: V) -> f64 {
+    let a = q.xx*p.x*p.x+q.yy*p.y*p.y+q.zz*p.z*p.z
+    let b = q.xy*p.x*p.y+q.xz*p.x*p.z+q.yz*p.y*p.z
+    std.f64.max(0.0,a+2.0*(b+inner(q.b,p))+q.k)
+}
+
+// Solve A p = -b by cofactors. Near a singular patch compare endpoints
+// instead. Score and test the actual f32 coordinates that will be emitted.
+priv fn optimum(q: Quadric) -> Option<V> {
+    let x = V { x: q.xx, y: q.xy, z: q.xz }
+    let y = V { x: q.xy, y: q.yy, z: q.yz }
+    let z = V { x: q.xz, y: q.yz, z: q.zz }
+    let det = inner(x,cross(y,z))
+    let tr = q.xx+q.yy+q.zz
+    if det <= 1e-14f64*tr*tr*tr { return .None }
+    let p = scale(plus(plus(scale(cross(y,z),q.b.x),scale(cross(z,x),q.b.y)),scale(cross(x,y),q.b.z)),-1.0/det)
+    let a = p.x.to_f32()
+    let b = p.y.to_f32()
+    let c = p.z.to_f32()
+    if !std.f32.is_finite(a) || !std.f32.is_finite(b) || !std.f32.is_finite(c) { return .None }
+    .Some(V { x: a.to_f64(), y: b.to_f64(), z: c.to_f64() })
+}

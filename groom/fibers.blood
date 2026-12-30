@@ -1,0 +1,147 @@
+namespace groom
+
+// Directions follow the same four joints as their roots. A direction has w=0.
+// Input weights per vertex: 4 weights, then 4 indices (exact nonnegative integers).
+// The palette is row-major 3x4, bind-to-current. The last 3 guide channels are
+// copied verbatim. Project on the posed normal AFTER barycentric interpolation.
+// Keep the magnitude: a short vector can be a deliberately weak comb direction.
+pub fn transport(weights: [f32], palette: [f32], guides: [f32], mut out: [f32]) -> i32 {
+    let n=weights.len()/8
+    if weights.len()!=8*n || palette.len()%12!=0 || guides.len()!=n*6 || out.len()!=n*6 { return -1 }
+    for i in 0u64..n {
+        let a=6*i
+        let x=guides[a]
+        let y=guides[a+1]
+        let z=guides[a+2]
+        let total=0.0f32
+        for k in 0u64..3u64 {
+            out[a+k]=0.0f32
+            out[a+3+k]=guides[a+3+k]
+        }
+        for k in 0u64..4u64 {
+            let w=weights[8*i+k]
+            if !(w>=0.0f32 && w<=1.0f32) { return -2 }
+            if w>0.0f32 {
+                let j=weights[8*i+k+4]
+                if !(j>=0.0f32 && j<(palette.len()/12).to_f32()) { return -3 }
+                let index=j.to_u64()
+                if index.to_f32()!=j { return -3 }
+                for r in 0u64..3u64 {
+                    let p=index*12+r*4
+                    out[a+r]+=w*(palette[p]*x+palette[p+1]*y+palette[p+2]*z)
+                }
+                total+=w
+            }
+        }
+        for k in 0u64..6u64 { if !std.f32.is_finite(out[a+k]) {return -4} }
+        if !(std.f32.abs(total-1.0f32)<0.0001f32) { return -2 }
+    }
+    1
+}
+
+// A continuous field in REST space. Sample once per follicle at load.
+// Inputs xyz and inverse characteristic length. Channels: comb perturbation,
+// curvature, length multiplier, pigment multiplier. No clock or camera input.
+// Two layers avoid identical parallel strokes. Integer grid boundaries are
+// intentionally absent, including at negative coordinates.
+pub fn field(roots: [f32], mut out: [f32]) -> i32 {
+    if roots.len()%4!=0 || out.len()!=roots.len() { return -1 }
+    for i in 0u64..roots.len()/4 {
+        let j=4*i
+        let scale=roots[j+3]
+        if !(scale>0.0f32) {return -2}
+        let x=roots[j]*scale
+        let y=roots[j+1]*scale
+        let z=roots[j+2]*scale
+        if !std.f32.is_finite(x) || !std.f32.is_finite(y) || !std.f32.is_finite(z) {return -2}
+        let a=std.f32.sin(x*3.01f32+z*1.97f32+std.f32.sin(y*2.29f32-z*0.86f32))
+        let b=std.f32.sin(2.2f32*x-1.83f32*y+3.17f32*z+1.49f32*a)
+        let c=std.f32.sin(x*9.41f32+y*3.72f32-4.75f32*z+1.97f32*b)
+        let d=std.f32.sin(z*11.17f32+y*5.07f32+x*5.23f32+1.82f32*a)
+        out[j]=0.178f32*a+0.112f32*b+0.095f32*c
+        out[j+1]=0.203f32*b-0.101f32*c+0.071f32*d
+        out[j+2]=1.0f32+0.152f32*a-0.117f32*d+0.071f32*c
+        out[j+3]=1.0f32+0.119f32*b+0.103f32*c+0.093f32*d
+        for k in 0u64..4u64 { if !std.f32.is_finite(out[j+k]) {return -2} }
+    }
+    1
+}
+
+test "translation must not steer a fiber" {
+    let w=[1.0f32,0.0f32,0.0f32,0.0f32,0.0f32,0.0f32,0.0f32,0.0f32]
+    let m=[0.0f32,-1.0f32,0.0f32,9.0f32,1.0f32,0.0f32,0.0f32,8.0f32,0.0f32,0.0f32,1.0f32,-3.0f32]
+    let g=[1.0f32,0.0f32,0.0f32,0.3f32,0.2f32,1.0f32]
+    let o=[0.0f32;6]
+    assert transport(w,m,g,mut o)==1
+    assert o[0]==0.0f32 && o[1]==1.0f32 && o[2]==0.0f32 && o[3]==g[3]
+    w[4]=0.5f32
+    assert transport(w,m,g,mut o)==-3
+}
+
+test "coincident roots agree" {
+    let a=[-0.4f32,0.6f32,0.2f32,2.0f32,-0.4f32,0.6f32,0.2f32,2.0f32]
+    let o=[0.0f32;8]
+    assert field(a,mut o)==1
+    for i in 0u64..4u64 { assert o[i]==o[4+i] }
+    a[3]=0.0f32
+    assert field(a,mut o)==-2
+}
+
+// Companion surfaces of longer hairs must follow the same response as the
+// finer fibers. Apply after skinning to freshly posed vertices, never add the
+// result to the previous frame. Zero compliance pins the base. Limit the
+// length of a displacement smoothly without clipping each axis separately.
+pub fn follow(offset: [f32], compliance: [f32], radius: f32, stride: u64, mut points: [f32]) -> i32 {
+    if stride<3 || points.len()%stride!=0 || offset.len()!=3*(points.len()/stride) || compliance.len()!=points.len()/stride {return -1}
+    if !(radius>0.0f32 && std.f32.is_finite(radius)) {return -2}
+    for i in 0u64..compliance.len() {
+        let t=compliance[i]
+        if !(t>=0.0f32 && t<=1.0f32) {return -2}
+        let m=radius
+        for k in 0u64..3u64 {
+            let a=std.f32.abs(offset[3*i+k])
+            if !std.f32.is_finite(a) {return -2}
+            if a>m {m=a}
+        }
+        let q=radius/m
+        let sum=q*q
+        for k in 0u64..3u64 {
+            let u=offset[3*i+k]/m
+            sum+=u*u
+        }
+        let factor=t*radius/std.f32.sqrt(sum)
+        for k in 0u64..3u64 {
+            points[stride*i+k]+=(offset[3*i+k]/m)*factor
+            if !std.f32.is_finite(points[stride*i+k]) {return -2}
+        }
+    }
+    1
+}
+
+test "pin the base and limit the end along the whole vector" {
+    let d=[3.0f32,4.0f32,0.0f32,3.0f32,4.0f32,0.0f32]
+    let c=[0.0f32,0.5f32]
+    let p=[0.0f32;8]
+    p[7]=10.0f32
+    assert follow(d,c,12.0f32,4,mut p)==1
+    assert p[0]==0.0f32 && p[1]==0.0f32 && p[7]==10.0f32
+    assert std.f32.abs(p[4]-18.0f32/13.0f32)<0.00001f32
+    assert std.f32.abs(p[5]-24.0f32/13.0f32)<0.00001f32
+    c[1]=1.1f32
+    assert follow(d,c,1.0f32,4,mut p)==-2
+}
+
+@export("groom_transport")
+pub fn ffi_transport(weights: [f32], palette: [f32], guides: [f32], mut out: [f32]) -> i32 {
+    transport(weights, palette, guides, mut out)
+}
+
+@export("groom_field")
+pub fn ffi_field(roots: [f32], mut out: [f32]) -> i32 {
+    field(roots, mut out)
+}
+
+@export("groom_follow")
+pub fn ffi_follow(offset: [f32], compliance: [f32], radius: f32, stride: u64, mut points: [f32]) -> i32 {
+    follow(offset, compliance, radius, stride, mut points)
+}

@@ -1,0 +1,157 @@
+namespace pulse
+
+// Anchor one clip to a scene tick. Subtract integers first, even on a seek
+// across the anchor. A rate of zero freezes the pose at the anchor position.
+pub fn clock(tick: u64, origin: u64, hz: u64, at: f64, rate: f64, mut position: [f64]) -> i32 {
+    if position.len() != 1 { return -1 }
+    if hz == 0 || !std.f64.is_finite(at) || !std.f64.is_finite(rate) { return -5 }
+    let elapsed = if tick >= origin { (tick-origin).to_f64() } else { -(origin-tick).to_f64() }
+    let local = at + (elapsed / hz.to_f64()) * rate
+    if !std.f64.is_finite(local) { return -5 }
+    position[0] = local
+    1
+}
+
+// Find a bracketing pair independently for each query. An exact key returns
+// its original level, even when the next segment is shorter than a frame.
+priv fn pulse_at(times: [f64], levels: [f64], t: f64) -> f64 {
+    let left = 0u64
+    let right = times.len()-1
+    if t <= times[left] || t >= times[right] { return 0.0 }
+    while right-left > 1 {
+        let mid = left + (right-left)/2
+        if times[mid] <= t { left = mid } else { right = mid }
+    }
+    if t == times[left] { return levels[left] }
+    let u = (t-times[left]) / (times[right]-times[left])
+    let w = 0.5 - 0.5 * std.f64.cos(std.f64.PI * u)
+    // A convex sum avoids losing a small level on the falling edge.
+    (1.0-w)*levels[left] + w*levels[right]
+}
+
+// Evaluate the same control signal at audio or animation positions.
+// Check the entire batch before writing, including non-monotonic seeks.
+pub fn envelope(times: [f64], levels: [f64], positions: [f64], mut out: [f64]) -> i32 {
+    let n = times.len()
+    if n < 2 || n != levels.len() || positions.len() != out.len() { return -1 }
+    for i in 0u64..n {
+        if !std.f64.is_finite(times[i]) { return -2 }
+        if i > 0 && (times[i] <= times[i-1] || !std.f64.is_finite(times[i]-times[i-1])) { return -2 }
+        if !(levels[i] >= 0.0 && levels[i] <= 1.0) { return -3 }
+    }
+    if levels[0] != 0.0 || levels[n-1] != 0.0 { return -3 }
+    for t in positions { if !std.f64.is_finite(t) { return -4 } }
+    for i in 0u64..positions.len() {
+        out[i] = pulse_at(times, levels, positions[i])
+    }
+    1
+}
+
+@export("pulse_clock")
+pub fn ffi_pulse_clock(tick: u64, origin: u64, hz: u64, at: f64, rate: f64, mut position: [f64]) -> i32 {
+    clock(tick, origin, hz, at, rate, mut position)
+}
+
+@export("pulse_envelope")
+pub fn ffi_pulse_envelope(times: [f64], levels: [f64], positions: [f64], mut out: [f64]) -> i32 {
+    envelope(times, levels, positions, mut out)
+}
+
+test "raised cosine at one third and two thirds, repeated and reverse seeks" {
+    let times = [-2.0f64, 1.0, 7.0, 8.0, 9.0]
+    let levels = [0.0f64, 1.0, 0.0, 0.0, 0.0]
+    let positions = [7.5f64, -3.0, -2.0, 1.0, 5.0, -1.0, 3.0, 1.0, 0.0, 9.0, 10.0]
+    let expected = [0.0f64, 0.0, 0.0, 1.0, 0.25, 0.25, 0.75, 1.0, 0.75, 0.0, 0.0]
+    let out = [0.0f64;11]
+    assert ffi_pulse_envelope(times, levels, positions, mut out) == 1
+    for i in 0u64..expected.len() { assert std.f64.abs(out[i]-expected[i]) < 1.0e-12 }
+}
+
+test "two sources with distinct offsets share a fractional frame accent" {
+    // Scene time 1/8 s. Grid A runs at 25 frames/s. Grid B starts 1/16 s
+    // later and runs at 40 frames/s. A fixed-step clock also works in silence.
+    let a = [0.0f64;1]
+    let b = [0.0f64;1]
+    let silent = [0.0f64;1]
+    assert ffi_pulse_clock(6000, 0, 48000, 0.0, 25.0, mut a) == 1
+    assert clock(6000, 3000, 48000, 0.0, 40.0, mut b) == 1
+    assert clock(15, 0, 120, 0.0, 25.0, mut silent) == 1
+    assert a[0] == 3.125 && b[0] == 2.5 && a[0] == silent[0]
+    let ta = [0.0f64, 3.125, 5.0]
+    let tb = [2.0f64, 2.5, 4.0]
+    let levels = [0.0f64, 0.625, 0.0]
+    let out = [0.0f64;1]
+    assert envelope(ta, levels, a, mut out) == 1 && out[0] == 0.625
+    assert envelope(tb, levels, b, mut out) == 1 && out[0] == 0.625
+}
+
+test "pause and resume re-anchor without advancing through the pause" {
+    let p = [0.0f64;1]
+    let first = 10000000000000000000u64
+    assert clock(first+3, first, 8, 0.0, 2.0, mut p) == 1
+    assert p[0] == 0.75
+    let held = p[0]
+    assert clock(first+203, first+3, 8, held, 0.0, mut p) == 1
+    assert p[0] == held
+    assert clock(first+204, first+203, 8, held, 2.0, mut p) == 1
+    assert p[0] == 1.0
+    assert clock(first+202, first+203, 8, held, 2.0, mut p) == 1
+    assert p[0] == 0.5
+    assert clock(first+1, first, 8, held, -2.0, mut p) == 1
+    assert p[0] == 0.5
+}
+
+test "reject invalid input before touching any output" {
+    let t = [0.0f64, 1.0, 2.0]
+    let levels = [0.0f64, 1.0, 0.0]
+    let query = [0.0f64, 1.0]
+    let out = [7.0f64;2]
+    assert envelope(query, levels, query, mut out) == -1
+    t[2] = 1.0
+    assert envelope(t, levels, query, mut out) == -2
+    t[2] = 2.0
+    levels[2] = 0.1
+    assert envelope(t, levels, query, mut out) == -3
+    levels[2] = 0.0
+    levels[1] = -0.1
+    assert envelope(t, levels, query, mut out) == -3
+    levels[1] = 1.0
+    query[1] = std.f64.sqrt(-1.0)
+    assert envelope(t, levels, query, mut out) == -4
+    assert clock(1, 0, 1, 0.0, 1.0, mut out) == -1
+    let p = [9.0f64;1]
+    assert clock(1, 0, 0, 0.0, 1.0, mut p) == -5
+    assert clock(10, 0, 1, 0.0, 1.0e308, mut p) == -5
+    assert out[0] == 7.0 && out[1] == 7.0 && p[0] == 9.0
+}
+
+test "isolated PCM peak survives an unequal buffer split" {
+    // The crest at 7/64 s is sample 875 at 8000 Hz, or frame 2.734375
+    // at 25 Hz. Start the window 123 samples before it.
+    let times = [2.5f64, 2.734375, 3.0]
+    let levels = [0.0f64, 0.875, 0.0]
+    let cursor = [0.0f64;1]
+    let query = [0.0f64;256]
+    let gain = [0.0f64;256]
+    for i in 0u64..256u64 {
+        assert clock(752+i, 0, 8000, 0.0, 25.0, mut cursor) == 1
+        query[i] = cursor[0]
+    }
+    assert envelope(times, levels, query, mut gain) == 1
+    let peak = 0u64
+    for i in 0u64..256u64 {
+        if gain[i] > gain[peak] { peak = i }
+    }
+    assert peak == 123 && gain[peak] == 0.875
+    assert gain[0] == 0.0 && gain[255] == 0.0
+    let second = [0.0f64;155]
+    for i in 0u64..155u64 {
+        assert clock(853+i, 853, 8000, query[101], 25.0, mut cursor) == 1
+        second[i] = cursor[0]
+    }
+    let split = [0.0f64;155]
+    assert envelope(times, levels, second, mut split) == 1
+    for i in 0u64..155u64 {
+        assert std.f64.abs(split[i] - gain[101+i]) < 1.0e-12
+    }
+}

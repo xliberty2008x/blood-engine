@@ -1,0 +1,180 @@
+namespace groom
+
+// Time-domain response in the basis of affine skinning matrices. Each scalar
+// channel models the displacement of a damped tip relative to a moving root.
+// A piecewise linear root changes velocity at each knot. Apply that impulse
+// to the relative velocity, then propagate the free damped oscillator exactly.
+// x'' + 2*zeta*omega*x' + omega^2*x = -base''. dt in seconds, hz in cycles/s.
+// Rows are [frame][channel]. Last row duplicates the first for periodic data.
+// Base acceleration is linear, so the response commutes with fixed skin weights.
+pub fn spring(base: [f32], stride: u64, dt: f32, hz: f32, damping: f32, periodic: i32, mut out: [f32]) -> i32 {
+    if stride==0 || base.len()!=out.len() || base.len()%stride!=0 || base.len()/stride<3 {return -1}
+    if !std.f32.is_finite(dt) || !std.f32.is_finite(hz) || !(dt>0.0f32 && hz>0.0f32 && damping>0.0f32 && damping<1.0f32) {return -2}
+    for f in base {if !std.f32.is_finite(f) {return -2}}
+    let n=base.len()/stride-1
+    let omega=6.28318530718f32*hz
+    let g=omega*damping
+    let w=omega*std.f32.sqrt(1.0f32-damping*damping)
+    if !(w>0.0f32 && std.f32.is_finite(w*dt) && std.f32.is_finite(omega*omega)) {return -4}
+    let decay=std.f32.exp(-g*dt)
+    let c=decay*std.f32.cos(w*dt)
+    let s=decay*std.f32.sin(w*dt)/w
+    let a=c+g*s
+    let b=c-g*s
+    let k=-omega*omega*s
+    for j in 0u64..stride {
+        let x=0.0f32
+        let v=0.0f32
+        // The periodic solution solves (I - A^n) state = response from zero.
+        // This avoids a warm-up count or a seam at short loop lengths.
+        if periodic!=0 {
+            if !(std.f32.abs(base[n*stride+j]-base[j])<0.0002f32) {return -3}
+            for i in 0u64..n {
+                let r=i*stride+j
+                let prev=if i==0 {base[(n-1)*stride+j]} else {base[r-stride]}
+                // A tolerated closing sample represents the first key exactly.
+                let next=if i+1==n {base[j]} else {base[r+stride]}
+                v-=((next-base[r])-(base[r]-prev))/dt
+                let y=a*x+s*v
+                v=k*x+b*v
+                x=y
+            }
+            let span=dt*n.to_f32()
+            let end=std.f32.exp(-g*span)
+            let cc=end*std.f32.cos(w*span)
+            let ss=end*std.f32.sin(w*span)/w
+            let det=(1.0f32-cc)*(1.0f32-cc)+w*w*ss*ss
+            if !(det>0.0f32 && std.f32.is_finite(det)) {return -4}
+            let nx=((1.0f32-cc+g*ss)*x+ss*v)/det
+            v=((1.0f32-cc-g*ss)*v-omega*omega*ss*x)/det
+            x=nx
+        }
+        for i in 0u64..n {
+            let r=i*stride+j
+            if !std.f32.is_finite(x) {return -4}
+            out[r]=x
+            let prev=if i>0 {base[r-stride]} else {if periodic!=0 {base[(n-1)*stride+j]} else {base[j]}}
+            let next=if periodic!=0 && i+1==n {base[j]} else {base[r+stride]}
+            v-=((next-base[r])-(base[r]-prev))/dt
+            let y=a*x+s*v
+            v=k*x+b*v
+            x=y
+        }
+        if !std.f32.is_finite(x) {return -4}
+        out[n*stride+j]=if periodic!=0 {out[j]} else {x}
+    }
+    1
+}
+
+test "lag opposes an impulse then settles" {
+    let x=[0.0f32;41]
+    let y=[0.0f32;41]
+    for i in 2u64..41u64 { x[i]=1.0f32 }
+    assert spring(x,1,0.0333333f32,3.0f32,0.53f32,0,mut y)==1
+    assert y[2]<-0.5f32
+    assert std.f32.abs(y[40])<0.00002f32
+    assert spring(x,1,0.0333333f32,3.0f32,0.53f32,1,mut y)==-3
+}
+
+test "cyclic shifts preserve the response at a loop seam" {
+    let x=[0.0f32,1.0f32,0.0f32,-1.0f32,0.0f32]
+    let y=[1.0f32,0.0f32,-1.0f32,0.0f32,1.0f32]
+    let p=[0.0f32;5]
+    let q=[0.0f32;5]
+    assert spring(x,1,0.0333333f32,2.1f32,0.42f32,1,mut p)==1
+    assert spring(y,1,0.0333333f32,2.1f32,0.42f32,1,mut q)==1
+    for i in 0u64..4u64 {assert std.f32.abs(p[i+1]-q[i])<0.00001f32}
+    assert p[4]==p[0]
+}
+
+// Apply an affine displacement palette to weighted rest points, mixing the
+// soft and stiff responses per root. The returned offset is NOT a position.
+// Unlike transport(), fourth columns are displacement and must be included.
+pub fn offsets(weights: [f32], roots: [f32], fast: [f32], slow: [f32], mut out: [f32]) -> i32 {
+    let n=weights.len()/8
+    if weights.len()!=8*n || roots.len()!=4*n || out.len()!=3*n || fast.len()!=slow.len() || fast.len()%12!=0 {return -1}
+    for i in 0u64..n {
+        let mix=roots[4*i+3]
+        if !(mix>=0.0f32 && mix<=1.0f32) {return -2}
+        let x=roots[4*i]
+        let y=roots[4*i+1]
+        let z=roots[4*i+2]
+        let total=0.0f32
+        for k in 0u64..3u64 {out[i*3+k]=0.0f32}
+        for j in 0u64..4u64 {
+            let w=weights[8*i+j]
+            if !(w>=0.0f32 && w<=1.0f32) {return -2}
+            if w>0.0f32 {
+                let id=weights[8*i+4+j]
+                if !(id>=0.0f32 && id<(fast.len()/12).to_f32()) {return -3}
+                let joint=id.to_u64()
+                if joint.to_f32()!=id {return -3}
+                for k in 0u64..3u64 {
+                    let p=12*joint+4*k
+                    let a=x*fast[p]+y*fast[p+1]+z*fast[p+2]+fast[p+3]
+                    let b=x*slow[p]+y*slow[p+1]+z*slow[p+2]+slow[p+3]
+                    out[3*i+k]+=w*((1.0f32-mix)*a+mix*b)
+                }
+                total+=w
+            }
+        }
+        for k in 0u64..3u64 { if !std.f32.is_finite(out[3*i+k]) {return -4} }
+        if !(std.f32.abs(total-1.0f32)<0.0001f32) {return -2}
+    }
+    1
+}
+
+test "inertia contains linear and rotational acceleration" {
+    let f=[0.0f32;12]
+    let s=[0.0f32;12]
+    s[5]=2.0f32
+    f[3]=-4.0f32
+    let w=[1.0f32,0.0f32,0.0f32,0.0f32,0.0f32,0.0f32,0.0f32,0.0f32]
+    let r=[0.0f32,1.0f32,0.0f32,0.25f32]
+    let o=[0.0f32;3]
+    assert offsets(w,r,f,s,mut o)==1
+    assert o[0]==-3.0f32 && o[1]==0.5f32 && o[2]==0.0f32
+}
+
+test "free response at a quarter period agrees with a single velocity impulse" {
+    // A ramp starts at t=0. zeta=0.6, omega=5, damped frequency=4.
+    // At t=pi/8 the sinusoid is 1, velocity step is 1, so x=-exp(-3t)/4.
+    let t=0.3926990817f32
+    let base=[0.0f32,t,2.0f32*t]
+    let o=[0.0f32;3]
+    assert spring(base,1,t,0.7957747155f32,0.6f32,0,mut o)==1
+    assert std.f32.abs(o[1]+std.f32.exp(-3.0f32*t)/4.0f32)<0.00001f32
+    assert std.f32.abs(o[2])<0.00001f32
+    assert spring(base,0,t,1.0f32,0.1f32,0,mut o)==-1
+    assert spring(base,1,t,1.0f32,1.0f32,0,mut o)==-2
+}
+
+@export("groom_spring")
+pub fn ffi_spring(base: [f32], stride: u64, dt: f32, hz: f32, damping: f32, periodic: i32, mut out: [f32]) -> i32 {
+    spring(base, stride, dt, hz, damping, periodic, mut out)
+}
+
+@export("groom_offsets")
+pub fn ffi_offsets(weights: [f32], roots: [f32], fast: [f32], slow: [f32], mut out: [f32]) -> i32 {
+    offsets(weights, roots, fast, slow, mut out)
+}
+
+test "a tolerated loop seam cannot give a stationary root momentum" {
+    let x=[0.0f32,0.0f32,0.0001f32]
+    let out=[0.0f32;3]
+    assert spring(x,1,1.0f32/60.0f32,0.1f32,0.4f32,1,mut out)==1
+    for v in out { assert v==0.0f32 }
+}
+
+test "the softer endpoint is exact regardless of the other displacement" {
+    let f=[0.0f32;12]
+    let s=[0.0f32;12]
+    f[3]=1.0e8f32
+    s[3]=1.0f32
+    let w=[0.0f32;8]
+    w[0]=1.0f32
+    let p=[0.0f32,0.0f32,0.0f32,1.0f32]
+    let out=[0.0f32;3]
+    assert offsets(w,p,f,s,mut out)==1
+    assert out[0]==1.0f32
+}

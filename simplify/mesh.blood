@@ -1,0 +1,109 @@
+namespace simplify
+
+/// xyz in metres, CCW triangles. Optional material per face and UV index per corner.
+pub struct Mesh {
+    pub xyz: Vec<f32> = []
+    pub indices: Vec<u32> = []
+    pub materials: Vec<u32> = []
+    pub uv: Vec<u32> = []
+}
+
+/// Distances are sampled in metres. forward_m starts at the input mesh,
+/// reverse_m at the returned mesh. error_m is the larger measurement.
+pub struct Level {
+    pub mesh: Mesh
+    pub source: Vec<u32>
+    pub forward_m: f64 = 0.0
+    pub reverse_m: f64 = 0.0
+    pub error_m: f64 = 0.0
+}
+
+@derive(Show, std.Json)
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+priv fn problem(code: str, at: str, message: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
+}
+
+priv fn validate(m: Mesh, limit: f64) fails { Problem } {
+    if !std.f64.is_finite(limit) || limit < 0.0 {
+        fail problem("tolerance", "limit_m", "supply a finite nonnegative distance in metres")
+    }
+    if m.xyz.len()%3 != 0 || m.xyz.len()/3 > 4294967296u64 {
+        fail problem("positions", "xyz", "provide complete xyz triples addressable by u32")
+    }
+    for i in 0u64..m.xyz.len() {
+        if !std.f32.is_finite(m.xyz[i]) { fail problem("number", "xyz[$i]", "replace with a finite coordinate") }
+    }
+    let n = m.indices.len()
+    if n%3 != 0 || n/3 > 4294967296u64 {
+        fail problem("triangles", "indices", "supply complete triangles addressable by u32")
+    }
+    for i in 0u64..n {
+        if m.indices[i].to_u64() >= m.xyz.len()/3 { fail problem("index", "indices[$i]", "reference an existing vertex") }
+    }
+    if !m.materials.is_empty() && m.materials.len() != n/3 {
+        fail problem("count", "materials", "provide one material per triangle or omit all")
+    }
+    if !m.uv.is_empty() && m.uv.len() != n {
+        fail problem("count", "uv", "provide one UV index per triangle corner or omit all")
+    }
+}
+
+priv const NONE: u64 = std.u64.MAX
+priv fn next(c: u64) -> u64 { if c%3 == 2 { c-2 } else { c+1 } }
+priv fn prev(c: u64) -> u64 { if c%3 == 0 { c+2 } else { c-1 } }
+priv fn key(a: u32, b: u32) -> u64 { a.to_u64()*4294967296u64+b.to_u64() }
+
+priv struct Links {
+    edge: Map<u64, u64>
+    twin: Vec<u64>
+    start: Vec<u64>
+    corners: Vec<u64>
+    normals: Vec<V>
+}
+
+// Corners around each vertex must form one chain (boundary) or one cycle.
+priv fn links(m: Mesh) -> Links fails { Problem } {
+    let ids = m.indices
+    let n = m.xyz.len()/3
+    let edges = Map.new<u64, u64>()
+    let start = Vec.filled<u64>(n, NONE)
+    let count = Vec.filled<u64>(n, 0)
+    let twin = Vec.filled<u64>(ids.len(), NONE)
+    let normals = Vec.new<V>()
+    for c in 0u64..ids.len() {
+        let v = ids[c]
+        if c%3 == 0 {
+            let n0 = face_normal(m,c)
+            let length = std.f64.sqrt(inner(n0,n0))
+            if length == 0.0 { fail problem("area", "indices[$c]", "remove degenerate triangles or rescale the coordinates") }
+            normals.push(scale(n0,1.0/length))
+        }
+        let e = key(v, ids[next(c)])
+        if edges.contains(e) { fail problem("edge", "indices[$c]", "split non-manifold edges and orient adjacent faces oppositely") }
+        edges.insert(e, c)
+        count[v.to_u64()] += 1
+        start[v.to_u64()] = c
+    }
+    for c in 0u64..ids.len() {
+        if edges.lookup(key(ids[next(c)], ids[c])) is .Some(d) {
+            if ids[prev(d)] == ids[prev(c)] { fail problem("duplicate", "indices[$c]", "remove duplicate triangles") }
+            twin[c] = d
+        } else { start[ids[c].to_u64()] = c }
+    }
+    let corners = Vec.with_capacity<u64>(ids.len())
+    let offsets = Vec.new<u64>()
+    for v in 0u64..n {
+        offsets.push(corners.len())
+        let c = start[v]
+        while c != NONE {
+            corners.push(c)
+            c = twin[prev(c)]
+            if c == start[v] { break }
+        }
+        if corners.len()-offsets[v] != count[v] { fail problem("vertex", "xyz[${3u64*v}]", "split disconnected fans at this vertex") }
+    }
+    offsets.push(corners.len())
+    Links { edge: move edges, twin: move twin, start: move offsets, corners: move corners, normals: move normals }
+}

@@ -1,0 +1,137 @@
+namespace rig
+
+// A grounded leaf joint can drift when interpolating its ancestors' rotations.
+// Restore only the translation of that leaf from a world-space marker curve,
+// without changing its orientation. Call after FK and before skinning.
+// A marker can also move (sliding and lifting). Cache endpoints at key time.
+// This is a subframe contact correction; whole-chain IK belongs upstream.
+pub fn anchor(joint: u64, a: [f32], b: [f32], t: f32, mut world: [f32], mut skin: [f32]) -> i32 {
+    if world.len()!=skin.len() || world.len()%12!=0 || joint>=world.len()/12 || a.len()!=3 || b.len()!=3 {return -1}
+    if !(t>=0.0f32 && t<=1.0f32) {return -2}
+    for r in 0u64..3u64 {
+        let j=12*joint+4*r+3
+        let target=((1.0-t.to_f64())*a[r].to_f64()+t.to_f64()*b[r].to_f64()).to_f32()
+        // Retain the low term when the world translation cancels a large
+        // component of the sum. The correction is exact for f32 inputs in f64.
+        let x=skin[j].to_f64()
+        let y=target.to_f64()
+        let sum=x+y
+        let z=sum-x
+        let correction=(x-(sum-z))+(y-z)
+        skin[j]=((sum-world[j].to_f64())+correction).to_f32()
+        if !std.f32.is_finite(target) || !std.f32.is_finite(skin[j]) {return -2}
+        world[j]=target
+    }
+    1
+}
+
+test "anchor preserves the inverse bind offset" {
+    let a=[1.0f32,2.0f32,3.0f32]
+    let b=[3.0f32,2.0f32,3.0f32]
+    let w=[0.0f32;12]
+    let s=[0.0f32;12]
+    w[3]=0.7f32
+    s[3]=0.2f32
+    assert anchor(0,a,b,0.5f32,mut w,mut s)==1
+    assert w[3]==2.0f32 && s[3]==1.5f32 && s[7]==2.0f32 && s[11]==3.0f32
+    assert anchor(1,a,b,0.0f32,mut w,mut s)==-1
+}
+
+@export("rig_anchor")
+pub fn ffi_anchor(joint: u64, a: [f32], b: [f32], t: f32, mut world: [f32], mut skin: [f32]) -> i32 {
+    anchor(joint, a, b, t, mut world, mut skin)
+}
+
+// Unsigned flex from matching columns of two affine transforms. Normalizing
+// removes column scale. A twist about the sampled axis deliberately returns
+// zero. The result drives a displacement in the moving frame, without history.
+pub fn joint_flex(pair: [f32], axis: u64, lo: f32, hi: f32, mut value: [f32]) -> i32 {
+    if pair.len()!=24 || axis>2 || value.len()!=1 {return -1}
+    if !(0.0f32<=lo && lo<hi && hi<=2.0f32) {return -2}
+    let a=0.0f64
+    let b=0.0f64
+    for k in 0u64..3u64 {
+        let x=pair[4*k+axis].to_f64()
+        let y=pair[12+4*k+axis].to_f64()
+        a+=x*x
+        b+=y*y
+    }
+    if !(a>0.0 && b>0.0 && std.f64.is_finite(a) && std.f64.is_finite(b)) {return -2}
+    let u=1.0/std.f64.sqrt(a)
+    let v=1.0/std.f64.sqrt(b)
+    let sq=0.0f64
+    for k in 0u64..3u64 {
+        let d=u*pair[4*k+axis].to_f64()-v*pair[12+4*k+axis].to_f64()
+        sq+=d*d
+    }
+    let t=std.f32.clamp((std.f64.sqrt(sq).to_f32()-lo)/(hi-lo),0.0f32,1.0f32)
+    value[0]=t*t*(3.0f32-2.0f32*t)
+    1
+}
+
+test "relative flex is independent of common rotation and translation" {
+    let m=[0.0f32;24]
+    let v=[0.0f32;1]
+    m[0]=1.0f32
+    m[16]=2.0f32
+    assert joint_flex(m,0,0.0f32,2.0f32,mut v)==1
+    let ref=v[0]
+    assert std.f32.abs(ref-0.7928932f32)<0.00001f32
+    m[0]=0.0f32
+    m[4]=3.0f32
+    m[16]=0.0f32
+    m[12]=-1.0f32
+    m[15]=5.0f32
+    assert joint_flex(m,0,0.0f32,2.0f32,mut v)==1 && v[0]==ref
+    assert joint_flex(m,1,0.0f32,2.0f32,mut v)==-2
+}
+
+@export("rig_flex")
+pub fn ffi_joint_flex(pair: [f32], axis: u64, lo: f32, hi: f32, mut value: [f32]) -> i32 {
+    joint_flex(pair, axis, lo, hi, mut value)
+}
+
+test "leaf anchor handles opposite extremes without moving a sibling or rotating the leaf" {
+    let a=[-3.0e38f32,2.0f32,3.0f32]
+    let b=[3.0e38f32,6.0f32,9.0f32]
+    let w=[0.0f32;24]
+    let s=[0.0f32;24]
+    w[3]=5.0f32
+    s[3]=4.0f32
+    for k in [12u64,17u64,22u64] {
+        w[k]=1.0f32
+        s[k]=1.0f32
+    }
+    assert ffi_anchor(1,a,b,0.5f32,mut w,mut s)==1
+    assert w[15]==0.0f32 && w[19]==4.0f32 && w[23]==6.0f32
+    assert w[3]==5.0f32 && s[3]==4.0f32
+    for k in [12u64,17u64,22u64] { assert w[k]==1.0f32 && s[k]==1.0f32 }
+    assert anchor(1,a,b,1.5f32,mut w,mut s)==-2
+    assert w[19]==4.0f32 && s[19]==4.0f32
+}
+
+test "flex saturates for aligned and opposing axes and rejects invalid bounds" {
+    let m=[0.0f32;24]
+    let v=[0.0f32;1]
+    m[10]=1.0e-25f32
+    m[22]=1.0e25f32
+    assert ffi_joint_flex(m,2,0.25f32,1.75f32,mut v)==1 && v[0]==0.0f32
+    m[22]=-1.0e25f32
+    assert joint_flex(m,2,0.25f32,1.75f32,mut v)==1 && v[0]==1.0f32
+    assert joint_flex(m,2,1.0f32,1.0f32,mut v)==-2
+    assert joint_flex(m,3,0.0f32,2.0f32,mut v)==-1
+}
+
+test "cancelling translations retain the small term on either side" {
+    let w=[0.0f32;12]
+    let s=[0.0f32;12]
+    let a=[1.0f32,1.0e20f32,1.0e20f32]
+    s[3]=1.0e20f32
+    w[3]=1.0e20f32
+    s[7]=1.0f32
+    w[7]=1.0e20f32
+    s[11]=-1.0e20f32
+    w[11]=1.0f32
+    assert anchor(0,a,a,0.0f32,mut w,mut s)==1
+    assert s[3]==1.0f32 && s[7]==1.0f32 && s[11]==-1.0f32
+}
