@@ -178,3 +178,62 @@ test "simplify: an exactly tilted plane and its sloping edges collapse losslessl
         assert result.mesh.xyz[3*i+2] == -1.0f32+x/4.0f32-y/8.0f32
     }
 }
+
+test "simplify: full-rank quadric has an interior minimizer, planes are singular" {
+    // (x+y-3)^2 + (y+z-5)^2 + (2x-z+1)^2 vanishes at (1,2,3).
+    let q = Quadric {
+        xx: 5.0, xy: 1.0, xz: -2.0, yy: 2.0, yz: 1.0, zz: 2.0
+        b: V { x: -1.0, y: -8.0, z: -6.0 }, k: 35.0
+    }
+    let .Some(p) = optimum(q) else { assert false; return }
+    assert p.x == 1.0 && p.y == 2.0 && p.z == 3.0
+    assert cost(q,p) == 0.0
+    assert optimum(Quadric { zz: 1.0 }).is_none()
+}
+
+test "simplify: target count cannot erase a sharp unlabelled cube or a tetrahedron" {
+    let m = cube(4)
+    m.materials.clear()
+    let result = reduce_to(m,0,10.0)?
+    assert result.mesh.indices.len() == 36 && result.mesh.xyz.len() == 24
+    let tetra = Mesh {
+        xyz: [0.0,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,0.0, 0.0,0.0,1.0]
+        indices: [0,2,1, 0,1,3, 0,3,2, 1,2,3]
+    }
+    let fixed = reduce_to(tetra,2,10.0)?
+    assert fixed.mesh.indices == tetra.indices && fixed.mesh.xyz == tetra.xyz
+}
+
+test "simplify: a curved UV cut and a bent colour boundary survive QEM" {
+    let m = grid(8)
+    for v in 0u64..81 {
+        let x = m.xyz[3*v]
+        let y = m.xyz[3*v+1]
+        m.xyz[3*v+2] = (x*x+y*y)*0.125f32
+    }
+    for f in 0u64..128 {
+        m.materials.push((f/64).to_u32())
+        let offset = if f%16 < 8 { 0u32 } else { 81u32 }
+        for j in 0u64..3 { m.uv.push(m.indices[3*f+j]+offset) }
+    }
+    let result = reduce_to(m,40,0.02)?
+    let out = result.mesh
+    assert result.source.len() < 128
+    let matched = Set.new<u32>()
+    for c in 0u64..out.indices.len() {
+        let f = result.source[c/3].to_u64()
+        let v = out.indices[c].to_u64()
+        let uv = out.uv[c]
+        let id = (uv%81).to_u64()
+        assert out.materials[c/3] == m.materials[f]
+        assert (uv >= 81) == (f%16 >= 8)
+        if id%9 == 4 || id/9 == 4 {
+            for j in 0u64..3 { assert out.xyz[v*3+j] == m.xyz[id*3+j] }
+            let _ = matched.insert(uv)
+        }
+    }
+    for k in 0u32..9 {
+        assert matched.contains(4+k*9) && matched.contains(85+k*9)
+        assert matched.contains(36+k+(if k <= 4 { 0u32 } else { 81u32 }))
+    }
+}

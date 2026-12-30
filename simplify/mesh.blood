@@ -8,20 +8,24 @@ pub struct Mesh {
     pub uv: Vec<u32> = []
 }
 
+/// Distances are sampled in metres. forward_m starts at the input mesh,
+/// reverse_m at the returned mesh. error_m is the larger measurement.
 pub struct Level {
     pub mesh: Mesh
     pub source: Vec<u32>
-    pub error_m: f64
+    pub forward_m: f64 = 0.0
+    pub reverse_m: f64 = 0.0
+    pub error_m: f64 = 0.0
 }
 
 @derive(Show, std.Json)
 pub struct Problem { pub code: str, pub at: str, pub message: str }
 
-fn problem(code: str, at: str, message: str) -> Problem {
+priv fn problem(code: str, at: str, message: str) -> Problem {
     Problem { code: code.clone(), at: at.clone(), message: message.clone() }
 }
 
-fn validate(m: Mesh, limit: f64) fails { Problem } {
+priv fn validate(m: Mesh, limit: f64) fails { Problem } {
     if !std.f64.is_finite(limit) || limit < 0.0 {
         fail problem("tolerance", "limit_m", "supply a finite nonnegative distance in metres")
     }
@@ -46,34 +50,35 @@ fn validate(m: Mesh, limit: f64) fails { Problem } {
     }
 }
 
-const NONE: u64 = std.u64.MAX
-fn next(c: u64) -> u64 { if c%3 == 2 { c-2 } else { c+1 } }
-fn prev(c: u64) -> u64 { if c%3 == 0 { c+2 } else { c-1 } }
-fn key(a: u32, b: u32) -> u64 { a.to_u64()*4294967296u64+b.to_u64() }
+priv const NONE: u64 = std.u64.MAX
+priv fn next(c: u64) -> u64 { if c%3 == 2 { c-2 } else { c+1 } }
+priv fn prev(c: u64) -> u64 { if c%3 == 0 { c+2 } else { c-1 } }
+priv fn key(a: u32, b: u32) -> u64 { a.to_u64()*4294967296u64+b.to_u64() }
 
-struct Links {
+priv struct Links {
     edge: Map<u64, u64>
     twin: Vec<u64>
     start: Vec<u64>
     corners: Vec<u64>
-    axis: Vec<u64>
+    normals: Vec<V>
 }
 
 // Corners around each vertex must form one chain (boundary) or one cycle.
-fn links(m: Mesh) -> Links fails { Problem } {
+priv fn links(m: Mesh) -> Links fails { Problem } {
     let ids = m.indices
     let n = m.xyz.len()/3
     let edges = Map.new<u64, u64>()
     let start = Vec.filled<u64>(n, NONE)
     let count = Vec.filled<u64>(n, 0)
     let twin = Vec.filled<u64>(ids.len(), NONE)
-    let axes = Vec.new<u64>()
+    let normals = Vec.new<V>()
     for c in 0u64..ids.len() {
         let v = ids[c]
         if c%3 == 0 {
-            let axis = projection(m.xyz, v, ids[c+1], ids[c+2])
-            if axis == NONE { fail problem("area", "indices[$c]", "remove degenerate triangles or rescale the coordinates") }
-            axes.push(axis)
+            let n0 = face_normal(m,c)
+            let length = std.f64.sqrt(inner(n0,n0))
+            if length == 0.0 { fail problem("area", "indices[$c]", "remove degenerate triangles or rescale the coordinates") }
+            normals.push(scale(n0,1.0/length))
         }
         let e = key(v, ids[next(c)])
         if edges.contains(e) { fail problem("edge", "indices[$c]", "split non-manifold edges and orient adjacent faces oppositely") }
@@ -100,5 +105,5 @@ fn links(m: Mesh) -> Links fails { Problem } {
         if corners.len()-offsets[v] != count[v] { fail problem("vertex", "xyz[${3u64*v}]", "split disconnected fans at this vertex") }
     }
     offsets.push(corners.len())
-    Links { edge: move edges, twin: move twin, start: move offsets, corners: move corners, axis: move axes }
+    Links { edge: move edges, twin: move twin, start: move offsets, corners: move corners, normals: move normals }
 }
