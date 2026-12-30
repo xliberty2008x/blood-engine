@@ -190,9 +190,6 @@ priv fn limits(s: Shot, centers: [f64], cue_id: u64, step: f64) -> [f64; 4] fail
 @derive(Copy)
 priv struct Boundary { dt: f64, id: u64, impact: Option<ShotKind> }
 
-// Repeated inelastic hits can have a maximum separation smaller than an
-// ulp of the centres. If they would close again without a representable
-// sign change, bracket recontact half a tolerance inside the contact band.
 priv fn contact(s: Shot, a: Flight, b: Flight, dt: f64) -> Option<f64> fails { Problem } {
     // Bound relative travel per axis over the entire candidate interval.
     let d = 2.0 * s.pair.radius
@@ -202,27 +199,11 @@ priv fn contact(s: Shot, a: Flight, b: Flight, dt: f64) -> Option<f64> fails { P
         if std.f64.abs(b.state[k]-a.state[k]) > d + CONTACT_GAP + (v + 0.5*acc*dt)*dt { return .None }
     }
     let result = try s.pair.contact_time(a.state, b.state, a.acc, b.acc, dt)
-    if result is .Ok(.Some(t)) { return .Some(t) }
-    if result is .Err(problem) && problem.code != "sustained" { fail problem.clone() }
-    let x = b.state[0]-a.state[0]
-    let z = b.state[2]-a.state[2]
-    if pair_length(x, z) - d > CONTACT_GAP { return .None }
-    let threshold = d - 0.5*CONTACT_GAP
-    let end_x = coord(b, 0, dt) - coord(a, 0, dt)
-    let end_z = coord(b, 2, dt) - coord(a, 2, dt)
-    if pair_length(x, z) > threshold && pair_length(end_x, end_z) < threshold {
-        let lo = 0.0f64
-        let hi = dt
-        for _ in 0u64..80 {
-            let t = lo + (hi-lo)*0.5
-            if t == lo || t == hi { break }
-            let dx = coord(b, 0, t) - coord(a, 0, t)
-            let dz = coord(b, 2, t) - coord(a, 2, t)
-            if pair_length(dx, dz) < threshold { hi = t } else { lo = t }
-        }
-        return .Some(lo)
+    if result is .Err(problem) {
+        if problem.code == "sustained" { return .Some(0.0) }
+        fail problem.clone()
     }
-    if result is .Err(problem) { fail problem.clone() }
+    if result is .Ok(t) { return t }
     .None
 }
 
@@ -247,10 +228,8 @@ priv fn next_boundary(s: Shot, fs: [Flight], bounds: [f64; 4]) -> Boundary fails
             if d < -CONTACT_GAP {
                 fail Problem { code: "bounds", at: "centers[$i]", message: "Перевір відстань центра до борту." }
             }
-            if d <= 0.0 && v == 0.0 && a < 0.0 {
-                fail Problem { code: "sustained", at: "rail[$rail]", message: "Обертання притискає кулю до борту. Зміни обертання або розв’яжи тривалий контакт окремо." }
-            }
-            let t = descending(std.num.max(d, 0.0), v, a)
+            let pressed = d <= 0.0 && v == 0.0 && a < 0.0
+            let t = if pressed { 0.0f64 } else { descending(std.num.max(d, 0.0), v, a) }
             if t >= 0.0 && (t < next.dt || (t == next.dt && next.impact is .None)) {
                 next = Boundary { dt: t, id: i, impact: .Some(.Rail(rail)) }
             }
@@ -272,6 +251,40 @@ priv fn next_boundary(s: Shot, fs: [Flight], bounds: [f64; 4]) -> Boundary fails
     next
 }
 
+// Prevent inelastic collapse. Aim for 1 mm/s separation using only
+// post-impact relative tangential and rotational energy. With an immobile
+// rail the effective mass is m, with two free balls it is m/2.
+priv fn separate(mut a: [f64; 9], mut b: [f64; 9], n: [f64; 2], radius: f64, rail: bool) {
+    let vx = a[3]-b[3]
+    let vz = a[5]-b[5]
+    let vn = vx*n[0] + vz*n[1]
+    let floor = 1e-3f64
+    if vn >= floor { return }
+    let vt = vz*n[0] - vx*n[1]
+    let share = if rail { 1.0f64 } else { 0.5 }
+    let available = vt*vt
+    for k in 6u64..9 {
+        available += 0.4*radius*radius*(a[k]*a[k] + b[k]*b[k])/share
+    }
+    if available == 0.0 { return }
+    let cost = std.num.min(available, floor*floor - vn*vn)
+    let scale = std.f64.sqrt(1.0 - cost/available)
+    let dn = std.f64.sqrt(vn*vn + cost) - vn
+    let dt = vt*(scale - 1.0)
+    let dx = share*(dn*n[0] - dt*n[1])
+    let dz = share*(dn*n[1] + dt*n[0])
+    a[3] += dx
+    a[5] += dz
+    if !rail {
+        b[3] -= dx
+        b[5] -= dz
+    }
+    for k in 6u64..9 {
+        a[k] *= scale
+        b[k] *= scale
+    }
+}
+
 priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundary,
                 mut states: Vec<[f64; 9]>, mut events: Vec<ShotEvent>) fails { Problem } {
     let i = edge.id
@@ -281,19 +294,14 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
             let id = if j == cue_id { j } else { i }
             let other = if j == cue_id { i } else { j }
             record(mut events, ShotEvent { time, id, kind: .Hit(other), state: states[id] })
+        }
+        if hit.normal_impulse > 0.0 || edge.dt == 0.0 {
+            let dx = hit.a[0]-hit.b[0]
+            let dz = hit.a[2]-hit.b[2]
+            let distance = pair_length(dx, dz)
+            separate(mut hit.a, mut hit.b, [dx/distance, dz/distance], s.pair.radius, false)
             states[i] = hit.a
             states[j] = hit.b
-            // Undo only contact-band penetration, sharing the positional
-            // correction equally. Linear and angular velocities are untouched.
-            let distance = pair_length(hit.b[0]-hit.a[0], hit.b[2]-hit.a[2])
-            let overlap = 2.0*s.pair.radius - distance
-            if overlap > 0.25*CONTACT_GAP {
-                for k in [0u64, 2] {
-                    let correction = (hit.b[k]-hit.a[k]) * (0.5*overlap / distance)
-                    states[i][k] -= correction
-                    states[j][k] += correction
-                }
-            }
         }
     } else if edge.impact is .Some(.Rail(rail)) {
         let inward: [f64; 2] = [0.0, 0.0]
@@ -301,6 +309,8 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
         states[i][rail/2*2] = bounds[rail]
         record(mut events, ShotEvent { time, id: i, kind: .Rail(rail), state: states[i] })
         let out = s.cushion.bounce(states[i], inward)?
+        let wall: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        separate(mut out, mut wall, inward, s.pair.radius, true)
         states[i] = out
     }
 }

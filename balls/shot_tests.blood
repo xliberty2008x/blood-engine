@@ -251,3 +251,36 @@ test "shot: caller budgets return explicit failures instead of partial tracks" {
     let .Err(b) = try s.play(c, 0, center_cue(0.5), 0.008, 10000, 0) else { assert false; return }
     assert b.code == "events"
 }
+
+test "shot: 200 dense breaks with varying tip, direction and speed stay below 5000 events each" {
+    let s = break_table()
+    let centers = rack()
+    for n in 0u64..200 {
+        let cue = center_cue(1.3 + 5.5*((n*17)%200).to_f64()/200.0)
+        cue.direction = [1.0, 0.18*((n*101)%200).to_f64()/200.0 - 0.09]
+        cue.tip = [0.02*((n*37)%200).to_f64()/200.0 - 0.01, 0.02*((n*73)%200).to_f64()/200.0 - 0.01]
+        if n == 0 { cue.speed = 1.342; cue.tip = [0.0080, -0.0052] }
+        if n == 1 { cue.speed = 2.851; cue.tip = [0.0116, -0.0024] }
+        if n == 2 { cue.speed = 6.281; cue.tip = [-0.0073, 0.0097] }
+        let tr = s.play(centers, 0, cue, 0.008, 12000000, 5000)?
+        assert tr.events[0].kind is .Hit(_)
+        assert tr.events.len() < 5000 && tr.events[tr.events.len()-1].kind == .Stop
+    }
+}
+
+test "shot: weak contacts use available energy and preserve pair momentum" {
+    let s = break_table()
+    for spin in [0.0f64, 0.001, 5.0] {
+        for rail in [false, true] {
+            let a: [f64; 9] = [0.0, 0.034, 0.0, 0.0001, 0.0, 0.0, 0.0, spin, 0.0]
+            let b: [f64; 9] = [0.0, 0.034, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            let before = total_energy(s, [a, b])
+            separate(mut a, mut b, [1.0, 0.0], s.pair.radius, rail)
+            let after = total_energy(s, [a, b])
+            assert std.f64.abs(after-before) <= 1e-12 * before
+            if !rail { assert std.f64.abs(a[3]+b[3] - 0.0001) < 1e-15 }
+            if spin == 5.0 { assert std.f64.abs(a[3]-b[3] - 0.001) < 1e-15 }
+            if spin == 0.0 { assert a[3] == 0.0001 && b[3] == 0.0 }
+        }
+    }
+}
