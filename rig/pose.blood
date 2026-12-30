@@ -63,7 +63,6 @@ priv fn compose(a: [f32], p: u64, b: [f32], q: u64, mut out: [f32], k: u64) {
 
 // The time cursor addresses adjacent poses, even across clips. Inverse binds
 // are applied only after the forward hierarchy has been composed.
-@export("rig_pose")
 pub fn pose(parents: [i32], bind_inv: [f32], keys: [f32], a: u64, b: u64, t: f32,
             mut world: [f32], mut palette: [f32]) -> i32 {
     let n = parents.len()
@@ -104,7 +103,6 @@ pub fn pose(parents: [i32], bind_inv: [f32], keys: [f32], a: u64, b: u64, t: f32
 
 // Shared CPU skinning. Bind data has xyz, normal, four weights, four joint indices.
 // The result contains xyz and a normalized normal per vertex.
-@export("rig_skin")
 pub fn skin(src: [f32], palette: [f32], mut dst: [f32]) -> i32 {
     let count = src.len()/14
     if src.len() != count*14 || dst.len() != count*6 || palette.len()%12 != 0 { return -1 }
@@ -147,6 +145,18 @@ pub fn skin(src: [f32], palette: [f32], mut dst: [f32]) -> i32 {
         for r in 3u64..6u64 { dst[d+r] *= inv }
     }
     1
+}
+
+// Export thin adapters so the same kernels are callable from other Blood packages.
+@export("rig_pose")
+pub fn ffi_pose(parents: [i32], bind_inv: [f32], keys: [f32], a: u64, b: u64, t: f32,
+                mut world: [f32], mut palette: [f32]) -> i32 {
+    pose(parents,bind_inv,keys,a,b,t,mut world,mut palette)
+}
+
+@export("rig_skin")
+pub fn ffi_skin(src: [f32], palette: [f32], mut dst: [f32]) -> i32 {
+    skin(src,palette,mut dst)
 }
 
 test "opposite quaternions do not collapse at half time" {
@@ -196,6 +206,10 @@ test "two joints: pivot, halfway turn, bind cancellation and weighted skin" {
     assert pose(parents,inv,keys,0,1,1.0f32,mut world,mut pal) == 1
     assert skin(src,pal,mut dst) == 1
     assert dst[0] == 3.5f32 && dst[1] == 0.0f32
+    assert ffi_pose(parents,inv,keys,0,1,0.5f32,mut world,mut pal) == 1
+    assert ffi_skin(src,pal,mut dst) == 1
+    assert std.f32.abs(dst[0]-3.25f32) < 0.00001f32
+    assert std.f32.abs(dst[1]-0.75f32) < 0.00001f32
     src[11] = 0.25f32
     assert skin(src,pal,mut dst) == -2
     src[11] = -1.0f32
