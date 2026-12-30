@@ -67,6 +67,11 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
         check_range(mut r, "$at.relief", m.relief, 0.0, 20.0)
         check_range(mut r, "$at.contrast", m.contrast, 0.0, 3.0)
         check_range(mut r, "$at.glow", m.glow, 0.0, 10000.0)
+        check_range(mut r, "$at.translucency", m.translucency, 0.0, 1.0)
+        let solid = if materials.find(m.recipe) is .Some(spec) { spec.transmission > 0.0 || spec.metallic > 0.5 } else { false }
+        if m.translucency > 0.0 && (solid || (m.metallic ?? 0.0) > 0.5) {
+            r.error("bad_value", "$at.translucency", "${m.id} is glass or metal; translucency is for cloth, paper and shades")
+        }
     }
     if d.source is .Some(s) {
         if s.uv != "auto" && s.uv != "meters" { r.error("bad_value", "source.uv", "expected auto or meters, found ${s.uv}") }
@@ -112,6 +117,9 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
         if !ids.insert(c.id.clone()) { r.error("duplicate_id", "$at.id", "${c.id} is already used") }
         check_vec(mut r, "$at.eye", c.eye)
         check_vec(mut r, "$at.target", c.target)
+        if c.up.len() > 0 && c.roll_deg().is_none() {
+            r.error("bad_vector", "$at.up", "expected three finite numbers that do not point along the view")
+        }
         check_range(mut r, "$at.fov_deg", c.fov_deg, 5.0, 150.0)
         check_range(mut r, "$at.f_stop", c.f_stop, 0.0, 64.0)
     }

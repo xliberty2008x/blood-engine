@@ -49,6 +49,9 @@ pub struct MaterialDoc {
     pub contrast: f64 = 1.0
     /// Emitted light relative to a white wall in a lit room. 0 is off.
     pub glow: f64 = 0.0
+    /// Share of the light that thin cloth or paper passes on, scattered, to its other side. It
+    /// means the whole sheet, whether the mesh is one surface or has two sides.
+    pub translucency: f64 = 0.0
 }
 
 @derive(std.Json)
@@ -109,6 +112,8 @@ pub struct CameraDoc {
     pub id: str
     pub eye: Vec<f64>
     pub target: Vec<f64>
+    /// The direction that points up in the picture. Empty means a level camera, [0, 1, 0].
+    pub up: Vec<f64> = []
     /// Vertical field of view.
     pub fov_deg: f64 = 50.0
     /// Lens opening. 0 keeps everything sharp.
@@ -122,7 +127,7 @@ pub struct CameraDoc {
 pub struct RenderDoc {
     pub width: u64 = 1280
     pub height: u64 = 720
-    pub samples: u64 = 64
+    pub samples: u64 = 32
     pub bounces: u64 = 6
     pub exposure: f64 = 1.0
     pub ambient: str = "#000000"

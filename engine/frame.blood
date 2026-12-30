@@ -45,13 +45,42 @@ priv fn place_light(mut s: bloodshot.Scene3D, card: bloodshot.MeshId, l: LightDo
     }
 }
 
+/// The level right-hand direction of a view, chosen the same way as in the tracer.
+pub fn level_right(forward: bloodshot.V3) -> bloodshot.V3 {
+    let r = bloodshot.v3(-forward.z, 0.0, forward.x)
+    if r.length() > 0.000001 { r.unit() } else { bloodshot.v3(1.0, 0.0, 0.0) }
+}
+
+/// How far `up` leans the camera clockwise from level, or none when `up` says nothing about it.
+pub fn CameraDoc.roll_deg(c: CameraDoc) -> Option<f32> {
+    if c.up.len() == 0 { return .Some(0.0) }
+    let .Some(up) = vec3(c.up) else { return .None }
+    let .Some(eye) = vec3(c.eye) else { return .None }
+    let .Some(target) = vec3(c.target) else { return .None }
+    let forward = target.sub(eye).unit()
+    let right = level_right(forward)
+    let x = up.dot(right)
+    let y = up.dot(right.cross(forward))
+    // Within a degree of the view direction the lean is decided by rounding.
+    if !(std.f32.sqrt(x * x + y * y) > 0.0175 * up.length()) { return .None }
+    .Some(std.f32.atan2(x, y) * 180.0 / std.f32.PI)
+}
+
 pub fn CameraDoc.lens(c: CameraDoc) -> bloodshot.Camera3D {
     let eye = vec3(c.eye) ?? bloodshot.v3(0.0, 0.0, 1.0)
     let target = vec3(c.target) ?? bloodshot.v3(0.0, 0.0, 0.0)
     let focus = (c.focus_m ?? target.sub(eye).length().to_f64()).to_f32()
-    let lens = bloodshot.Camera3D { eye, target, fov_y_deg: c.fov_deg.to_f32(), focus_distance: focus }
+    let lens = bloodshot.Camera3D {
+        eye, target, fov_y_deg: c.fov_deg.to_f32(), focus_distance: focus, roll_deg: c.roll_deg() ?? 0.0
+    }
     // A full-frame sensor, 24 mm high.
     if c.f_stop > 0.0 { lens.f_stop(0.024, c.f_stop.to_f32()) } else { lens }
+}
+
+priv fn mean_paint(color: [bloodshot.V3]) -> bloodshot.V3 {
+    let sum = bloodshot.v3(0.0, 0.0, 0.0)
+    for c in color { sum = sum.add(c) }
+    sum.mul(1.0 / std.num.max(color.len(), 1).to_f32())
 }
 
 /// What a command line may change without editing the scene.
@@ -71,10 +100,19 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
     for p in w.parts {
         let paint: Vec<bloodshot.Paint3D> = Vec.with_capacity(p.color.len())
         let look = w.looks[p.look]
+        let doubled = look.translucency > 0.0 && p.two_sided()
         for i in 0..p.color.len() {
-            paint.push(bloodshot.Paint3D { tint: look.paint(p.color[i]), source: p.mesh.positions[i] })
+            let c = if doubled { two_sides(p.color[i], look.translucency) } else { p.color[i] }
+            paint.push(bloodshot.Paint3D { tint: look.paint(c), source: p.mesh.positions[i] })
         }
-        draws.push(Draw { mesh: g.painted_mesh(p.mesh.clone(), paint)?, look: p.look })
+        let at = p.look
+        if doubled {
+            at = looks.len()
+            looks.push(bloodshot.Material3D {
+                diffuse_transmission: side_share(mean_paint(p.color), look.translucency), ..looks[p.look].clone()
+            })
+        }
+        draws.push(Draw { mesh: g.painted_mesh(p.mesh.clone(), paint)?, look: at })
     }
     let card = g.add(bloodshot.Mesh3D.panel())
     let ambient = (color(d.render.ambient) ?? bloodshot.v3(0.0, 0.0, 0.0)).mul(d.render.ambient_power.to_f32())

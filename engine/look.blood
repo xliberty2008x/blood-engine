@@ -22,6 +22,8 @@ pub struct Look {
     pub finish: bloodshot.Material3D
     pub family: str
     pub glow: f32
+    /// Share of light a thin sheet passes on.
+    pub translucency: f32 = 0.0
 }
 
 const FLAT_COLOR: bloodshot.V3 = bloodshot.V3 { x: 0.5, y: 0.5, z: 0.5 }
@@ -38,6 +40,17 @@ pub fn tile_pixels(tile_m: f32, limit: u64) -> u64 {
 }
 
 pub fn Look.new(doc: MaterialDoc, px_limit: u64, seed: u32) -> Option<Look> {
+    let .Some(l) = Look.bake(doc, px_limit, seed) else { return .None }
+    l.translucency = doc.translucency.to_f32()
+    if l.translucency > 0.0 {
+        // Light goes through the sheet, not around inside it.
+        l.finish.subsurface = 0.0
+        l.finish.subsurface_radius = bloodshot.v3(0.0, 0.0, 0.0)
+    }
+    .Some(l)
+}
+
+priv fn Look.bake(doc: MaterialDoc, px_limit: u64, seed: u32) -> Option<Look> {
     let color: Option<bloodshot.V3> = if doc.color is .Some(c) { color(c) } else { .None }
     if doc.recipe == "plain" {
         let rough = (doc.roughness ?? 0.55).to_f32()
@@ -161,7 +174,9 @@ pub fn Look.paint(l: Look, color: bloodshot.V3) -> bloodshot.V3 {
 /// projected from the world axes the way Roblox projects a MaterialVariant.
 pub fn Look.trace(l: Look, mut g: bloodshot.Geometry3D, metric_uv: bool) -> bloodshot.Material3D fails { bloodshot.Error } {
     let white = bloodshot.v3(1.0, 1.0, 1.0)
-    let m = bloodshot.Material3D { albedo: white, emission: white.mul(l.glow), ..l.finish.clone() }
+    let m = bloodshot.Material3D {
+        albedo: white, emission: white.mul(l.glow), diffuse_transmission: l.translucency, ..l.finish.clone()
+    }
     if l.glow > 0.0 { m.shadow_group = BULB }
     if l.px == 0 { return m }
     let n = l.px.to_u32()

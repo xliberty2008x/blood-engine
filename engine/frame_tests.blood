@@ -48,6 +48,16 @@ test "engine: a lamp shut in a box is named, and one inside its own bulb is not"
     }
 }
 
+test "engine: a leaning camera is judged by what it really sees" {
+    provide { bloodshot.FilmHost } {
+        // Two boards beside the lens leave an upright slit.
+        let boards = r##",{"id":"left","shape":{"kind":"box","size":[2,2,0.01]},"at":[-1.05,0.3,2.8],"material":"box"},
+ {"id":"right","shape":{"kind":"box","size":[2,2,0.01]},"at":[1.05,0.3,2.8],"material":"box"}"##
+        assert built(corner_scene("[0,0.3,3]", boards, LAMP))?.2.has("camera_blind")
+        assert built(corner_scene(r##"[0,0.3,3],"up":[1,0,0]"##, boards, LAMP))?.2.ok
+    }
+}
+
 /// Mean 8-bit colour of the middle of a frame.
 priv fn middle(path: str) -> bloodshot.V3 needs { std.sys.Fs, bloodshot.Host, ui.WindowHost } fails { bloodshot.Error, std.sys.IoError } {
     let img = bloodshot.load_rgb_image(path)?
@@ -79,6 +89,103 @@ test "engine: a traced frame shows the paint, and a bulb does not swallow its ow
         let lit = std.path.join(dir, "lit.png")
         w2.render(d2, d2.cameras[0], FrameOptions { samples: 16 }, lit)?
         assert middle(lit)?.x > red.x * 0.85
+    }
+}
+
+priv struct Trial { scene: str, samples: u64 = 16, seed: u64 = 1 }
+
+/// The pixels of the first camera's frame.
+priv fn Trial.shoot(t: Trial, name: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, bloodshot.Host, ui.WindowHost } fails { bloodshot.Error, std.sys.IoError } {
+    let path = std.path.join(std.sys.temp_dir(), "blood-engine-$name.png")
+    defer { std.sys.Fs.remove(path) ?? () }
+    let (d, w, r) = built(t.scene)?
+    assert r.ok
+    w.render(d, d.cameras[0], FrameOptions { samples: t.samples, seed: t.seed }, path)?
+    let img = bloodshot.load_rgb_image(path)?
+    img.rgb.clone()
+}
+
+test "engine: a post leans in the frame as far as the camera does" {
+    provide { bloodshot.FilmHost } {
+        let scene = r##"{"format":"blood.scene/1","name":"post",
+"materials":[{"id":"wall","color":"#cccccc"},{"id":"post","color":"#000000"}],
+"objects":[{"id":"wall","shape":{"kind":"box","size":[9,9,0.1]},"at":[0,1,-1],"material":"wall"},
+ {"id":"post","shape":{"kind":"box","size":[0.05,4,0.05]},"at":[0,1,0],"material":"post"}],
+"cameras":[{"id":"front","eye":[0,1,3],"target":[0,1,0],"up":[UP],"fov_deg":40}],
+"render":{"width":160,"height":90,"samples":4,"bounces":2,"ambient":"#ffffff","ambient_power":1}}"##
+        // The top of the picture points 10 degrees to the right, so an upright post leans left.
+        for (up, lean) in [("", 0.0f64), ("0.173648,0.984808,0", 10.0)] {
+            let rgb = Trial { scene: scene.replace("UP", up), samples: 4 }.shoot("post")?
+            let n = 0.0f64
+            let (sy, sx, syy, sxy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+            for y in 0u64..90 {
+                for x in 0u64..160 {
+                    if rgb[(y * 160 + x) * 3] > 60u8 { continue }
+                    let (u, v) = (x.to_f64(), y.to_f64())
+                    n += 1.0; sx += u; sy += v; syy += v * v; sxy += u * v
+                }
+            }
+            assert n > 90.0
+            let slope = (n * sxy - sx * sy) / (n * syy - sy * sy)
+            assert std.f64.abs(std.f64.atan(slope) * 180.0 / std.f64.PI - lean) < 0.5
+        }
+    }
+}
+
+/// A linen sheet between the camera and a lamp, both 1.2 m away.
+priv fn sheet_scene(share: str, lamp_z: str) -> str {
+    r##"{"format":"blood.scene/1","name":"sheet",
+"materials":[{"id":"cloth","recipe":"linen_natural","color":"#e8e4da","translucency":SHARE}],
+"objects":[{"id":"sheet","shape":{"kind":"box","size":[3,2,0.002]},"at":[0,1,0],"material":"cloth"}],
+"lights":[{"id":"lamp","at":[0,1,LAMP],"power":15,"kind":{"kind":"area","size":[1,1],"target":[0,1,0]}}],
+"cameras":[{"id":"front","eye":[0,1,1.6],"target":[0,1,0],"fov_deg":30}],
+"render":{"width":96,"height":54,"samples":32,"bounces":6}}"##.replace("SHARE", share).replace("LAMP", lamp_z)
+}
+
+test "engine: a lamp behind thin cloth shows through, and only if the cloth says so" {
+    provide { bloodshot.FilmHost } {
+        assert frame_stats(Trial { scene: sheet_scene("0", "-1.2") }.shoot("shut")?).crushed == 1.0
+        let lit = frame_stats(Trial { scene: sheet_scene("0.4", "-1.2") }.shoot("lit")?)
+        assert lit.mean > 0.2
+        assert lit.crushed == 0.0
+    }
+}
+
+test "engine: cloth with two sides is as bright as cloth with one, from both sides" {
+    provide { bloodshot.FilmHost } {
+        let dir = std.sys.temp_dir()
+        for lamp in ["-1.2", "1.7"] {
+            let (d, w, _) = built(sheet_scene("0.4", lamp))?
+            assert w.parts[0].two_sided()
+            let means: Vec<f64> = []
+            for sides in [2u64, 1] {
+                if sides == 1 {
+                    let m = bloodshot.Mesh3D {}
+                    let corners = [bloodshot.v3(-1.5, 0.0, 0.0), bloodshot.v3(1.5, 0.0, 0.0), bloodshot.v3(1.5, 2.0, 0.0), bloodshot.v3(-1.5, 2.0, 0.0)]
+                    m.push_quad(corners, bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 3.0, v: 2.0 })
+                    let paint = w.parts[0].color[0]
+                    w.parts[0] = Part { id: "sheet", look: 0, mesh: m, color: Vec.filled(4, paint) }
+                    assert !w.parts[0].two_sided()
+                }
+                let path = std.path.join(dir, "blood-engine-sides.png")
+                defer { std.sys.Fs.remove(path) ?? () }
+                w.render(d, d.cameras[0], FrameOptions { samples: 32 }, path)?
+                means.push(frame_stats(bloodshot.load_rgb_image(path)?.rgb).mean)
+            }
+            assert means[0] > 0.2
+            assert std.f64.abs(means[0] / means[1] - 1.0) < 0.05
+        }
+    }
+}
+
+test "engine: light that has only bounced is clean after eight rays" {
+    provide { bloodshot.FilmHost } {
+        // The lamp faces the ceiling. The tracer's own filter leaves 5.6 steps of grain here, Open
+        // Image Denoise 2.4.
+        let scene = corner_scene("[0,0.8,3]", "", r##"{"id":"lamp","at":[0,1,0.8],"power":120,"kind":{"kind":"area","size":[1,1],"target":[0,3,0.8]}}"##)
+        let a = Trial { scene: scene.clone(), samples: 8 }.shoot("grain-1")?
+        let b = Trial { scene, samples: 8, seed: 2 }.shoot("grain-2")?
+        assert frame_noise(a, b) < 3.5
     }
 }
 

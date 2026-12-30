@@ -1,0 +1,296 @@
+diff --git a/src/linux/trace/gpu/denoise.h b/src/linux/trace/gpu/denoise.h
+index f7f10ae..3229a6b 100644
+--- a/src/linux/trace/gpu/denoise.h
++++ b/src/linux/trace/gpu/denoise.h
+@@ -101,7 +101,7 @@ static bool pt_denoise_eligible(const Exposure *e, unsigned count,
+                                 const WGPULimits *limits, bool have_limits) {
+   const float *c = e->world->c;
+   unsigned passes = (unsigned)c[BS_CAM_DENOISE_PASSES];
+-  if (!passes || passes > 6u || !count || !e->glossy || e->budget || c[BS_CAM_HISTORY_COUNT])
++  if (!passes || passes > 6u || !count || !e->glossy || e->budget || c[BS_CAM_HISTORY_COUNT] || e->mean_tint)
+     return false;
+   if (!e->width || !e->height || e->width > 65535u * 8u || e->height > 65535u * 8u)
+     return false;
+diff --git a/src/linux/trace/integrate.c b/src/linux/trace/integrate.c
+index ed975e7..44a3a6a 100644
+--- a/src/linux/trace/integrate.c
++++ b/src/linux/trace/integrate.c
+@@ -567,7 +567,7 @@ static inline __attribute__((always_inline)) void pixels(Exposure *e,unsigned y,
+         mixed|=e->guide[pixel].id!=guide.id; guide=e->guide[pixel];
+         if (!mixed && !(guide.second>0) && sec>0) guide.second=sec;
+       }
+-      if (mixed) { guide.id=Mixed; guide.tint=rgb(1); }
++      if (mixed) { guide.id=Mixed; if (!e->mean_tint) guide.tint=rgb(1); }
+       e->guide[pixel]=guide;
+     }
+   }
+diff --git a/src/linux/trace/integrate_plate.h b/src/linux/trace/integrate_plate.h
+index 98d0293..8a8fadd 100644
+--- a/src/linux/trace/integrate_plate.h
++++ b/src/linux/trace/integrate_plate.h
+@@ -89,11 +89,11 @@ static inline void plate_roi_reset(Exposure *e) {
+ }
+ // Match MetalRT's resolve_trace_roi: keep camera projection and per-pixel RNG
+ // keys full-frame, expand by the exact spatial-filter/bilateral-air halo, and
+-// fall back to full frame for temporal, photon-caustic, or out-of-bounds rects.
++// fall back to full frame for temporal, photon-caustic, OIDN, or out-of-bounds rects.
+ static inline void plate_resolve_roi(Exposure *e,const World *world,const float *c) {
+   plate_roi_reset(e);
+   uint32_t w=e->width,h=e->height;
+-  if (c[BS_CAM_HISTORY_COUNT] || (c[BS_CAM_PHOTONS]>0.f && world->glass) ||
++  if (c[BS_CAM_HISTORY_COUNT] || (c[BS_CAM_PHOTONS]>0.f && world->glass) || e->mean_tint ||
+       !g_trace_region.w || !g_trace_region.h ||
+       g_trace_region.x>=w || g_trace_region.y>=h) return;
+   uint32_t cx=g_trace_region.x,cy=g_trace_region.y;
+diff --git a/src/linux/trace/integrate_render.h b/src/linux/trace/integrate_render.h
+index 421b4b2..d51edda 100644
+--- a/src/linux/trace/integrate_render.h
++++ b/src/linux/trace/integrate_render.h
+@@ -51,10 +51,9 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
+   if (!w || !h || (uint64_t)w*h>33554432 || !out) return "invalid Scene3D dimensions";
+   // Match macOS bs_trace_oidn_enabled(): only literal "oidn" selects OIDN, and
+   // it applies at denoise_passes == 0 as well as > 0.
+-  const char *denoise=getenv("BLOODSHOT_DENOISE");
+-  if (denoise && strcmp(denoise,"oidn")==0)
+-    return "BLOODSHOT_DENOISE=oidn is not supported on this platform (requires the Metal backend)";
++  bool oidn=pt_oidn_enabled();
+   const float *c=s->packet;
++  if (oidn && c[BS_CAM_HISTORY_COUNT]) return "BLOODSHOT_DENOISE=oidn does not cover temporal exposures on this platform";
+   if (s->fire) {
+     bool active=false;
+     for (unsigned k=CameraWords;k<s->stride;k+=DrawWords)
+@@ -65,7 +64,7 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
+   World world;
+   const char *error=pt_world(&world,s,c);
+   size_t n=(size_t)w*h;
+-  Exposure e={.world=&world,.width=w,.height=h,.roi_w=w,.roi_h=h,.control=s->control,.backdrop=backdrop};
++  Exposure e={.world=&world,.width=w,.height=h,.roi_w=w,.roi_h=h,.control=s->control,.backdrop=backdrop,.mean_tint=oidn};
+   V4 *tmp=NULL;
+   PlateScratch *ps=NULL;
+   bool owned=true;
+@@ -73,7 +72,7 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
+   if (!error) error=pt_aov_begin(&aov,(unsigned)c[BS_CAM_DENOISE_PASSES],w,h);
+   if (error) goto done;
+   bool need_denoise=c[BS_CAM_DENOISE_PASSES]!=0;
+-  bool filter_here=need_denoise && !c[BS_CAM_HISTORY_COUNT];
++  bool filter_here=(need_denoise || oidn) && !c[BS_CAM_HISTORY_COUNT];
+   bool need_guide=filter_here || s->reveal.mode!=0u || (aov.mask&PtAovGuides)!=0;
+   bool need_media=(aov.mask&PtAovMedia)!=0;
+   bool need_matte=(aov.mask&PtAovMatte)!=0;
+@@ -134,7 +133,8 @@ const char *pt_render(Scene *s,unsigned w,unsigned h,const float *backdrop,float
+   if (error) goto done;
+   uint32_t tick=(uint32_t)c[BS_CAM_SAMPLE_TICK];
+   if ((aov.mask&PtAovDefault) && (error=pt_aov_write(&aov,PtAovDefault,&e,tick))) goto done;
+-  if (filter_here) pt_filter(&e,tmp);
++  if (oidn) { if ((error=pt_oidn(&e))) goto done; }
++  else if (filter_here) pt_filter(&e,tmp);
+   if ((error=pt_photons(&e))) goto done;
+   if ((error=pt_shafts(&e))) goto done;
+   if ((aov.mask&(PtAovMedia|PtAovMatte|PtAovLightGroups)) && (error=pt_aov_write(&aov,PtAovMedia|PtAovMatte|PtAovLightGroups,&e,tick))) goto done;
+diff --git a/src/linux/trace/oidn.c b/src/linux/trace/oidn.c
+new file mode 100644
+index 0000000..1e396da
+--- /dev/null
++++ b/src/linux/trace/oidn.c
+@@ -0,0 +1,159 @@
++// Open Image Denoise 2.x on the processor, chosen by BLOODSHOT_DENOISE=oidn as on macOS. It takes
++// the place of pt_filter: one learned filter over the whole frame, guided by pigment and normals.
++// Loaded with dlopen, so it adds no header and no link-time dependency. Enum values match
++// include/OpenImageDenoise/oidn.h.
++#include "air.h"
++#include "transport.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++bool pt_oidn_enabled(void) {
++  const char *v=getenv("BLOODSHOT_DENOISE");
++  return v && strcmp(v,"oidn")==0;
++}
++#ifdef _WIN32
++const char *pt_oidn(const Exposure *e) {
++  (void)e;
++  return "BLOODSHOT_DENOISE=oidn is not supported on Windows";
++}
++#else
++#include <dlfcn.h>
++#include <pthread.h>
++
++typedef struct OIDNDeviceImpl *OidnDevice;
++typedef struct OIDNFilterImpl *OidnFilter;
++enum { OidnCpu=1, OidnFloat3=3, OidnFast=4, OidnBalanced=5, OidnHigh=6 };
++static struct {
++  OidnDevice device;
++  OidnDevice (*create)(int);
++  void (*commit)(OidnDevice);
++  int (*error)(OidnDevice,const char **);
++  void (*release)(OidnDevice);
++  OidnFilter (*filter)(OidnDevice,const char *);
++  void (*image)(OidnFilter,const char *,void *,int,size_t,size_t,size_t,size_t,size_t);
++  void (*flag)(OidnFilter,const char *,bool);
++  void (*number)(OidnFilter,const char *,int);
++  void (*ready)(OidnFilter);
++  void (*execute)(OidnFilter);
++  void (*drop)(OidnFilter);
++} oidn;
++static pthread_mutex_t oidn_lock=PTHREAD_MUTEX_INITIALIZER;
++static char oidn_text[640];
++
++static const char *oidn_fail(const char *what,const char *why) {
++  snprintf(oidn_text,sizeof oidn_text,"BLOODSHOT_DENOISE=oidn: %s: %s",what,why ? why : "unknown error");
++  return oidn_text;
++}
++static const char *oidn_check(const char *what) {
++  const char *why=NULL;
++  return oidn.error(oidn.device,&why) ? oidn_fail(what,why) : NULL;
++}
++static void *oidn_open(void) {
++  const char *path=getenv("BLOODSHOT_OIDN_LIB"),*home=getenv("HOME");
++  if (path && *path) return dlopen(path,RTLD_NOW|RTLD_LOCAL);
++  char local[4096];
++  if (home && *home && (size_t)snprintf(local,sizeof local,"%s/.local/opt/oidn/lib/libOpenImageDenoise.so.2",home)<sizeof local) {
++    void *lib=dlopen(local,RTLD_NOW|RTLD_LOCAL);
++    if (lib) return lib;
++  }
++  return dlopen("libOpenImageDenoise.so.2",RTLD_NOW|RTLD_LOCAL);
++}
++// The library and its device stay for the life of the process, like the other backends.
++static const char *oidn_start(void) {
++  if (oidn.device) return NULL;
++  void *lib=oidn_open();
++  if (!lib) return oidn_fail("cannot load libOpenImageDenoise.so.2, set BLOODSHOT_OIDN_LIB",dlerror());
++  const struct { void *to; const char *name; } calls[]={
++    {&oidn.create,"oidnNewDevice"}, {&oidn.commit,"oidnCommitDevice"},
++    {&oidn.error,"oidnGetDeviceError"}, {&oidn.release,"oidnReleaseDevice"},
++    {&oidn.filter,"oidnNewFilter"}, {&oidn.image,"oidnSetSharedFilterImage"},
++    {&oidn.flag,"oidnSetFilterBool"}, {&oidn.number,"oidnSetFilterInt"},
++    {&oidn.ready,"oidnCommitFilter"}, {&oidn.execute,"oidnExecuteFilter"},
++    {&oidn.drop,"oidnReleaseFilter"},
++  };
++  for (size_t i=0;i<sizeof calls/sizeof calls[0];i++) {
++    void *call=dlsym(lib,calls[i].name);
++    if (!call) { dlclose(lib); return oidn_fail("the library is not version 2, it lacks",calls[i].name); }
++    memcpy(calls[i].to,&call,sizeof call);
++  }
++  oidn.device=oidn.create(OidnCpu);
++  const char *err=oidn.device ? NULL : oidn_check("cannot create a processor device");
++  if (!oidn.device) return err ? err : oidn_fail("cannot create a processor device",NULL);
++  oidn.commit(oidn.device);
++  if ((err=oidn_check("cannot start"))) { oidn.release(oidn.device); oidn.device=NULL; }
++  return err;
++}
++static int oidn_quality(void) {
++  const char *v=getenv("BLOODSHOT_DENOISE_QUALITY");
++  if (v && strcmp(v,"fast")==0) return OidnFast;
++  return v && strcmp(v,"balanced")==0 ? OidnBalanced : OidnHigh;
++}
++typedef struct {
++  float *color,*albedo,*normal,*out;
++  size_t w,h;
++} Plate;
++// `which` is NULL for the picture itself, or the name of one guide to smooth in place.
++static const char *oidn_run(const Plate *p,const char *which,bool clean) {
++  OidnFilter f=oidn.filter(oidn.device,"RT");
++  if (!f) return oidn_check("cannot create a filter");
++  if (which) {
++    float *guide=strcmp(which,"albedo")==0 ? p->albedo : p->normal;
++    oidn.image(f,which,guide,OidnFloat3,p->w,p->h,0,0,0);
++    oidn.image(f,"output",guide,OidnFloat3,p->w,p->h,0,0,0);
++  } else {
++    oidn.image(f,"color",p->color,OidnFloat3,p->w,p->h,0,0,0);
++    oidn.image(f,"albedo",p->albedo,OidnFloat3,p->w,p->h,0,0,0);
++    oidn.image(f,"normal",p->normal,OidnFloat3,p->w,p->h,0,0,0);
++    oidn.image(f,"output",p->out,OidnFloat3,p->w,p->h,0,0,0);
++    oidn.flag(f,"hdr",true);
++    oidn.flag(f,"cleanAux",clean);
++  }
++  oidn.number(f,"quality",oidn_quality());
++  oidn.ready(f);
++  oidn.execute(f);
++  oidn.drop(f);
++  return oidn_check("the filter failed");
++}
++static void put3(float *to,V v) { to[0]=v.x; to[1]=v.y; to[2]=v.z; }
++
++// Moving lenses, open apertures and air blur the guides too: smooth those first, then trust them.
++static bool oidn_soft_guides(const World *w) {
++  const char *v=getenv("BLOODSHOT_DENOISE_AUX");
++  if (v && strcmp(v,"prefilter")==0) return true;
++  if (v && (strcmp(v,"clean")==0 || strcmp(v,"noisy")==0)) return false;
++  return w->c[BS_CAM_LENS_RADIUS]>0 || w->c[BS_CAM_CLOSE_TAN_HALF_FOV]>0 || w->mediums || haze(w->c);
++}
++const char *pt_oidn(const Exposure *e) {
++  size_t w=e->roi_w,h=e->roi_h,n=w*h;
++  float *data=malloc(n*12*sizeof(float));
++  if (!data) return oidn_fail("no memory for the frame",NULL);
++  Plate p={data,data+3*n,data+6*n,data+9*n,w,h};
++  for (size_t y=0;y<h;y++)
++    for (size_t x=0;x<w;x++) {
++      size_t at=(e->roi_y+y)*e->width+e->roi_x+x,to=3*(y*w+x);
++      V light=e->output[at].xyz;
++      if (e->has_glossy && e->glossy) light+=e->glossy[at].xyz;
++      Guide g=e->guide[at];
++      put3(p.color+to,finite3(light) ? vmax(light,rgb(0)) : rgb(0));
++      put3(p.albedo+to,finite3(g.tint) ? clip(g.tint) : rgb(0));
++      put3(p.normal+to,finite3(g.normal) ? vmax(rgb(-1),vmin(rgb(1),g.normal)) : rgb(0));
++    }
++  pthread_mutex_lock(&oidn_lock);
++  const char *aux=getenv("BLOODSHOT_DENOISE_AUX"),*err=oidn_start();
++  bool soft=oidn_soft_guides(e->world);
++  if (!err && soft) err=oidn_run(&p,"albedo",false);
++  if (!err && soft) err=oidn_run(&p,"normal",false);
++  if (!err) err=oidn_run(&p,NULL,soft || !aux || strcmp(aux,"noisy")!=0);
++  pthread_mutex_unlock(&oidn_lock);
++  if (!err)
++    for (size_t y=0;y<h;y++)
++      for (size_t x=0;x<w;x++) {
++        size_t at=(e->roi_y+y)*e->width+e->roi_x+x;
++        e->output[at].xyz=load3(p.out+3*(y*w+x));
++        if (e->has_glossy && e->glossy) e->output[at].w+=e->glossy[at].w;
++      }
++  free(data);
++  return err;
++}
++#endif
+diff --git a/src/linux/trace/transport.h b/src/linux/trace/transport.h
+index 9c98465..10ed6d5 100644
+--- a/src/linux/trace/transport.h
++++ b/src/linux/trace/transport.h
+@@ -131,7 +131,8 @@ typedef struct {
+   const float *backdrop;
+   V4 *output;
+   V4 *glossy;
+-  bool has_glossy,denoised,shafts_done;
++  // `mean_tint`: a pixel shared by several surfaces keeps their average pigment, for pt_oidn.
++  bool has_glossy,denoised,shafts_done,mean_tint;
+   const V4 *denoised_out,*shafts_out;
+   Guide *guide;
+   PtMedia *media;
+@@ -227,5 +228,7 @@ V pt_direct(const World *w,const Surface *s,const Lobes *l,float time,Net n,unsi
+             V *diff_out,unsigned *group_out);
+ const char *pt_photons(Exposure *exp);
+ void pt_filter(const Exposure *exp,V4 *temp);
++bool pt_oidn_enabled(void);
++const char *pt_oidn(const Exposure *exp);
+ void pt_reveal_apply(const Exposure *exp,const PtReveal *rev);
+ #pragma GCC visibility pop
+diff --git a/src/package.blood b/src/package.blood
+index 1ce7fc7..c889050 100644
+--- a/src/package.blood
++++ b/src/package.blood
+@@ -50,6 +50,7 @@ Package {
+                 "linux/trace/light.c",
+                 "linux/trace/maps.c",
+                 "linux/trace/mat_ext.c",
++                "linux/trace/oidn.c",
+                 "linux/trace/medium.c",
+                 "linux/trace/pane.c",
+                 "linux/trace/photon.c",
+@@ -116,6 +117,7 @@ Package {
+                         "linux/trace/light.c",
+                         "linux/trace/maps.c",
+                         "linux/trace/mat_ext.c",
++                        "linux/trace/oidn.c",
+                         "linux/trace/medium.c",
+                         "linux/trace/pane.c",
+                         "linux/trace/photon.c",
