@@ -125,3 +125,21 @@ test "mote: an impact at ln(2) changes both horizontal and normal velocity" {
     assert std.f32.abs(y[3]-1.63212056) < 0.000001
     assert std.f32.abs(y[4]-0.36787944) < 0.000001
 }
+
+test "mote: drag approaches the floor asymptotically without a false stop" {
+    let x = [0.0f32,1.125,0.0, 5.0,-32.0,0.0, 2.0, 5.0,0.0, 0.0,32.0,0.0, 0.0,1.0,0.125,30.0]
+    let y = [0.0f32; 8]
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] == 10.0 && y[3] == 5.0 && y[4] < 0.0
+    x[6] = 25.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] == 125.0 && y[3] == 5.0
+    // A small positive gravity produces a real impact later than t=2.
+    x[9] = 1e-30
+    x[6] = 2.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] == 10.0 && y[3] == 5.0
+    x[6] = 3.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] > 10.0 && y[0] < 15.0 && y[3] == 0.0
+}

@@ -18,6 +18,13 @@ priv fn mote_travel(k: f64, t: f64) -> (f64, f64) {
     (travel, fall)
 }
 
+// As the downward trajectory approaches its asymptote, h+vy*A can
+// round to zero while the residual exp(-k*t) still prevents contact.
+priv fn mote_height(h: f64, vy: f64, g: f64, k: f64, t: f64, a: f64, b: f64, d: f64) -> f64 {
+    if k*t > 1.0 && vy < 0.0 { return ((h*k+vy) - vy*d)/k - g*b }
+    h + vy*a - g*b
+}
+
 // Called only when the descending crossing lies in [0, end].
 priv fn mote_hit(h: f64, vy: f64, g: f64, k: f64, end: f64) -> f64 {
     if h == 0.0 && vy <= 0.0 { return 0.0 }
@@ -32,7 +39,7 @@ priv fn mote_hit(h: f64, vy: f64, g: f64, k: f64, end: f64) -> f64 {
         let mid = (lo+hi)*0.5
         if mid == lo || mid == hi { return hi }
         let (a,b) = mote_travel(k, mid)
-        if h + vy*a > g*b { lo = mid } else { hi = mid }
+        if mote_height(h, vy, g, k, mid, a, b, std.f64.exp(-k*mid)) > 0.0 { lo = mid } else { hi = mid }
     }
 }
 
@@ -69,10 +76,11 @@ priv fn mote_row(row: [f32], j: u64) -> [f64; 8] {
             return [x, floor, z, 0.0, 0.0, 0.0, fade, u]
         }
         let (a,b) = mote_travel(k, left)
-        let y = h + vy*a - g*b
         let d = std.f64.exp(-k*left)
+        let y = mote_height(h, vy, g, k, left, a, b, d)
         let speed = vy*d - g*a
-        if y > 0.0 || (y == 0.0 && speed >= 0.0) {
+        let asymptote = g == 0.0 && k > 0.0 && vy < 0.0 && h*k >= -vy
+        if y > 0.0 || (y == 0.0 && (speed >= 0.0 || asymptote)) {
             return [x + vx*a + wx*(k*b), floor+y, z + vz*a + wz*(k*b),
                     vx*d + wx*(k*a), speed, vz*d + wz*(k*a), fade, u]
         }
