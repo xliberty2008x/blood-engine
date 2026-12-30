@@ -1,0 +1,14 @@
+namespace balls
+
+test "shot: nanometre contact tolerance includes drift but excludes a real gap" {
+    let p = Pair { radius: 0.034, mass: 0.281, restitution: 0.95, friction: .Alciatore }
+    let a: [f64; 9] = [2.8, 0.034, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let b: [f64; 9] = [2.868, 0.034, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for drift in [-5e-10f64, 5e-10] {
+        b[0] = 2.868 + drift
+        assert p.impact(a, b)?.normal_impulse > 0.0
+    }
+    b[0] = 2.868 + 2e-9
+    let .Err(gap) = try p.impact(a, b) else { assert false; return }
+    assert gap.code == "gap"
+}

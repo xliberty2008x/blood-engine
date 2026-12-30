@@ -79,13 +79,15 @@ priv fn pair_validate(p: Pair, a: [f64; 9], b: [f64; 9]) -> f64 fails { Problem 
     }
     let distance = pair_length(b[0] - a[0], b[2] - a[2])
     if !std.f64.is_finite(distance) { fail pair_range("centres") }
-    if distance < 2.0 * p.radius - p.tolerance() {
+    if distance < 2.0 * p.radius - CONTACT_GAP {
         fail Problem { code: "overlap", at: "centres", message: "Передай стани до перетину куль, у момент першого дотику." }
     }
     distance
 }
 
-priv fn Pair.tolerance(p: Pair) -> f64 { 128.0 * std.f64.EPSILON * (2.0 * p.radius) }
+// One nanometre (0.001 µm) absorbs coordinate roundoff at table scale.
+// In 60,000 contacts the measured drift reached 1.24e-15 m (review #90).
+priv const CONTACT_GAP: f64 = 1e-9
 
 // At e=0 a rounded projection may look like a second, infinitesimal
 // approach. Use the same roundoff bound for detection and resolution.
@@ -94,16 +96,14 @@ priv fn pair_approach(a: [f64; 9], b: [f64; 9], distance: f64) -> f64 fails { Pr
     let nz = (b[2] - a[2]) / distance
     let speed = (a[3] - b[3]) * nx + (a[5] - b[5]) * nz
     if !std.f64.is_finite(speed) { fail pair_range("velocity") }
-    let scale = std.num.max(std.f64.abs(nx) * std.num.max(std.f64.abs(a[3]), std.f64.abs(b[3])),
-                            std.f64.abs(nz) * std.num.max(std.f64.abs(a[5]), std.f64.abs(b[5])))
-    if speed <= 16.0 * std.f64.EPSILON * scale { return 0.0 }
+    if speed <= 1e-9 { return 0.0 }
     speed
 }
 
 /// Instantaneous response at contact. A separating or tangential pair gets no impulse.
 pub fn Pair.impact(p: Pair, a: [f64; 9], b: [f64; 9]) -> PairImpact fails { Problem } {
     let distance = pair_validate(p, a, b)?
-    if distance - 2.0 * p.radius > p.tolerance() {
+    if distance - 2.0 * p.radius > CONTACT_GAP {
         fail Problem { code: "gap", at: "centres", message: "Спершу обчисли стани в момент дотику через contact_time." }
     }
     let nx = (b[0] - a[0]) / distance
@@ -215,7 +215,7 @@ pub fn Pair.contact_time(p: Pair, a: [f64; 9], b: [f64; 9], aa: [f64; 3], ab: [f
         x: b[0] - a[0], z: b[2] - a[2], vx: b[3] - a[3], vz: b[5] - a[5],
         hx: 0.5 * (ab[0] - aa[0]), hz: 0.5 * (ab[2] - aa[2]), diameter: 2.0 * p.radius
     }
-    let touching = distance - arc.diameter <= p.tolerance()
+    let touching = distance - arc.diameter <= CONTACT_GAP
     if touching {
         if pair_approach(a, b, distance)? > 0.0 { return .Some(0.0) }
         if arc.hx == 0.0 && arc.hz == 0.0 { return .None }
@@ -243,8 +243,9 @@ pub fn Pair.contact_time(p: Pair, a: [f64; 9], b: [f64; 9], aa: [f64; 3], ab: [f
     for i in 1u64..cuts.len() {
         let end_gap = arc.value(0, cuts[i])?
         if gap > 0.0 && end_gap < 0.0 { return .Some(arc.root(0, cuts[i-1], cuts[i])?) }
-        if gap > 0.0 && end_gap <= p.tolerance() { return .Some(cuts[i]) }
-        if gap == 0.0 && end_gap < -p.tolerance() {
+        // A near miss at an interior minimum is not a contact.
+        if gap > 0.0 && end_gap == 0.0 { return .Some(cuts[i]) }
+        if gap == 0.0 && end_gap < -CONTACT_GAP {
             fail Problem { code: "sustained", at: "centres", message: "Без зближення в точці дотику прискорення притискає кулі. Розв’яжи тривалий контакт окремо." }
         }
         gap = end_gap
