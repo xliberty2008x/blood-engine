@@ -1,0 +1,144 @@
+namespace drive
+
+test "drive: two opposed torques and a signed external moment" {
+    let x = [0.0f32,1.0,0.0,2.0, 8.0,0.5,6.0,0.25, -0.5,0.0,0.0,0.0]
+    let y = [0.0f32; 4]
+    assert hinge_step(x, 0.5, mut y) == 1
+    assert y[0] == 0.75 && y[1] == 1.5 && y[2] == 2.5 && y[3] == 1.0
+}
+
+test "drive: a batch balances angular momentum at the end of the step" {
+    let x = [1.0f32,-0.25,0.5,0.75, 4.0,0.5,0.0,1.0, -1.0,3.0,0.25,0.5,
+             -0.25,0.5,0.0,1.0, 0.0,1.0,4.0,0.5, 1.0,4.0,0.5,1.5]
+    let y = [0.0f32; 8]
+    let h = 0.5f32
+    assert hinge_step(x, h, mut y) == 1
+    assert y[2] == 2.0 && y[6] == -2.0
+    for i in 0u64..2 {
+        let j = 12*i
+        let p = 4*i
+        let total = y[p+2] + x[j+8] - x[j+9]*(y[p]-x[j+2]) - (x[j+10]+x[j+11])*y[p+1]
+        assert std.f32.abs(x[j+3]*(y[p+1]-x[j+1]) - h*total) < 0.000001
+        assert std.f32.abs(y[p]-x[j] - h*y[p+1]) < 0.000001
+        assert std.f32.abs(y[p+3]*x[j+3] - total) < 0.000001
+    }
+}
+
+test "drive: viscous load slows the swing without altering the applied couple" {
+    let x = [0.0f32,0.0,0.0,1.0, 0.0,0.0,4.0,0.5, 0.0,0.0,0.0,0.0]
+    let y = [0.0f32; 4]
+    assert hinge_step(x, 0.25, mut y) == 1
+    assert y[0] == -0.125 && y[1] == -0.5 && y[2] == -2.0 && y[3] == -2.0
+    x[11] = 4.0
+    assert hinge_step(x, 0.25, mut y) == 1
+    assert y[0] == -0.0625 && y[1] == -0.25 && y[2] == -2.0 && y[3] == -1.0
+}
+
+test "drive: a balanced pair holds and a displaced passive spring sheds energy" {
+    let x = [0.5f32,0.0,0.5,1.0, 4.0,0.5,8.0,0.25, 0.0,16.0,2.0,2.0]
+    let y = [0.0f32; 4]
+    assert hinge_step(x, 1.0, mut y) == 1
+    assert y[0] == 0.5 && y[1] == 0.0 && y[2] == 0.0 && y[3] == 0.0
+    // Compare relative coordinates. Around the non-zero rest angle the last
+    // ulp of position would be large compared with a vanishing residual.
+    x[0] = -1.0
+    x[2] = 0.0
+    let energy = 8.0f32
+    for _ in 0u64..40 {
+        assert hinge_step(x, 0.25, mut y) == 1
+        let delta = y[0]-x[2]
+        let next = 0.5*y[1]*y[1] + 8.0*delta*delta
+        assert next <= energy
+        energy = next
+        x[0] = y[0]
+        x[1] = y[1]
+    }
+    assert energy < 0.000001
+    // Also exercise decay around the non-zero rest angle, where rounding
+    // affects strict per-step monotonicity at machine precision.
+    x[0] = -0.5
+    x[1] = 0.0
+    x[2] = 0.5
+    for _ in 0u64..40 {
+        assert hinge_step(x, 0.25, mut y) == 1
+        x[0] = y[0]
+        x[1] = y[1]
+    }
+    assert std.f32.abs(y[0]-0.5) < 0.000001
+    assert std.f32.abs(y[1]) < 0.000001
+}
+
+test "drive: resolve acceleration below one speed ulp and a stiff spring residual" {
+    let x = [1.0f32,1.0,0.0,1.0, 1.0,1.0,0.0,0.0, 0.0,0.0,0.0,0.0]
+    let y = [0.0f32; 4]
+    assert hinge_step(x, 1.0e-20, mut y) == 1
+    assert y[0] == 1.0 && y[1] == 1.0 && y[3] == 1.0
+    x[1] = 0.0
+    x[4] = 0.0
+    x[9] = 1.0e+30
+    assert hinge_step(x, 1.0, mut y) == 1
+    assert y[0] > 0.99e-30 && y[0] < 1.01e-30
+    assert y[1] == -1.0 && y[3] == -1.0
+}
+
+test "drive: reject malformed batches and all invalid domains before writing" {
+    let x = [1.0f32; 24]
+    let y = [7.0f32; 8]
+    let empty: Vec<f32> = []
+    let none: Vec<f32> = []
+    assert hinge_step(none, 1.0, mut empty) == -1
+    assert hinge_step(y, 1.0, mut empty) == -1
+    assert hinge_step(x, 1.0, mut empty) == -1
+    for dt in [0.0f32, -1.0, std.f32.NAN, std.f32.INFINITY] {
+        assert hinge_step(x, dt, mut y) == -2
+    }
+    for j in 12u64..24 {
+        for bad in [std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY] {
+            x[j] = bad
+            assert hinge_step(x, 1.0, mut y) == -2
+        }
+        if j >= 15 && j != 20 {
+            x[j] = -1.0
+            assert hinge_step(x, 1.0, mut y) == -2
+        }
+        x[j] = 1.0
+    }
+    x[15] = 0.0
+    assert hinge_step(x, 1.0, mut y) == -2
+    for value in y { assert value == 7.0 }
+}
+
+test "drive: overflow in any result of the last hinge rejects the entire batch" {
+    let x = [0.0f32; 24]
+    x[3] = 1.0
+    x[15] = 1.0
+    let y = [7.0f32; 8]
+    x[13] = std.f32.MAX
+    assert hinge_step(x, 2.0, mut y) == -3
+    x[13] = 0.0
+    x[20] = std.f32.MAX
+    assert hinge_step(x, 2.0, mut y) == -3
+    x[15] = 0.5
+    assert hinge_step(x, 0.25, mut y) == -3
+    x[15] = std.f32.MAX
+    x[16] = std.f32.MAX
+    x[17] = 2.0
+    assert hinge_step(x, 0.25, mut y) == -3
+    for value in y { assert value == 7.0 }
+}
+
+test "drive: structured errors locate the bad component" {
+    let x = [1.0f32; 24]
+    let y = [7.0f32; 8]
+    x[15] = 0.0
+    try { integrate_hinges(x, 1.0, mut y)?; assert false } catch {
+        e => assert e.code == -2 && e.at == "input" && e.index == 15 && e.message != ""
+    }
+    x[15] = 1.0
+    x[16] = std.f32.MAX
+    x[17] = 2.0
+    try { integrate_hinges(x, 0.25, mut y)?; assert false } catch {
+        e => assert e.code == -3 && e.at == "output" && e.index == 6 && e.message != ""
+    }
+    for value in y { assert value == 7.0 }
+}
