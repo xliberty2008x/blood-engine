@@ -167,8 +167,23 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
     clip
 }
 
-/// Decode a selected skin from an in-memory GLB. This function reads only
-/// the skeletal subset. Materials and other skins stay with the scene loader.
+@derive(std.Json)
+priv struct Bones { joints: Vec<u64> }
+@derive(std.Json)
+priv struct Peek { skins: Vec<Bones> = [] }
+
+/// How many skins a file has. A file that this package cannot read counts as having none, so the
+/// reader of plain meshes gets to say what is wrong with it.
+pub fn skins(data: [u8]) -> u64 {
+    if data.len()<20 || word(data,0)!=0x46546c67 || word(data,16)!=0x4e4f534a { return 0 }
+    let end=20+word(data,12)
+    if end>data.len() { return 0 }
+    let text=try { std.text.from_utf8_slice(data[20..end])? } catch { _ => return 0 }
+    try { std.json.decode<Peek>(text)?.skins.len() } catch { _ => 0 }
+}
+
+/// Decode a selected skin from an in-memory GLB: the skeleton, its clips and the meshes that it
+/// moves. What the materials look like and the other skins stay with the scene loader.
 pub fn read(data: [u8], skin: u64) -> Model fails { Problem } {
     let (doc,start)=unpack(data)?
     let bin=data[start..data.len()]

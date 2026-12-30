@@ -4,6 +4,8 @@ namespace rigglb
 @derive(Show, std.Json)
 pub struct Problem { pub code: str, pub at: str, pub message: str }
 
+fn title(node: Node, id: u64) -> str { if node.name=="" { "nodes[$id]" } else { node.name.clone() } }
+
 fn issue(code: str, at: str, message: str) -> Problem {
     Problem { code: code.clone(), at: at.clone(), message: message.clone() }
 }
@@ -15,15 +17,41 @@ pub struct Clip {
     pub keys: Vec<f32> = []
 }
 
+/// One primitive of the file: which node and material it belongs to, and its run of vertices and of
+/// `Model.indices`. Runs follow each other, so together they cover the model.
+@derive(std.Json)
+pub struct Surface {
+    /// The node's name, or its place in the file, such as `nodes[3]`, when it has none.
+    pub node: str
+    /// Empty when the primitive has no material, or an unnamed one.
+    pub material: str
+    pub vertex: u64
+    pub vertices: u64
+    pub index: u64
+    pub indices: u64
+    /// Whether the file has TEXCOORD_0 and COLOR_0 here. Without them `uvs` holds 0 and `colors` 1.
+    pub uv: bool
+    pub color: bool
+}
+
 /// Flat buffers directly consumable by the rig pose and skin routines.
 @derive(std.Json)
 pub struct Model {
     pub nodes: Vec<u64> = []
+    /// Names of the joints, in the same order.
+    pub names: Vec<str> = []
     pub parents: Vec<i32> = []
     pub bind: Vec<f32> = []
     pub rest: Vec<f32> = []
     pub vertices: Vec<f32> = []
     pub indices: Vec<u32> = []
+    /// Two numbers per vertex, as in the file.
+    pub uvs: Vec<f32> = []
+    /// Linear red, green and blue per vertex.
+    pub colors: Vec<f32> = []
+    pub surfaces: Vec<Surface> = []
+    /// Nodes with a mesh that neither this skin nor its joints move. Their meshes are not read.
+    pub apart: Vec<str> = []
     pub clips: Vec<Clip> = []
 }
 
@@ -61,6 +89,7 @@ struct Skin {
 }
 @derive(std.Json)
 struct Node {
+    name: str = ""
     children: Vec<u64> = []
     translation: Vec<f32> = [0.0,0.0,0.0]
     rotation: Vec<f32> = [0.0,0.0,0.0,1.0]
@@ -77,6 +106,8 @@ struct Attributes {
     @std.Json(rename: "WEIGHTS_0") weights: Option<u64>
     @std.Json(rename: "JOINTS_1") more_joints: Option<u64>
     @std.Json(rename: "WEIGHTS_1") more_weights: Option<u64>
+    @std.Json(rename: "TEXCOORD_0") uv: Option<u64>
+    @std.Json(rename: "COLOR_0") color: Option<u64>
 }
 @derive(std.Json)
 struct MorphTarget {
@@ -87,8 +118,11 @@ struct Primitive {
     targets: Vec<MorphTarget> = []
     attributes: Attributes
     indices: Option<u64>
+    material: Option<u64>
     mode: u64 = 4
 }
+@derive(std.Json)
+struct Material { name: str = "" }
 @derive(std.Json)
 struct Mesh { primitives: Vec<Primitive> }
 @derive(std.Json)
@@ -112,6 +146,7 @@ struct Document {
     accessors: Vec<Accessor>
     nodes: Vec<Node>
     meshes: Vec<Mesh>
-    skins: Vec<Skin>
+    materials: Vec<Material> = []
+    skins: Vec<Skin> = []
     animations: Vec<Animation> = []
 }

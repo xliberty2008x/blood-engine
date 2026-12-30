@@ -1,0 +1,90 @@
+namespace rig
+
+/// A pose between two others, again as keys: ten numbers per joint, like one row of a clip. Two rows
+/// of one clip give a moment between them, the current rows of two clips pass from one to the other.
+/// Turns take the shorter arc. The result is one row for `pose`.
+/// 1: done. -1: the three slices differ in length or do not hold whole joints. -2: t is outside 0 to 1.
+/// -4: a number is not finite, or a turn is not near length one.
+pub fn mix(a: [f32], b: [f32], t: f32, mut out: [f32]) -> i32 {
+    if a.len()==0 || a.len()%10!=0 || b.len()!=a.len() || out.len()!=a.len() { return -1 }
+    if !(t>=0.0f32 && t<=1.0f32) { return -2 }
+    for j in 0u64..a.len()/10 {
+        let k=10*j
+        let (aa,bb,dot)=(0.0f32,0.0f32,0.0f32)
+        for i in k+3..k+7 {
+            aa+=a[i]*a[i]
+            bb+=b[i]*b[i]
+            dot+=a[i]*b[i]
+        }
+        if !(std.f32.abs(aa-1.0f32)<=0.01f32 && std.f32.abs(bb-1.0f32)<=0.01f32) { return -4 }
+        for i in [k,k+1,k+2,k+7,k+8,k+9] {
+            if !std.f32.is_finite(a[i]) || !std.f32.is_finite(b[i]) { return -4 }
+            // The sum of two shares cannot overflow, and both ends stay exact.
+            out[i]=if t==0.0f32 || a[i]==b[i] {a[i]} else if t==1.0f32 {b[i]} else {a[i]*(1.0f32-t)+b[i]*t}
+        }
+        let (u,v)=(1.0f32-t,t)
+        let cosine=std.f32.abs(dot)/std.f32.sqrt(aa*bb)
+        // Close turns: the sine loses its digits, and the straight line is the same arc.
+        if cosine<0.9995f32 {
+            let angle=std.f32.acos(cosine)
+            let sine=std.f32.sin(angle)
+            u=std.f32.sin(u*angle)/sine
+            v=std.f32.sin(v*angle)/sine
+        }
+        u/=std.f32.sqrt(aa)
+        v/=std.f32.sqrt(bb)
+        if dot<0.0f32 { v=-v }
+        let length=0.0f32
+        for i in k+3..k+7 {
+            out[i]=a[i]*u+b[i]*v
+            length+=out[i]*out[i]
+        }
+        for i in k+3..k+7 { out[i]/=std.f32.sqrt(length) }
+    }
+    1
+}
+
+@export("rig_mix")
+pub fn ffi_mix(a: [f32], b: [f32], t: f32, mut out: [f32]) -> i32 { mix(a,b,t,mut out) }
+
+priv fn key(at: f32, half: f32) -> Vec<f32> {
+    [at,2.0f32*at,0.0, 0.0,std.f32.sin(half),0.0,std.f32.cos(half), 1.0,1.0,1.0]
+}
+
+test "rig: a mixed row gives the same matrix as a moment between two keys" {
+    let parents=[-1i32]
+    let bind=[1.0f32,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0]
+    let (world,palette,other)=([0.0f32;12],[0.0f32;12],[0.0f32;12])
+    // Half angles: a third of a turn, a very small turn, and one longer than half a circle.
+    for (from,to) in [(0.2f32,1.2f32),(0.5f32,0.5002f32),(0.0f32,2.6f32)] {
+        let keys=key(1.0,from)
+        keys.append_copy(key(5.0,to))
+        for t in [0.0f32,0.25,0.5,0.9,1.0] {
+            let row=[0.0f32;10]
+            assert mix(keys[0..10],keys[10..20],t,mut row)==1
+            assert pose(parents,bind,row,0,0,0.0f32,mut world,mut other)==1
+            assert pose(parents,bind,keys,0,1,t,mut world,mut palette)==1
+            for i in 0u64..12 { assert std.f32.abs(palette[i]-other[i])<0.000002f32 }
+            assert row[0]==1.0f32+4.0f32*t
+        }
+    }
+}
+
+test "rig: mixing turns takes the shorter way and refuses broken rows" {
+    // 0 and 300 degrees: the way is 60 degrees back, so its middle is 330.
+    let (a,b)=(key(0.0,0.0),key(0.0,2.6179939f32))
+    let row=[0.0f32;10]
+    assert mix(a,b,0.5f32,mut row)==1
+    assert std.f32.abs(row[4]+std.f32.sin(0.2617994f32))<0.000001f32
+    assert std.f32.abs(row[6]-std.f32.cos(0.2617994f32))<0.000001f32
+    let small=[0.0f32;9]
+    assert mix(a,b,0.5f32,mut small)==-1
+    assert mix(a,a[0..0],0.5f32,mut row)==-1
+    assert mix(a,b,1.01f32,mut row)==-2
+    assert mix(a,b,std.f32.NAN,mut row)==-2
+    a[6]=0.5f32
+    assert mix(a,b,0.5f32,mut row)==-4
+    a[6]=1.0f32
+    a[1]=std.f32.INFINITY
+    assert ffi_mix(a,b,0.0f32,mut row)==-4
+}
