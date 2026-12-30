@@ -1,0 +1,98 @@
+namespace balls
+
+/// Straight stationary rail. Height is the nose offset ABOVE the centre, in metres.
+@derive(Copy)
+pub struct Cushion {
+    pub radius: f64
+    pub height: f64
+    pub restitution: f64
+    pub friction: f64
+}
+
+priv fn check_cushion(c: Cushion, state: [f64]) fails { Problem } {
+    if state.len() != 9 {
+        fail Problem { code: "length", at: "state", message: "Передай три трійки xyz для положення, швидкості та обертання." }
+    }
+    for i in 0..state.len() {
+        if !std.f64.is_finite(state[i]) {
+            fail Problem { code: "finite", at: "state[$i]", message: "Заміни NaN або нескінченність скінченним числом." }
+        }
+    }
+    if state[4] != 0.0 {
+        fail Problem { code: "vertical", at: "state[4]", message: "Задай нульову швидкість центра вздовж Y." }
+    }
+    if !std.f64.is_finite(c.radius) || c.radius <= 0.0 {
+        fail Problem { code: "radius", at: "radius", message: "Задай скінченний додатний радіус у метрах." }
+    }
+    if !std.f64.is_finite(c.height) || c.height < 0.0 || c.height >= c.radius {
+        fail Problem { code: "height", at: "height", message: "Задай висоту над центром у метрах від нуля до радіуса, не включаючи радіус." }
+    }
+    if !std.f64.is_finite(c.restitution) || c.restitution < 0.0 || c.restitution > 1.0 {
+        fail Problem { code: "restitution", at: "restitution", message: "Задай скінченний коефіцієнт відновлення від 0 до 1 включно." }
+    }
+    if !std.f64.is_finite(c.friction) || c.friction < 0.0 {
+        fail Problem { code: "friction", at: "friction", message: "Задай скінченний невід’ємний коефіцієнт тертя." }
+    }
+}
+
+/// Impulses per unit mass along the rail and up the inclined contact plane.
+/// With the horizontal rebound prescribed, these two modes dissipate independently.
+priv fn cushion_impulses(mu: f64, normal_change: f64, slip: f64, roll: f64, s: f64, k: f64) -> (f64, f64) {
+    // I = 2mR²/5. Stop slip and axial spin without reversing either.
+    // The table can push up but cannot pull down, so jq <= s * normal_change.
+    let jt = -slip / 3.5
+    let jq = std.num.min(-roll / 2.5, s * normal_change)
+    // k Jn + s jq = normal_change. Scale both impulses together to
+    // fit Coulomb's cone, without using extra normal load from downward drag.
+    let demand = k * std.f64.sqrt(jt * jt + jq * jq) + mu * s * std.num.max(jq, 0.0)
+    let limit = mu * normal_change
+    let scale = if demand > limit { limit / demand } else { 1.0 }
+    (jt * scale, jq * scale)
+}
+
+/// Instantaneous impact at caller-supplied contact. State = xyz, v, omega in SI.
+/// Inward is the horizontal XZ normal into the table, not necessarily unit length.
+pub fn Cushion.bounce(c: Cushion, state: [f64], inward: [f64; 2]) -> [f64; 9] fails { Problem } {
+    check_cushion(c, state)?
+    let out: [f64; 9] = [state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7], state[8]]
+    let len = std.f64.sqrt(inward[0] * inward[0] + inward[1] * inward[1])
+    if !std.f64.is_finite(len) || len == 0.0 {
+        fail Problem { code: "normal", at: "inward", message: "Задай нормаль XZ скінченної ненульової довжини від борту всередину столу." }
+    }
+    let nx = inward[0] / len
+    let nz = inward[1] / len
+    let px = state[3] * nx
+    let pz = state[5] * nz
+    let vn = px + pz
+    // A tangent can project just below zero by cancellation. Scale the
+    // roundoff bound with the terms, so even tiny head-on impacts survive.
+    let error = 4.0 * std.f64.EPSILON * std.num.max(std.f64.abs(px), std.f64.abs(pz))
+    if vn >= -error { return out }
+
+    // t = Y × n, lever arm R(s Y − k n). Its cross product with t
+    // is −R(s n + k Y), with the uphill tangent (s n + k Y) it is R t.
+    let vt = state[3] * nz - state[5] * nx
+    if c.friction > 0.0 {
+        let s = c.height / c.radius
+        let k = std.f64.sqrt((1.0 - s) * (1.0 + s))
+        let wn = state[6] * nx + state[8] * nz
+        let wt = state[6] * nz - state[8] * nx
+        let slip = vt - c.height * wn - (c.radius * k) * state[7]
+        let (jt, jq) = cushion_impulses(c.friction, -(1.0 + c.restitution) * vn, slip, c.radius * wt, s, k)
+        vt += jt
+        let side = 2.5 * jt / c.radius
+        let roll = 2.5 * jq / c.radius
+        out[6] += nz * roll - nx * s * side
+        out[7] -= k * side
+        out[8] -= nx * roll + nz * s * side
+    }
+    let rebound = -c.restitution * vn
+    out[3] = nx * rebound + nz * vt
+    out[5] = nz * rebound - nx * vt
+    for i in 3u64..9 {
+        if !std.f64.is_finite(out[i]) {
+            fail Problem { code: "overflow", at: "result[$i]", message: "Перевір одиниці й масштаб даних для обчислення удару у f64." }
+        }
+    }
+    out
+}

@@ -1,0 +1,246 @@
+namespace balls
+
+priv fn pair_fixture() -> Pair {
+    Pair { radius: 0.034, mass: 0.281, restitution: 0.95, friction: .Alciatore }
+}
+
+priv fn pair_state(x: f64, z: f64, vx: f64, vz: f64) -> [f64; 9] {
+    [x, 0.034, z, vx, 0.0, vz, 0.0, 0.0, 0.0]
+}
+
+test "pair: direct impact splits speed by the restitution law" {
+    let p = pair_fixture()
+    let a = pair_state(0.0, 0.0, 2.0, 0.0)
+    let b = pair_state(0.068, 0.0, 0.0, 0.0)
+    let hit = p.impact(a, b)?
+    assert std.f64.abs(hit.a[3] - 0.05) < 1e-14
+    assert std.f64.abs(hit.b[3] - 1.95) < 1e-14
+    assert std.f64.abs(hit.normal_impulse - 0.281 * 1.95) < 1e-14
+    assert hit.tangent_impulse == 0.0
+    let again = p.impact(hit.a, hit.b)?
+    assert again.normal_impulse == 0.0 && again.a == hit.a && again.b == hit.b
+}
+
+priv fn pair_degrees(y: f64, x: f64) -> f64 { std.f64.atan2(y, x) * 180.0 / std.f64.PI }
+
+test "pair: 30 degree stun throw, from sticking through sliding" {
+    // Independent scalar reference: atan(min(tan(30°)/(7*0.975), μ(v/2))).
+    // Values before rounding to two places in #18. At 1 m/s this matters.
+    let p = pair_fixture()
+    let b = pair_state(0.068, 0.0, 0.0, 0.0)
+    for (v, angle) in [(0.5f64, 4.835335391136f64), (1.0, 4.154472538987), (3.0, 1.779556743188)] {
+        let a = pair_state(0.0, 0.0, v * std.f64.sqrt(0.75), v * 0.5)
+        let hit = p.impact(a, b)?
+        assert std.f64.abs(pair_degrees(hit.b[5], hit.b[3]) - angle) < 1e-9
+        assert hit.a[7] == hit.b[7] && hit.b[7] > 0.0
+        assert std.f64.abs(hit.b[7] * p.radius - 2.5 * hit.b[5]) < 1e-14
+    }
+}
+
+test "pair: rolling cue deflection after cloth slip, elastic smooth limit" {
+    // Alciatore TP A.4/A.6. Compare the actual cloth transition with
+    // tan(theta) = cos(phi)*sin(phi)/(sin(phi)^2 + 2/5).
+    let p = Pair { friction: .Constant(0.0), restitution: 1.0, ..pair_fixture() }
+    let b = pair_state(0.068, 0.0, 0.0, 0.0)
+    let cloth = Cloth { radius: 0.034, gravity: 9.81, sliding: 0.2, rolling: 0.01, spin_decay: 10.0 }
+    let s15 = (std.f64.sqrt(6.0) - std.f64.sqrt(2.0)) / 4.0
+    for (s, angle) in [(s15, 28.16f64), (0.5, 33.67), (std.f64.sqrt(0.5), 29.05), (std.f64.sqrt(0.75), 20.63)] {
+        let c = std.f64.sqrt(1.0 - s * s)
+        let a = pair_state(0.0, 0.0, c, s)
+        a[6] = s / p.radius
+        a[8] = -c / p.radius
+        let hit = p.impact(a, b)?
+        let post: Vec<f32> = []
+        for x in hit.a { post.push(x.to_f32()) }
+        let t = cloth.sample(post, 0.0)?.slide_end ?? -1.0
+        let rolling = cloth.sample(post, t)?.state
+        let vx = rolling[3].to_f64()
+        let vz = rolling[5].to_f64()
+        let theta = pair_degrees(c * vz - s * vx, c * vx + s * vz)
+        assert std.f64.abs(theta - angle) < 0.001 * angle
+        assert std.f64.abs(theta - pair_degrees(c * s, s * s + 0.4)) < 0.00001
+    }
+}
+
+test "pair: exp accuracy including reduction boundaries and tail" {
+    // Independent library exponential is used only in the test oracle.
+    for i in 0u64..40961 {
+        let x = i.to_f64() / 1024.0
+        assert std.f64.abs(pair_exp_neg(x) - std.f64.exp(-x)) < 1e-14
+    }
+    assert pair_exp_neg(1000.0) == 0.0
+}
+
+test "pair: contact spin produces friction, cancels it or reverses throw" {
+    let p = Pair { friction: .Constant(0.5), ..pair_fixture() }
+    let a = pair_state(0.0, 0.0, 2.0, 0.5)
+    let b = pair_state(0.068, 0.0, 0.0, 0.0)
+    a[7] = 0.25 / p.radius
+    b[7] = a[7]
+    let no_slip = p.impact(a, b)?
+    assert no_slip.tangent_impulse == 0.0 && no_slip.b[5] == 0.0
+    a[7] *= 2.0
+    let side = p.impact(a, b)?
+    assert std.f64.abs(side.b[5] + 0.25 / 7.0) < 1e-14
+    b[8] = 1.0 / p.radius
+    let both = p.impact(a, b)?
+    assert both.a[4] == 0.0 && both.b[4] == 0.0
+    assert std.f64.abs(both.a[8] * p.radius + 2.5 / 7.0) < 1e-14
+    assert std.f64.abs(both.b[8] * p.radius - 4.5 / 7.0) < 1e-14
+}
+
+priv fn pair_shift(s: [f64; 9], seconds: f64) -> [f64; 9] {
+    let out = s
+    out[0] += seconds * s[3]
+    out[2] += seconds * s[5]
+    out
+}
+
+priv fn pair_energy(p: Pair, s: [f64; 9]) -> f64 {
+    let speed2 = s[3] * s[3] + s[5] * s[5]
+    let spin2 = s[6] * s[6] + s[7] * s[7] + s[8] * s[8]
+    0.5 * p.mass * (speed2 + 0.4 * p.radius * p.radius * spin2)
+}
+
+priv fn pair_draw(mut seed: u64) -> f64 {
+    seed = (48271 * seed) % 2147483647
+    seed.to_f64() / 2147483647.0
+}
+
+test "pair: 10000 seeded encounters conserve momentum, dissipate energy and separate" {
+    let seed = 18022026u64
+    let zero: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0u64..10000 {
+        let r = 0.02 + 0.03 * pair_draw(mut seed)
+        let e = if i % 10 == 0 { 0.0 } else if i % 10 == 1 { 1.0 } else { pair_draw(mut seed) }
+        let p = Pair { radius: r, mass: 0.1 + 0.2 * pair_draw(mut seed), restitution: e, friction: .Alciatore }
+        let angle = 2.0 * std.f64.PI * pair_draw(mut seed)
+        let nx = std.f64.cos(angle)
+        let nz = std.f64.sin(angle)
+        let approach = 0.01 + 8.0 * pair_draw(mut seed)
+        let side = 8.0 * pair_draw(mut seed) - 4.0
+        let b = pair_state(2.0 * r * nx, 2.0 * r * nz, 4.0 * pair_draw(mut seed) - 2.0, 4.0 * pair_draw(mut seed) - 2.0)
+        let a = pair_state(0.0, 0.0, b[3] + nx * approach - nz * side, b[5] + nz * approach + nx * side)
+        a[1] = r
+        b[1] = r
+        for k in 6u64..9 {
+            a[k] = 400.0 * pair_draw(mut seed) - 200.0
+            b[k] = 400.0 * pair_draw(mut seed) - 200.0
+        }
+
+        // Rewind a known contact. The incoming distance decreases to the
+        // known diameter. Search over a window long enough to tunnel through.
+        let start_a = pair_shift(a, -0.01)
+        let start_b = pair_shift(b, -0.01)
+        let t = p.contact_time(start_a, start_b, zero, zero, 1.0)? ?? -1.0
+        assert std.f64.abs(t - 0.01) < 1e-12
+        let u = pair_shift(start_a, t)
+        let v = pair_shift(start_b, t)
+        let hit = p.impact(u, v)?
+        let repeat = p.impact(u, v)?
+        assert p.contact_time(hit.a, hit.b, zero, zero, 1.0)? is .None
+        assert p.impact(hit.a, hit.b)?.normal_impulse == 0.0
+        for k in 0u64..9 {
+            assert hit.a[k].to_bits() == repeat.a[k].to_bits()
+            assert hit.b[k].to_bits() == repeat.b[k].to_bits()
+        }
+        assert hit.normal_impulse.to_bits() == repeat.normal_impulse.to_bits()
+        assert hit.tangent_impulse.to_bits() == repeat.tangent_impulse.to_bits()
+        for k in 3u64..6 {
+            assert std.f64.abs(p.mass * (hit.a[k] + hit.b[k] - a[k] - b[k])) < 1e-13
+        }
+        let before = pair_energy(p, a) + pair_energy(p, b)
+        let after = pair_energy(p, hit.a) + pair_energy(p, hit.b)
+        assert after <= before * (1.0 + 1e-13)
+        // The exact minimum of |q + dv t|² over all t >= 0 occurs at
+        // zero or at the orthogonal projection onto the relative line.
+        let x = hit.b[0] - hit.a[0]
+        let z = hit.b[2] - hit.a[2]
+        let dx = hit.b[3] - hit.a[3]
+        let dz = hit.b[5] - hit.a[5]
+        let rate = x * dx + z * dz
+        assert std.f64.abs(rate / (2.0 * r) - e * approach) < 1e-12
+        let closest = if rate < 0.0 { -rate / (dx * dx + dz * dz) } else { 0.0 }
+        let qx = x + dx * closest
+        let qz = z + dz * closest
+        assert std.f64.sqrt(qx * qx + qz * qz) >= 2.0 * r - 1e-14
+    }
+}
+
+test "pair: rolling against sliding agrees with a one microsecond reference" {
+    let p = pair_fixture()
+    let a = pair_state(0.0, 0.0, 1.0, 0.0)
+    a[8] = -1.0 / p.radius
+    let b = pair_state(0.18, -0.18, 0.0, 1.5)
+    // Rolling slows by 0.01g, sliding by 0.2g until 2*1.5/(7*0.2g) > 0.2 s.
+    let t = p.contact_time(a, b, [-0.0981, 0.0, 0.0], [0.0, 0.0, -1.962], 0.2)? ?? -1.0
+    let dt = 0.000001f64
+    let first = -1.0f64
+    for k in 1u64..200001 {
+        a[0] += (a[3] - 0.5 * 0.0981 * dt) * dt
+        b[2] += (b[5] - 0.5 * 1.962 * dt) * dt
+        a[3] -= 0.0981 * dt
+        b[5] -= 1.962 * dt
+        let x = b[0] - a[0]
+        if x * x + b[2] * b[2] <= 0.068 * 0.068 {
+            first = k.to_f64() * dt
+            break
+        }
+    }
+    assert first > 0.0 && first - dt < t && t <= first
+}
+
+test "pair: detect the first of four roots, grazing, a miss and a returning pair" {
+    let p = pair_fixture()
+    let a = pair_state(0.0, 0.0, 0.0, 0.0)
+    let b = pair_state(1.0, 0.0, -4.0, 0.0)
+    let zero: [f64; 3] = [0.0, 0.0, 0.0]
+    let acc: [f64; 3] = [4.0, 0.0, 0.0]
+    // x(t) = 2(t-1)^2 - 1. Each of x = ±2R has two solutions.
+    let t = p.contact_time(a, b, zero, acc, 2.0)? ?? -1.0
+    assert std.f64.abs(t - (1.0 - std.f64.sqrt(0.534))) < 1e-14
+    assert p.contact_time(a, b, zero, acc, 0.25)? is .None
+    b[2] = 0.068
+    assert p.contact_time(a, b, zero, zero, 0.5)? == .Some(0.25)
+    b[2] += 1e-9
+    assert p.contact_time(a, b, zero, zero, 0.5)? is .None
+    b = pair_state(0.068, 0.0, 1.0, 0.0)
+    assert p.contact_time(a, b, zero, zero, 1.0)? is .None
+    assert p.contact_time(a, b, acc, zero, 0.5)? == .Some(0.5)
+    b[3] = -1.0
+    assert p.contact_time(a, b, zero, zero, 0.0)? == .Some(0.0)
+    b[3] = 0.0
+    assert p.contact_time(a, b, zero, zero, 1.0)? is .None
+    let .Err(push) = try p.contact_time(a, b, acc, zero, 1.0) else { assert false; return }
+    assert push.code == "sustained"
+    b[5] = 3.0
+    assert p.impact(a, b)?.normal_impulse == 0.0
+}
+
+priv fn pair_error(p: Pair, a: [f64; 9], b: [f64; 9], code: str, at: str) {
+    let .Err(err) = try p.impact(a, b) else { assert false; return }
+    assert err.code == code && err.at == at && err.message.len() > 0
+}
+
+test "pair: reject invalid inputs, gaps and penetration" {
+    let p = pair_fixture()
+    let a = pair_state(0.0, 0.0, 2.0, 0.0)
+    let b = pair_state(0.068, 0.0, 0.0, 0.0)
+    let zero: [f64; 3] = [0.0, 0.0, 0.0]
+    pair_error(Pair { mass: -1.0, ..p }, a, b, "mass", "mass")
+    pair_error(Pair { radius: 0.0, ..p }, a, b, "radius", "radius")
+    pair_error(Pair { restitution: 1.01, ..p }, a, b, "restitution", "restitution")
+    pair_error(Pair { friction: .Constant(-0.1), ..p }, a, b, "friction", "friction")
+    pair_error(p, a, a, "overlap", "centres")
+    pair_error(p, a, pair_state(0.069, 0.0, 0.0, 0.0), "gap", "centres")
+    let .Err(time) = try p.contact_time(a, b, zero, zero, -1.0) else { assert false; return }
+    assert time.code == "time"
+    let .Err(acc) = try p.contact_time(a, b, zero, [0.0, 1.0, 0.0], 1.0) else { assert false; return }
+    assert acc.at == "ab"
+    b[1] += 0.1
+    pair_error(p, a, b, "height", "b[1]")
+    b[4] = 0.1
+    pair_error(p, a, b, "vertical", "b[4]")
+    a[7] = std.f64.NAN
+    pair_error(p, a, b, "finite", "a[7]")
+}
