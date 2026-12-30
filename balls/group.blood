@@ -46,7 +46,9 @@ priv fn group(s: Shot, i: u64, j: u64, cue_id: u64, time: f64, gone: Vec<Option<
     let nz = states[j][2] - states[i][2]
     let l = pair_length(nx, nz)
     let v = ((states[i][3]-states[j][3])*nx + (states[i][5]-states[j][5])*nz) / l
-    if !(v > 1e-6) { return false }
+    // Slower than the separation floor the pair rule ends the contact at once,
+    // while shrinking pushes around a resting cluster would go on for ever.
+    if !(v > 1e-3) { return false }
     let deep = compression(s, v)
     let reach = 1.5 * deep
     // Members chained to the first pair by gaps within reach.
