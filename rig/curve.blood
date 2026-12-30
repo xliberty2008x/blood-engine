@@ -92,12 +92,15 @@ pub fn curve(a: [f32], b: [f32], c: [f32], d: [f32], t: f32, mut out: [f32]) -> 
             let dot=if h==0 { 1.0f64 } else { curve_dot(q,h-4,h) }
             let flip=if dot<0.0 { -1.0 } else if dot==0.0 { prev*sign } else { 1.0 }
             prev=flip*sign
-            let mul=flip/std.f64.sqrt(nn)
-            for i in 0u64..4 { q[h+i]*=mul }
+            // Keep both arguments of every sign check at their original
+            // precision. Scaling just one can round an exact zero away.
+            left[h/4]=1.0/std.f64.sqrt(nn)
+            for i in 0u64..4 { q[h+i]*=flip }
         }
         if t==0.0f32 || t==1.0f32 {
             for i in k+3..k+7 { out[i]=if t==0.0f32 { b[i] } else { c[i] } }
         } else {
+            for i in 0u64..16 { q[i]*=left[i/4] }
             curve_tangent(q,0,mut left)
             curve_tangent(q,4,mut right)
             // The convex part has norm >= sqrt(1/2). Both tangents have
@@ -193,4 +196,17 @@ test "curve: reject malformed rows, nonfinite neighbors and bad time" {
     d[0]=std.f32.INFINITY
     assert curve_values(d,a,a,a,1.0f32,mut p)==-4
     assert curve(d,a,a,a,0.5f32,mut p)==-4
+}
+
+test "curve: an oblique half turn retraces its path" {
+    let b=curve_key(0.0,0.0)
+    let c=curve_key(0.0,0.0)
+    b[5]=0.03f32
+    b[6]=0.9995499253f32
+    c[5] = -b[6]
+    c[6]=b[5]
+    let (f,r)=([0.0f32;10],[0.0f32;10])
+    assert curve(b,b,c,c,0.5f32,mut f)==1
+    assert curve(c,c,b,b,0.5f32,mut r)==1
+    assert std.f32.abs(f[5]*r[5]+f[6]*r[6])>0.999999f32
 }
