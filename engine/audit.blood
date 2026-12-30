@@ -117,7 +117,7 @@ needs { std.sys.Fs } fails { std.sys.IoError } {
 
 /// Every place where two JSON values part ways. Numbers may differ in the last digits, because
 /// another machine may round a root another way; `check_aim` keeps a lamp and its target so far
-/// apart that this turns it by a fifth of a degree at most. Zero is exact: it says that a surface
+/// apart that this turns it by a quarter of a degree at most. Zero is exact: it says that a surface
 /// lets no light through or that a lamp is off, and the Studio script takes another path for it.
 fn differ(want: std.json.DocNode, have: std.json.DocNode, at: str, mut out: Vec<(str, str)>) {
     if want.is_array() && have.is_array() && want.len() == have.len() {

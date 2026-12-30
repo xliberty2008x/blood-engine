@@ -206,6 +206,23 @@ test "engine: a strip that lost its width has lost its colour too" {
     assert c.moved_mm < 0.5
     assert c.painted_steps > 254.0
     assert c.turned_deg > 179.0
+    // Nor does a red strip a metre away answer for it.
+    let far = loose([strip[0].add(bloodshot.v3(0.0, 1.0, 0.0)), strip[1].add(bloodshot.v3(0.0, 1.0, 0.0)), strip[2].add(bloodshot.v3(0.0, 1.0, 0.0))], RED)
+    let (before, after) = (loose(strip, RED), loose(thread, GREY))
+    before.append(far)
+    after.append(far)
+    let d = before.surface().change(after.surface())
+    assert d.moved_mm < 0.5
+    assert d.painted_steps > 254.0
+}
+
+test "engine: a field is measured as soon as a floor" {
+    for (size, gap) in [(0.32f32, 0.01f32), (0.1, 0.003125), (5.0, 0.01), (10.0, 0.01), (700.0, 0.7)] {
+        assert near(gap_for(size).to_f64(), gap.to_f64(), 0.0000001)
+    }
+    let field = [bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(0.0, 0.0, 500.0), bloodshot.v3(500.0, 0.0, 0.0)]
+    let sunk = [field[0], field[1], bloodshot.v3(500.0, -0.003, 0.0)]
+    assert near(loose(field, GREY).surface().change(loose(sunk, GREY).surface()).moved_mm, 3.0, 0.01)
 }
 
 test "engine: no place of a triangle is farther than a gap from one that is looked at" {

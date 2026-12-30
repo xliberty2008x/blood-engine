@@ -20,6 +20,16 @@ if [[ "$MACHINE" == Darwin* ]]; then oidn=libOpenImageDenoise.dylib; else oidn=l
 export BLOODSHOT_OIDN_LIB="${BLOODSHOT_OIDN_LIB:-$TOOLS/oidn/lib/$oidn}"
 export FONTCONFIG_FILE="${FONTCONFIG_FILE:-$ROOT/scripts/fonts-linux.conf}"
 
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi | cut -d' ' -f1; }
+# The pinned Bloodshot and our patches as one value. A working copy carries the value it was made for.
+bloodshot_stamp() { sha256 <(cat "$REPO"/vendor/bloodshot/PIN "$REPO"/vendor/bloodshot/patches/*.patch); }
+
+# Bring the packages of this repository into the workspace. Call it before anything is compiled.
+engine_packages() {
+  [[ "$(cat "$ROOT/.engine-stamp" 2>/dev/null)" == "$(bloodshot_stamp)" ]] || { echo "run scripts/setup.sh first" >&2; return 2; }
+  python3 "$REPO/scripts/packages.py" "$REPO" "$ROOT"
+}
+
 # Compiler for `blood`. Call it only when something has to be compiled.
 engine_toolchain() {
   export ROOT WINDOWS=0 BIN_SUFFIX=""

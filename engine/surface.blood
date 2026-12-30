@@ -303,8 +303,9 @@ priv fn Farthest.see(mut f: Farthest, b: Surface, p: bloodshot.V3, face: bloodsh
     if d > f.distance { f = Farthest { distance: d, at: p } }
 }
 
-/// How far a surface may be left unmeasured: a centimetre, and less on a small thing.
-const GAP_M: f32 = 0.01
+/// How far a place may be from the nearest one that is looked at: a centimetre, less on a small thing,
+/// and a thousandth of its size on one larger than ten metres. So a field takes no longer than a room.
+fn gap_for(size: f32) -> f32 { std.num.max(std.num.min(0.01, size / 32.0), size / 1000.0) }
 
 /// The corners of a triangle, its middle, and as many points on it as it takes to have one within a
 /// `gap` of every place. The rows start on the longest side, so there is one straight below any place.
@@ -338,7 +339,7 @@ fn cover(p: [bloodshot.V3], gap: f32, mut out: Vec<bloodshot.V3>) {
 priv fn Surface.farthest_from(a: Surface, b: Surface) -> Farthest {
     let f = Farthest {}
     if a.nodes.len() == 0 { return f }
-    let gap = std.num.min(GAP_M, a.nodes[0].hi.sub(a.nodes[0].lo).length() / 32.0)
+    let gap = gap_for(a.nodes[0].hi.sub(a.nodes[0].lo).length())
     let points: Vec<bloodshot.V3> = []
     for t in 0..a.triangles() {
         let p = [a.corners[t * 3], a.corners[t * 3 + 1], a.corners[t * 3 + 2]]
@@ -352,11 +353,13 @@ priv fn Surface.farthest_from(a: Surface, b: Surface) -> Farthest {
 
 priv fn Surface.drift(a: Surface, b: Surface, points: u64) -> Drift {
     let d = Drift { farthest: a.farthest_from(b) }
+    // What is farther off than anything has moved is another surface, however alike it looks.
+    let reach = d.farthest.distance * 2.0 + 0.0001
     for p in a.spots(points) {
         let hit: Option<Hit> = b.nearest(p.at, p.normal, .Some(p.color))
         // When nothing there has a shade or a colour any more, both are as wrong as can be.
         let (turned, painted) = (180.0f32, 255.0f32)
-        if hit is .Some(h) {
+        if hit is .Some(h) && h.distance <= reach {
             turned = std.f32.acos(std.f32.clamp(h.normal.dot(p.normal), -1.0, 1.0)) * (180.0 / std.f32.PI)
             painted = std.num.max(step(h.color.x, p.color.x), std.num.max(step(h.color.y, p.color.y), step(h.color.z, p.color.z)))
         }

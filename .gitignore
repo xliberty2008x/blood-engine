@@ -1,7 +1,5 @@
 # Pinned Bloodshot, tools and builds, made by scripts/setup.sh
 /.work/
-# Generated from assemble.luau by scripts/build.sh
-/engine/assemble_text.blood
 # Private scenes stay out of this public repository
 /private/
 __pycache__/

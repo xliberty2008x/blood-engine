@@ -6,8 +6,6 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 
-sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi | cut -d' ' -f1; }
-
 # Download one release archive, check its hash, unpack it into its own folder.
 fetch() { # url sha256 folder
   [[ "$(cat "$3/.done" 2>/dev/null)" == "$2" ]] && return
@@ -75,16 +73,24 @@ case "$MACHINE" in
   *) echo "setup.sh knows Linux x86_64 and macOS arm64, and this is $MACHINE" >&2; exit 2 ;;
 esac
 
-# The pinned Bloodshot with our patches on top. A changed pin or patch starts it afresh.
-stamp="$(cat "$REPO"/vendor/bloodshot/PIN "$REPO"/vendor/bloodshot/patches/*.patch | sha256)"
+# The pinned Bloodshot with our patches on top. A changed pin or patch starts it afresh, and what the
+# copy held before, somebody's new patch perhaps, stays on a branch of it.
+stamp="$(bloodshot_stamp)"
 if [[ "$(cat "$ROOT/.engine-stamp" 2>/dev/null)" != "$stamp" ]]; then
   if [[ ! -d "$ROOT/.git" ]]; then
     git init -q "$ROOT"
     git -C "$ROOT" remote add origin https://github.com/anomalyco/bloodshot
   fi
   git -C "$ROOT" fetch -q --depth 1 origin "$(cat "$REPO/vendor/bloodshot/PIN")"
-  git -C "$ROOT" checkout -q --force --detach FETCH_HEAD
-  git -C "$ROOT" clean -q -fd -- src tools
+  if git -C "$ROOT" rev-parse -q --verify HEAD >/dev/null; then
+    kept="kept-$(date +%Y%m%d-%H%M%S)"
+    git -C "$ROOT" checkout -q -b "$kept"
+    git -C "$ROOT" add -A
+    git -C "$ROOT" -c user.name=setup -c user.email=setup@localhost -c commit.gpgsign=false \
+      commit -q --no-verify --allow-empty -m "Before another pin or patch"
+    echo "the working copy of Bloodshot starts afresh, its former state is on its branch $kept"
+  fi
+  git -C "$ROOT" checkout -q --detach FETCH_HEAD
   for p in "$REPO"/vendor/bloodshot/patches/*.patch; do git -C "$ROOT" apply "$p"; done
   echo "$stamp" > "$ROOT/.engine-stamp"
 fi

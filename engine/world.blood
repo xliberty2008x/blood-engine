@@ -160,8 +160,8 @@ priv fn check_vec(mut r: Report, at: str, v: [f64]) {
     if vec3(v).is_none() { r.error("bad_vector", at, "expected three finite numbers") }
 }
 /// A lamp or a camera and the point that it faces. The tracer and Roblox keep seven digits of a
-/// coordinate. Points closer than a thousandth of the largest one would leave the direction to
-/// rounding. Broken points are named already.
+/// coordinate. Points closer than a thousandth of the largest one, or than a millimetre, would leave
+/// the direction to rounding. Broken points are named already.
 priv fn check_aim(mut r: Report, at: str, from: [f64], to: [f64]) {
     if vec3(from).is_none() || vec3(to).is_none() { return }
     let (sum, largest) = (0.0f64, 1.0f64)
@@ -169,9 +169,10 @@ priv fn check_aim(mut r: Report, at: str, from: [f64], to: [f64]) {
         sum += (to[i] - from[i]) * (to[i] - from[i])
         largest = std.num.max(largest, std.num.max(std.f64.abs(from[i]), std.f64.abs(to[i])))
     }
-    let need = largest * 0.001
-    // Written with decimals, a millimetre comes out a little short.
-    if !(std.f64.sqrt(sum) >= need * 0.999) { r.error("bad_vector", at, "this point has to be at least $need m from the lamp or camera that faces it") }
+    // The difference of two decimal numbers may come out a hair short.
+    if !(std.f64.sqrt(sum) >= largest * 0.000999999) {
+        r.error("bad_vector", at, "this point has to be at least $largest mm from the lamp or camera that faces it")
+    }
 }
 priv fn check_range(mut r: Report, at: str, x: f64, lo: f64, hi: f64) {
     if !(x >= lo && x <= hi) { r.error("out_of_range", at, "$x is outside $lo to $hi") }
