@@ -1,0 +1,210 @@
+namespace balls
+
+// Balls above the cloth. A flying ball has gravity and constant spin, so
+// every distance to another ball or to the straight nose of a rail is a
+// quartic in time, as on the cloth, and PairArc finds the first contact.
+
+// A rebound slower than this ends in rest on the cloth, 0.13 mm high.
+priv const SETTLE: f64 = 0.05
+
+// Half the time that rubber holds a ball. A ball that the nose drives to
+// the cloth sooner is still between the two.
+priv const HOLD: f64 = 0.0025
+
+// Length of the hole behind the drop line of a pocket, for a ball that flies over it.
+priv const HOLE: f64 = 0.1
+
+priv fn flying(s: Shot, b: [f64; 9]) -> bool { s.bounce > 0.0 && (b[1] > s.pair.radius || b[4] > 0.0) }
+
+priv fn nose(s: Shot) -> f64 { s.pair.radius + s.cushion.height }
+
+// Impact on the cloth: normal restitution and Coulomb friction that
+// can stop the slip of the lowest point but not reverse it.
+priv fn land(s: Shot, b: [f64; 9]) -> [f64; 9] {
+    let r = s.pair.radius
+    let out = b
+    if b[4] >= 0.0 { return out }
+    let load = -(1.0 + s.bounce) * b[4]
+    let ux = b[3] + r * b[8]
+    let uz = b[5] - r * b[6]
+    let slip = pair_length(ux, uz)
+    if slip > 0.0 {
+        let share = std.num.min(s.sliding * load / slip, 2.0 / 7.0)
+        out[3] -= share * ux
+        out[5] -= share * uz
+        out[6] += 2.5 * share * uz / r
+        out[8] -= 2.5 * share * ux / r
+    }
+    let rub = s.spin_decay * load / s.gravity
+    out[7] = if std.f64.abs(b[7]) <= rub { 0.0 } else if b[7] > 0.0 { b[7] - rub } else { b[7] + rub }
+    let up = -s.bounce * b[4]
+    out[4] = if up < SETTLE { 0.0 } else { up }
+    out
+}
+
+// Upward speed of a ball on the cloth, or the landing of one pushed down.
+priv fn rest(s: Shot, b: [f64; 9]) -> [f64; 9] {
+    if b[1] > s.pair.radius || b[4] == 0.0 { return b }
+    if b[4] < 0.0 { return land(s, b) }
+    let out = b
+    if b[4] < SETTLE { out[4] = 0.0 }
+    out
+}
+
+// Two equal balls at any heights.
+priv fn strike_air(p: Pair, a: [f64; 9], b: [f64; 9]) -> ([f64; 9], [f64; 9], f64) {
+    let n: [f64; 3] = [b[0]-a[0], b[1]-a[1], b[2]-a[2]]
+    let d = std.f64.sqrt(n[0]*n[0] + n[1]*n[1] + n[2]*n[2])
+    let v: [f64; 3] = [0.0, 0.0, 0.0]
+    let closing = 0.0f64
+    for k in 0u64..3 { n[k] /= d; v[k] = a[3+k]-b[3+k]; closing += v[k]*n[k] }
+    if closing <= 1e-9 { return (a, b, 0.0) }
+    // Surface of a relative to b at the contact: v + R (ωa + ωb) × n.
+    let w: [f64; 3] = [a[6]+b[6], a[7]+b[7], a[8]+b[8]]
+    let slip: [f64; 3] = [
+        v[0] - closing*n[0] + p.radius*(w[1]*n[2]-w[2]*n[1]),
+        v[1] - closing*n[1] + p.radius*(w[2]*n[0]-w[0]*n[2]),
+        v[2] - closing*n[2] + p.radius*(w[0]*n[1]-w[1]*n[0])]
+    let size = std.f64.sqrt(slip[0]*slip[0] + slip[1]*slip[1] + slip[2]*slip[2])
+    let normal = 0.5*(1.0+p.restitution)*closing
+    let share = if size > 0.0 { std.num.min(pair_mu(p.friction, size)*normal/size, 1.0/7.0) } else { 0.0 }
+    let x = a
+    let y = b
+    let j: [f64; 3] = [0.0, 0.0, 0.0]
+    for k in 0u64..3 {
+        j[k] = -normal*n[k] - share*slip[k]
+        x[3+k] += j[k]
+        y[3+k] -= j[k]
+    }
+    // Arm R n and impulse j on a, −R n and −j on b: the same torque.
+    let q = 2.5/p.radius
+    let turn: [f64; 3] = [q*(n[1]*j[2]-n[2]*j[1]), q*(n[2]*j[0]-n[0]*j[2]), q*(n[0]*j[1]-n[1]*j[0])]
+    for k in 0u64..3 { x[6+k] += turn[k]; y[6+k] += turn[k] }
+    (x, y, normal)
+}
+
+// The rail nose is a line: unit normal towards the ball in the plane (inward, Y).
+priv fn rail_air(s: Shot, b: [f64; 9], inward: [f64; 2], reach: f64) -> [f64; 9] {
+    let r = s.pair.radius
+    let h = b[1] - nose(s)
+    let l = pair_length(reach, h)
+    let n: [f64; 3] = [reach/l*inward[0], h/l, reach/l*inward[1]]
+    let closing = -(b[3]*n[0] + b[4]*n[1] + b[5]*n[2])
+    // A ball that comes to lie on the nose leaves it at 2 cm/s, or gravity would press it for ever.
+    let away = 0.02f64
+    let slip: [f64; 3] = [
+        b[3] + closing*n[0] - r*(b[7]*n[2]-b[8]*n[1]),
+        b[4] + closing*n[1] - r*(b[8]*n[0]-b[6]*n[2]),
+        b[5] + closing*n[2] - r*(b[6]*n[1]-b[7]*n[0])]
+    let size = std.f64.sqrt(slip[0]*slip[0] + slip[1]*slip[1] + slip[2]*slip[2])
+    let normal = std.num.max((1.0+s.cushion.restitution)*closing, closing+away)
+    if normal <= 0.0 { return b }
+    let share = if size > 0.0 { std.num.min(s.cushion.friction*normal/size, 2.0/7.0) } else { 0.0 }
+    let out = b
+    let j: [f64; 3] = [0.0, 0.0, 0.0]
+    for k in 0u64..3 { j[k] = normal*n[k] - share*slip[k]; out[3+k] += j[k] }
+    // The contact lies at −R n from the centre.
+    let q = 2.5/r
+    out[6] -= q*(n[1]*j[2]-n[2]*j[1])
+    out[7] -= q*(n[2]*j[0]-n[0]*j[2])
+    out[8] -= q*(n[0]*j[1]-n[1]*j[0])
+    out
+}
+
+// A rail contact at any height. Between nose and cloth the impact stays the
+// level one, and the cloth gives back the share `hop` of what presses it.
+priv fn rail_bounce(s: Shot, c: Cushion, b: [f64; 9], inward: [f64; 2], reach: f64) -> [f64; 9] fails { Problem } {
+    let r = s.pair.radius
+    if flying(s, b) {
+        let out = rail_air(s, b, inward, reach)
+        if b[1] - r > -out[4]*HOLD { return out }
+    }
+    let level = b
+    level[4] = 0.0
+    let (out, down) = cushion_press(c, level, inward)?
+    let up = s.hop * (down + std.num.max(0.0f64, -b[4]))
+    out[4] = if up < SETTLE { 0.0 } else { up }
+    if out[4] == 0.0 && b[1] > r { out[4] = -1e-9 }
+    out
+}
+
+priv fn rail_arc(s: Shot, f: Flight, d: f64, v: f64, a: f64) -> PairArc {
+    PairArc { x: d, z: 0.0, vx: v, vz: 0.0, hx: 0.5*a, hz: 0.0, diameter: s.pair.radius,
+              y: f.state[1]-nose(s), vy: f.state[4], hy: 0.5*f.acc[1] }
+}
+
+priv fn air_time(arc: PairArc, limit: f64) -> f64 fails { Problem } {
+    let distance = std.f64.sqrt(arc.x*arc.x + arc.y*arc.y + arc.z*arc.z)
+    let closing = arc.x*arc.vx + arc.y*arc.vy + arc.z*arc.vz < -1e-9*distance
+    let hit = try arc_first(arc, distance, closing, limit)
+    if hit is .Err(problem) {
+        if problem.code == "sustained" { return 0.0 }
+        fail problem.clone()
+    }
+    if hit is .Ok(.Some(t)) { return t }
+    std.f64.INFINITY
+}
+
+// Everything a flying ball can meet except other balls.
+priv fn air_boundary(s: Shot, f: Flight, id: u64, bounds: [f64; 4], ms: [Mouth], mut next: Boundary) fails { Problem } {
+    let r = s.pair.radius
+    let top = nose(s)
+    let inset = std.f64.sqrt((r - s.cushion.height) * (r + s.cushion.height))
+    for rail in 0u64..4 {
+        let axis = rail / 2 * 2
+        let sign = if rail % 2 == 0 { 1.0f64 } else { -1.0 }
+        // Distance of the centre from the nose line, positive over the table.
+        let d = (f.state[axis] - bounds[rail]) * sign + inset
+        let v = f.state[axis+3] * sign
+        if d - std.f64.abs(v)*next.dt > r { continue }
+        let t = air_time(rail_arc(s, f, d, v, 0.0), std.num.min(next.dt, f.span))?
+        if earlier(t, next) && !open_rail(ms, rail, coord(f, 2-axis, t)) {
+            // Already behind the nose it comes down on the wood.
+            next = Boundary { dt: t, id, impact: .Some(if d + v*t < 0.0 { .Off(rail) } else { .Rail(rail) }) }
+        }
+        let over = descending(d, v, 0.0)
+        if earlier(over, next) && coord(f, 1, over) > top && !open_rail(ms, rail, coord(f, 2-axis, over)) {
+            next = Boundary { dt: over, id, impact: .Some(.Off(rail)) }
+        }
+    }
+    // Pocket faces stand up to the nose. Below it they are the walls of the level case.
+    let flat = f
+    flat.state[1] = r
+    flat.state[4] = 0.0
+    flat.acc[1] = 0.0
+    // The segment ends at the height of the nose, so its middle tells the side.
+    let high = coord(f, 1, 0.5*f.span) > top
+    let entry = next
+    pocket_boundary(s, flat, id, ms, mut next, !high)?
+    if next.impact is .Some(.Pocket(p)) && next.id == id && (entry.impact != next.impact || entry.id != id) {
+        // Fly on over the hole and see whether the ball clears its far wall.
+        let speed = f.state[3]*ms[p].outward[0] + f.state[5]*ms[p].outward[1]
+        let t = next.dt + HOLE/speed
+        if coord(f, 1, t) > top { next.impact = .Some(.Off(ms[p].cuts[0].rail)) }
+    }
+    if !high { return }
+    for i in 0..ms.len() {
+        for side in 0u64..2 {
+            let j = ms[i].jaws[side]
+            let limit = std.num.min(next.dt, f.span)
+            let d = (f.state[0]-j.tip[0])*j.normal[0] + (f.state[2]-j.tip[1])*j.normal[1]
+            let v = f.state[3]*j.normal[0] + f.state[5]*j.normal[1]
+            // The corner where the face meets the rail nose.
+            let tip = PairArc { x: f.state[0]-j.tip[0], z: f.state[2]-j.tip[1], y: f.state[1]-top,
+                                vx: f.state[3], vz: f.state[5], vy: f.state[4], hx: 0.0, hz: 0.0, hy: 0.5*f.acc[1], diameter: r }
+            if pair_length(tip.x, tip.z) - pair_length(tip.vx, tip.vz)*limit <= r {
+                let t = air_time(tip, limit)?
+                if earlier(t, next) && t <= limit { next = Boundary { dt: t, id, impact: .Some(.Jaw(i, side)) } }
+            }
+            if d - std.f64.abs(v)*limit > r { continue }
+            for (t, kind) in [(air_time(rail_arc(s, f, d, v, 0.0), limit)?, ShotKind.Jaw(i, side)),
+                              (descending(d, v, 0.0), .Off(ms[i].cuts[side].rail))] {
+                if !earlier(t, next) || t > limit { continue }
+                let along = (coord(f, 0, t)-j.tip[0])*j.along[0] + (coord(f, 2, t)-j.tip[1])*j.along[1]
+                if along >= 0.0 && along <= j.length {
+                    next = Boundary { dt: t, id, impact: .Some(if d + v*t < 0.0 { .Off(ms[i].cuts[side].rail) } else { kind }) }
+                }
+            }
+        }
+    }
+}
