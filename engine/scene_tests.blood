@@ -96,6 +96,12 @@ test "engine: a moment is given in seconds or as a frame and its rate" {
         let .Some(a) = parse_args(["check", "s.json", "--time", text.clone()]) else { assert false; return }
         assert a.time == t
     }
+    let .Some(a) = parse_args(["film", "s.json", "--from", "1", "--to", "2.5", "--fps", "24", "--frames"]) else { assert false; return }
+    assert a.time == 1.0
+    assert a.to == 2.5
+    assert a.fps == 24
+    assert a.frames
+    for bad in ["0", "121", "29.97", ""] { assert parse_args(["film", "s.json", "--fps", bad.clone()]).is_none() }
     for bad in ["", "-1", "soon", "1/0", "1/-2", "1/2/3", "36001", "nan", "inf"] { assert parse_args(["check", "s.json", "--time", bad.clone()]).is_none() }
 }
 
