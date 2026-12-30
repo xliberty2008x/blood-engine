@@ -3,7 +3,7 @@ name: checks
 on:
   pull_request:
   push:
-    branches: [main, staging]
+    branches: [main, staging, "game/**"]
 permissions:
   contents: read
 concurrency:
