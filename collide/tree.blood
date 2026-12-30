@@ -1,0 +1,130 @@
+namespace collide
+
+@derive(Show, std.Json)
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+priv fn problem(code: str, at: str, message: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
+}
+
+priv fn finite(values: [f32], at: str) fails { Problem } {
+    for i in 0u64..values.len() {
+        if !std.f32.is_finite(values[i]) {
+            fail problem("number","$at[$i]","replace NaN or infinity with a finite value")
+        }
+    }
+}
+
+priv fn validate(p: [f32], indices: [u32]) fails { Problem } {
+    if p.len() == 0 || indices.len() == 0 {
+        fail problem("empty","mesh","supply at least one triangle and its vertices")
+    }
+    if p.len()%3 != 0 || indices.len()%3 != 0 {
+        fail problem("layout","mesh","supply complete xyz and index triples")
+    }
+    finite(p,"positions")?
+    for i in 0u64..indices.len() {
+        if indices[i].to_u64() >= p.len()/3 {
+            fail problem("index","indices[$i]","use a zero-based vertex index within positions")
+        }
+    }
+    for i in 0u64..indices.len()/3 {
+        if squared(normal(face(p,indices,i))) == 0.0 {
+            fail problem("degenerate","triangles[$i]","remove this face or separate its collinear vertices")
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Bounds { lo: V, hi: V }
+
+priv fn merge_bounds(a: Bounds, b: Bounds) -> Bounds {
+    Bounds {
+        lo: V { x: low(a.lo.x,b.lo.x), y: low(a.lo.y,b.lo.y), z: low(a.lo.z,b.lo.z) }
+        hi: V { x: high(a.hi.x,b.hi.x), y: high(a.hi.y,b.hi.y), z: high(a.hi.z,b.hi.z) }
+    }
+}
+
+priv fn bounds(f: Face) -> Bounds {
+    let a = Bounds { lo: f.a, hi: f.a }
+    let b = Bounds { lo: f.b, hi: f.b }
+    merge_bounds(merge_bounds(a,b),Bounds { lo: f.c, hi: f.c })
+}
+
+// Preorder. A rejected node skips the whole subtree without a traversal stack.
+// A leaf's next node is its immediate successor and id is the original face.
+@derive(Copy)
+priv struct Node { bounds: Bounds, next: u64, id: u64 }
+
+pub struct Mesh {
+    priv positions: Vec<f32>
+    priv indices: Vec<u32>
+    priv nodes: Vec<Node>
+}
+
+priv fn partition(boxes: [Bounds], mut ids: Vec<u64>, start: u64, end: u64,
+                  mut nodes: Vec<Node>) {
+    let extent = boxes[ids[start]]
+    for i in start+1..end { extent = merge_bounds(extent,boxes[ids[i]]) }
+    let root = nodes.len()
+    nodes.push(Node { bounds: extent, next: root+1, id: ids[start] })
+    if end == start+1 { return }
+
+    let span = sub(extent.hi,extent.lo)
+    let k = if span.x >= span.y { 0u64 } else { 1u64 }
+    if span.z > axis(span,k) { k = 2 }
+    let pivot = axis(extent.lo,k)+axis(extent.hi,k)
+    let mid = start
+    for i in start..end {
+        let b = boxes[ids[i]]
+        if axis(b.lo,k)+axis(b.hi,k) < pivot {
+            let tmp = ids[mid]
+            ids[mid] = ids[i]
+            ids[i] = tmp
+            mid += 1
+        }
+    }
+    // Keep recursion logarithmic even for coincident or very skewed faces.
+    if (mid-start)*4 < end-start || (end-mid)*4 < end-start {
+        mid = start+(end-start)/2
+    }
+    partition(boxes,mut ids,start,mid,mut nodes)
+    partition(boxes,mut ids,mid,end,mut nodes)
+    let next = nodes.len()
+    nodes[root].next = next
+}
+
+pub fn build(positions: [f32], indices: [u32]) -> Mesh fails { Problem } {
+    validate(positions,indices)?
+    let n = indices.len()/3
+    let boxes = Vec.with_capacity<Bounds>(n)
+    let ids = Vec.with_capacity<u64>(n)
+    for i in 0u64..n {
+        boxes.push(bounds(face(positions,indices,i)))
+        ids.push(i)
+    }
+    let nodes = Vec.with_capacity<Node>(2*n-1)
+    partition(boxes,mut ids,0,n,mut nodes)
+    Mesh { positions: positions.to_vec(), indices: indices.to_vec(), nodes }
+}
+
+/// Keep the original face IDs and split topology. Validate before writing.
+pub fn Mesh.refit(mut mesh: Mesh, positions: [f32]) fails { Problem } {
+    if positions.len() != mesh.positions.len() {
+        fail problem("count","positions","preserve the vertex count or rebuild the mesh")
+    }
+    validate(positions,mesh.indices)?
+    for j in 0u64..positions.len() { mesh.positions[j] = positions[j] }
+    let count = mesh.nodes.len()
+    for j in 0u64..count {
+        let i = count-1-j
+        let node = mesh.nodes[i]
+        let b = if node.next == i+1 {
+            bounds(face(positions,mesh.indices,node.id))
+        } else {
+            let right = mesh.nodes[i+1].next
+            merge_bounds(mesh.nodes[i+1].bounds,mesh.nodes[right].bounds)
+        }
+        mesh.nodes[i].bounds = b
+    }
+}

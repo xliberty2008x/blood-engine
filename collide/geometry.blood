@@ -1,0 +1,101 @@
+namespace collide
+
+// Widen before subtraction, including for small faces far from the origin.
+@derive(Copy)
+priv struct V { x: f64, y: f64, z: f64 }
+
+priv fn xyz(v: [f32], i: u64) -> V {
+    V { x: v[i].to_f64(), y: v[i+1].to_f64(), z: v[i+2].to_f64() }
+}
+
+priv fn axis(v: V, k: u64) -> f64 {
+    if k == 0 { v.x } else if k == 1 { v.y } else { v.z }
+}
+
+priv fn sub(a: V, b: V) -> V { V { x: a.x-b.x, y: a.y-b.y, z: a.z-b.z } }
+
+priv fn along(a: V, d: V, t: f64) -> V {
+    V { x: a.x+t*d.x, y: a.y+t*d.y, z: a.z+t*d.z }
+}
+
+priv fn dot(a: V, b: V) -> f64 { a.x*b.x + a.y*b.y + a.z*b.z }
+
+priv fn cross(a: V, b: V) -> V {
+    V { x: a.y*b.z-a.z*b.y, y: a.z*b.x-a.x*b.z, z: a.x*b.y-a.y*b.x }
+}
+
+priv fn squared(v: V) -> f64 { dot(v,v) }
+priv fn low(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+priv fn high(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+@derive(Copy)
+priv struct Face { a: V, b: V, c: V }
+
+priv fn face(p: [f32], indices: [u32], id: u64) -> Face {
+    Face {
+        a: xyz(p, 3*indices[3*id].to_u64())
+        b: xyz(p, 3*indices[3*id+1].to_u64())
+        c: xyz(p, 3*indices[3*id+2].to_u64())
+    }
+}
+
+priv fn normal(f: Face) -> V { cross(sub(f.b,f.a),sub(f.c,f.a)) }
+
+priv fn on_edge(a: V, b: V, p: V) -> V {
+    let e = sub(b,a)
+    along(a,e,low(1.0,high(0.0,dot(sub(p,a),e)/squared(e))))
+}
+
+priv fn closest(f: Face, p: V) -> V {
+    let n = normal(f)
+    // Side tests do not depend on the height of p above the plane.
+    if dot(n,cross(sub(f.b,f.a),sub(p,f.a))) >= 0.0 &&
+       dot(n,cross(sub(f.c,f.b),sub(p,f.b))) >= 0.0 &&
+       dot(n,cross(sub(f.a,f.c),sub(p,f.c))) >= 0.0 {
+        return along(p,n,dot(n,sub(f.a,p))/squared(n))
+    }
+    let q = on_edge(f.a,f.b,p)
+    let r = on_edge(f.b,f.c,p)
+    let s = on_edge(f.c,f.a,p)
+    if squared(sub(r,p)) < squared(sub(q,p)) { q = r }
+    if squared(sub(s,p)) < squared(sub(q,p)) { q = s }
+    q
+}
+
+// Clip against h + t*s >= 0. Closed intervals keep points on an edge.
+priv fn clip(h: f64, s: f64, mut first: f64, mut last: f64) -> bool {
+    if s == 0.0 { return h >= 0.0 }
+    if s > 0.0 { first = high(first,-h/s) } else { last = low(last,-h/s) }
+    first <= last
+}
+
+priv fn crossing(f: Face, p: V, d: V, limit: f64) -> Option<f64> {
+    let n = normal(f)
+    let denom = dot(n,d)
+    let a = sub(f.a,p)
+    let b = sub(f.b,p)
+    let c = sub(f.c,p)
+    if denom == 0.0 {
+        if dot(n,a) != 0.0 { return .None }
+        // A coplanar segment can enter through an edge or start inside.
+        let first = 0.0f64
+        let last = limit
+        let ab = cross(n,sub(f.b,f.a))
+        let bc = cross(n,sub(f.c,f.b))
+        let ca = cross(n,sub(f.a,f.c))
+        if clip(-dot(ab,a),dot(ab,d),mut first,mut last) &&
+           clip(-dot(bc,b),dot(bc,d),mut first,mut last) &&
+           clip(-dot(ca,c),dot(ca,d),mut first,mut last) { return .Some(first) }
+        return .None
+    }
+    // A shared edge uses the same two endpoints in reverse order on its
+    // neighbour. Do not round the contact to f32 before deciding its side.
+    let u = dot(d,cross(a,b))
+    let v = dot(d,cross(b,c))
+    let w = dot(d,cross(c,a))
+    if (u < 0.0 || v < 0.0 || w < 0.0) && (u > 0.0 || v > 0.0 || w > 0.0) {
+        return .None
+    }
+    let t = dot(n,a)/denom
+    if t >= 0.0 && t <= limit { .Some(t) } else { .None }
+}
