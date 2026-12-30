@@ -1,0 +1,105 @@
+namespace sculpt
+
+// Unindexed triangles (XYZ per corner) and query pairs (X,Y). A projected
+// point can have several layers. Keep the smallest Z and a separate hit flag.
+pub fn profile(triangles: [f32], xy: [f32], mut samples: [f32]) -> i32 {
+    if triangles.len()%9!=0 || xy.len()%2!=0 || samples.len()!=xy.len() {return -1}
+    for v in triangles {if !std.f32.is_finite(v) {return -2}}
+    for v in xy {if !std.f32.is_finite(v) {return -2}}
+    for i in 0u64..xy.len()/2 {
+        let x=xy[2*i].to_f64()
+        let y=xy[2*i+1].to_f64()
+        let hit=false
+        let nearest=0.0
+        for t in 0u64..triangles.len()/9 {
+            let k=9*t
+            let ax=triangles[k].to_f64()-x
+            let ay=triangles[k+1].to_f64()-y
+            let bx=triangles[k+3].to_f64()-x
+            let by=triangles[k+4].to_f64()-y
+            let cx=triangles[k+6].to_f64()-x
+            let cy=triangles[k+7].to_f64()-y
+            // Oriented opposite edges. Include a shared edge from either side.
+            let a=bx*cy-by*cx
+            let b=cx*ay-cy*ax
+            let c=ax*by-ay*bx
+            if (a>=0.0 && b>=0.0 && c>=0.0) || (a<=0.0 && b<=0.0 && c<=0.0) {
+                let total=a+b+c
+                if total!=0.0 {
+                    let z=(a*triangles[k+2].to_f64()+b*triangles[k+5].to_f64()
+                          +c*triangles[k+8].to_f64())/total
+                    if !hit || z<nearest {
+                        hit=true
+                        nearest=z
+                    }
+                }
+            }
+        }
+        samples[2*i]=if hit {1.0f32} else {0.0f32}
+        samples[2*i+1]=nearest.to_f32()
+    }
+    1
+}
+
+@export("sculpt_profile")
+pub fn ffi_profile(triangles: [f32], xy: [f32], mut samples: [f32]) -> i32 {
+    profile(triangles, xy, mut samples)
+}
+
+test "profile samples a plane at fixed heights including boundaries" {
+    // z = 2x - y. These interior samples are not vertices.
+    let plane=[0.0f32,0.0f32,0.0f32, 4.0f32,0.0f32,8.0f32, 0.0f32,4.0f32,-4.0f32]
+    let xy=[1.0f32,1.0f32, 1.0f32,2.0f32, 1.0f32,3.0f32, 4.0f32,0.0f32, 2.0f32,3.0f32]
+    let samples=[9.0f32;10]
+    assert profile(plane,xy,mut samples)==1
+    let expected=[1.0f32,1.0f32, 1.0f32,0.0f32, 1.0f32,-1.0f32, 1.0f32,8.0f32, 0.0f32,0.0f32]
+    for i in 0u64..10u64 {assert samples[i]==expected[i]}
+}
+
+test "profile takes the near layer in either winding and ignores edge-on faces" {
+    let layers=[0.0f32,0.0f32,3.0f32, 2.0f32,0.0f32,3.0f32, 0.0f32,2.0f32,3.0f32,
+                0.0f32,2.0f32,2.0f32, 2.0f32,0.0f32,0.0f32, 0.0f32,0.0f32,-2.0f32,
+                0.0f32,0.0f32,-9.0f32, 1.0f32,1.0f32,-8.0f32, 4.0f32,4.0f32,-9.0f32]
+    let xy=[0.5f32,0.5f32,3.0f32,3.0f32]
+    let samples=[0.0f32;4]
+    assert profile(layers,xy,mut samples)==1
+    assert samples[0]==1.0f32 && samples[1]==-0.5f32
+    assert samples[2]==0.0f32 && samples[3]==0.0f32
+    // Swap A and B in every face, and put the far layer last.
+    for j in 0u64..3u64 {
+        for k in 0u64..3u64 {
+            let i=9*j+k
+            let v=layers[i]
+            layers[i]=layers[i+3]
+            layers[i+3]=v
+        }
+    }
+    for k in 0u64..9u64 {
+        let v=layers[k]
+        layers[k]=layers[18+k]
+        layers[18+k]=v
+    }
+    assert profile(layers,xy,mut samples)==1
+    assert samples[0]==1.0f32 && samples[1]==-0.5f32
+}
+
+test "profile checks all inputs before writing" {
+    let tri=[0.0f32;9]
+    let samples=[7.0f32;2]
+    let xy=[1.0f32,1.0f32]
+    assert profile(xy,xy,mut samples)==-1
+    assert profile(tri,tri,mut samples)==-1
+    assert profile(tri,[0.0f32;4],mut samples)==-1
+    assert profile(tri,[1.0f32,std.f32.INFINITY],mut samples)==-2
+    tri[8]=std.f32.NAN
+    assert profile(tri,xy,mut samples)==-2
+    assert samples[0]==7.0f32 && samples[1]==7.0f32
+}
+
+test "profile widens before subtracting opposite coordinates" {
+    let m=std.f32.MAX
+    let tri=[-m,-m,3.0f32, m,-m,5.0f32, -m,m,7.0f32]
+    let samples=[0.0f32;2]
+    assert profile(tri,[0.0f32,0.0f32],mut samples)==1
+    assert samples[0]==1.0f32 && samples[1]==6.0f32
+}
