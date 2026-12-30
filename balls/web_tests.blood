@@ -14,8 +14,8 @@ test "the flat call returns every number of the shot" {
     assert shot.pockets.len() == 2
     assert shot.pockets[0].site is .Corner(0, 2)
     assert shot.pockets[1].site is .Side(3, _)
-    let stick: [f64; 7] = [4.0, 1.0, 0.02, 0.004, 0.002, -1.0, 0.3]
-    let cue = Cue { speed: 4.0, direction: [1.0, 0.02], tip: [0.004, 0.002], max_offset: .None, elevation: 0.3 }
+    let stick: [f64; 8] = [4.0, 1.0, 0.02, 0.004, 0.002, -1.0, 0.3, 0.1]
+    let cue = Cue { speed: 4.0, direction: [1.0, 0.02], tip: [0.004, 0.002], max_offset: .None, elevation: 0.3, grip: 0.1 }
     let track = shot.play(web_centers(), 0, cue, 0.02)?
     let frames = Vec.filled(track.positions.len()*2, 0.0f64)
     let events = Vec.filled(track.events.len()*14, 0.0f64)
@@ -48,12 +48,12 @@ test "the flat call refuses a wrong description" {
     let events = Vec.filled(1400, 0.0f64)
     let sizes: [u32; 2] = [0, 0]
     let none: [f64; 0] = []
-    let stick: [f64; 7] = [1.0, 1.0, 0.0, 0.0, 0.0, -1.0, 0.0]
+    let stick: [f64; 8] = [1.0, 1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0]
     let table = web_table()
     assert ffi_balls_shot(table, none, web_centers(), 0, stick, 0.1, mut frames, mut events, mut sizes) == 1
     assert ffi_balls_shot(table[0..21], none, web_centers(), 0, stick, 0.1, mut frames, mut events, mut sizes) == 0
     assert ffi_balls_shot(table, none, web_centers(), 3, stick, 0.1, mut frames, mut events, mut sizes) == 0
-    assert ffi_balls_shot(table, none, web_centers(), 0, stick[0..6], 0.1, mut frames, mut events, mut sizes) == 0
+    assert ffi_balls_shot(table, none, web_centers(), 0, stick[0..7], 0.1, mut frames, mut events, mut sizes) == 0
     for bad in [[4.0f64, -1.0], [0.5, -1.0], [0.0, 4.0], [std.f64.NAN, 2.0]] {
         let pocket: [f64; 6] = [bad[0], bad[1], 1.5, 0.083, 0.028, 0.0]
         assert ffi_balls_shot(table, pocket, web_centers(), 0, stick, 0.1, mut frames, mut events, mut sizes) == 0
