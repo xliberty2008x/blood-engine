@@ -10,11 +10,22 @@ pub struct Part {
     pub mesh: bloodshot.Mesh3D
     /// Linear colour per vertex, before the look's own correction.
     pub color: Vec<bloodshot.V3>
+    /// UVs are surface metres. Otherwise the look is projected from the world axes.
+    pub metric_uv: bool = false
+    /// Set when this part repeats a shape that other parts may repeat too.
+    pub stamp: Option<Stamp> = .None
 }
+
+/// Which of `World.molds` a part repeats, and where this copy stands.
+@derive(Copy)
+pub struct Stamp { pub mold: u64, pub place: bloodshot.Transform3D }
 
 pub struct World {
     pub parts: Vec<Part> = []
     pub looks: Vec<Look> = []
+    /// Shapes of the models, each in its file's own place and in the size the scene asks for.
+    pub molds: Vec<bloodshot.Mesh3D> = []
+    /// How `source` and `objects` read their UVs.
     pub metric_uv: bool = false
     ids: Set<str> = Set.new()
 }
@@ -79,8 +90,8 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     }
     if d.source is .Some(s) {
         if s.uv != "auto" && s.uv != "meters" { r.error("bad_value", "source.uv", "expected auto or meters, found ${s.uv}") }
-    } else if d.bind.len() > 0 {
-        r.error("bind_without_source", "bind", "bind names nodes of source.glb, and there is no source")
+    } else if d.models.len() == 0 && d.bind.len() > 0 {
+        r.error("bind_without_source", "bind", "bind names nodes of a GLB, and there is neither a source nor a model")
     }
     for i in 0..d.bind.len() {
         if !looks.contains(d.bind[i].material) {
@@ -88,6 +99,16 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
         }
     }
     let ids: Set<str> = Set.new()
+    for i in 0..d.models.len() {
+        let m = d.models[i]
+        let at = "models[$i]"
+        if m.id.len() == 0 || m.id.contains("/") { r.error("bad_value", "$at.id", "a model needs a name without /, found '${m.id}'") }
+        if !ids.insert(m.id.clone()) { r.error("duplicate_id", "$at.id", "model ${m.id} is defined twice") }
+        if m.uv != "auto" && m.uv != "meters" { r.error("bad_value", "$at.uv", "expected auto or meters, found ${m.uv}") }
+        if m.at.len() > 0 { check_vec(mut r, "$at.at", m.at) }
+        if m.turn.len() > 0 { check_vec(mut r, "$at.turn", m.turn) }
+        check_range(mut r, "$at.scale", m.scale, 0.000001, 1000000.0)
+    }
     for i in 0..d.objects.len() {
         let o = d.objects[i]
         let at = "objects[$i]"
@@ -132,7 +153,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     }
     if d.cameras.len() == 0 { r.warn("no_camera", "cameras", "nothing to render without a camera") }
     if d.lights.len() == 0 && d.render.ambient_power <= 0.0 { r.warn("no_light", "lights", "the frame will be black") }
-    if d.source.is_none() && d.objects.len() == 0 { r.error("empty_scene", "objects", "no source and no objects") }
+    if d.source.is_none() && d.models.len() == 0 && d.objects.len() == 0 { r.error("empty_scene", "objects", "no source, no models and no objects") }
     check_range(mut r, "render.width", d.render.width.to_f64(), 16.0, 8192.0)
     check_range(mut r, "render.height", d.render.height.to_f64(), 16.0, 8192.0)
     if d.render.width % 2 != 0 || d.render.height % 2 != 0 {
@@ -212,30 +233,57 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     for i in 0..d.materials.len() {
         if Look.new(d.materials[i], px_limit, (i + 1).to_u32()) is .Some(l) { w.looks.push(l) }
     }
+    let files: Vec<GlbFile> = []
+    let binds = Binds { used: Vec.filled(d.bind.len(), false) }
     if d.source is .Some(s) {
         w.metric_uv = s.uv == "meters"
-        let path = if s.glb.starts_with("/") { s.glb.clone() } else { std.path.join(dir, s.glb) }
-        w.load_glb(d, path, mut r)?
+        if open_glb(mut files, dir, s.glb, "source.glb", mut r) is .Some(k) {
+            for n in files[k].nodes {
+                let .Some(look) = binds.look(d, w, n.name, mut r) else { continue }
+                w.add(Part { id: n.name.clone(), look, mesh: n.mesh.clone(), color: w.paint(d, look, n), metric_uv: w.metric_uv })
+            }
+        }
+    }
+    let cast: Vec<(u64, f64, u64)> = []
+    for i in 0..d.models.len() {
+        let m = d.models[i]
+        let .Some(k) = open_glb(mut files, dir, m.glb, "models[$i].glb", mut r) else { continue }
+        let first = w.cast(mut cast, files[k], k, m.scale)
+        let place = placement(m.at, m.turn)
+        for j in 0..files[k].nodes.len() {
+            let n = files[k].nodes[j]
+            let name = "${m.id}/${n.name}"
+            let .Some(look) = binds.look(d, w, name, mut r) else { continue }
+            let mesh = w.molds[first + j].clone()
+            to_world(mut mesh, place)
+            w.add(Part {
+                id: name, look, mesh, color: w.paint(d, look, n), metric_uv: m.uv == "meters"
+                stamp: .Some(Stamp { mold: first + j, place })
+            })
+        }
+    }
+    for i in 0..d.bind.len() {
+        if !binds.used[i] { r.warn("unused_bind", "bind[$i]", "no node matches ${d.bind[i].nodes}") }
     }
     for o in d.objects {
         let mesh = shape_mesh(o.shape)
-        place(mut mesh, o)
+        to_world(mut mesh, placement(o.at, o.turn))
         let .Some(look) = look_index(w.looks, o.material) else { continue }
         let own: Option<bloodshot.V3> = if o.color is .Some(c) { color(c) } else { .None }
         let tint = own ?? w.looks[look].tint
         let n = mesh.positions.len()
-        w.add(o.id, look, mesh, Vec.filled(n, tint))
+        w.add(Part { id: o.id.clone(), look, mesh, color: Vec.filled(n, tint), metric_uv: w.metric_uv })
     }
     w
 }
 
 /// Add a part. A GLB may repeat a node name, and the package must still tell the parts apart.
-priv fn World.add(mut w: World, name: str, look: u64, move mesh: bloodshot.Mesh3D, move color: Vec<bloodshot.V3>) {
-    let id = name.clone()
+priv fn World.add(mut w: World, move part: Part) {
+    let name = part.id.clone()
     let n = 2u64
-    while w.ids.contains(id) { id = "$name#$n"; n += 1 }
-    w.ids.insert(id.clone())
-    w.parts.push(Part { id, look, mesh, color })
+    while w.ids.contains(part.id) { part.id = "$name#$n"; n += 1 }
+    w.ids.insert(part.id.clone())
+    w.parts.push(part)
 }
 
 priv fn look_index(looks: [Look], id: str) -> Option<u64> {
@@ -243,40 +291,72 @@ priv fn look_index(looks: [Look], id: str) -> Option<u64> {
     .None
 }
 
-priv fn World.load_glb(mut w: World, d: SceneDoc, path: str, mut r: Report)
-needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+/// One node of a file with its mesh where the file puts it.
+priv struct GlbNode { name: str, mesh: bloodshot.Mesh3D, paint: Vec<bloodshot.V3> }
+priv struct GlbFile { path: str, nodes: Vec<GlbNode> }
+
+/// The place of a file in `files`. It is read when it is met for the first time.
+priv fn open_glb(mut files: Vec<GlbFile>, dir: str, glb: str, at: str, mut r: Report) -> Option<u64> needs { std.sys.Fs } {
+    let path = if glb.starts_with("/") { glb.clone() } else { std.path.join(dir, glb) }
+    for i in 0..files.len() { if files[i].path == path { return .Some(i) } }
+    let nodes = try { read_glb(path)? } catch {
+        std.sys.IoError { kind, .. } => { r.error("io", at, "$path: $kind"); return .None }
+        bloodshot.Error { detail, .. } => { r.error("bad_glb", at, "$path: $detail"); return .None }
+    }
+    files.push(GlbFile { path, nodes })
+    .Some(files.len() - 1)
+}
+
+priv fn read_glb(path: str) -> Vec<GlbNode> needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     let g = bloodshot.Geometry3D {}
     let data = std.sys.Fs.read(path)?
-    let used: Vec<bool> = Vec.filled(d.bind.len(), false)
+    let nodes: Vec<GlbNode> = []
     for item in g.glb_scene(data)? {
-        let row: Option<u64> = .None
-        for i in 0..d.bind.len() {
-            if row.is_none() && glob(d.bind[i].nodes, item.name) { row = .Some(i) }
-        }
-        let .Some(hit) = row else {
-            r.error("unbound_node", item.name, "no bind row matches this node, so it would vanish")
-            continue
-        }
-        used[hit] = true
-        let .Some(look) = look_index(w.looks, d.bind[hit].material) else { continue }
         let mesh = g.mesh(item.part.mesh)?
-        let paint = g.mesh_paint(item.part.mesh)?
+        let paint: Vec<bloodshot.V3> = []
+        for p in g.mesh_paint(item.part.mesh)? { paint.push(p.tint) }
         to_world(mut mesh, item.world)
-        // A colour on the material wins; otherwise the file's vertex colours are the surface.
-        let named = d.materials[look].color.is_some()
-        let color: Vec<bloodshot.V3> = Vec.with_capacity(mesh.positions.len())
-        for i in 0..mesh.positions.len() {
-            color.push(if named || paint.len() == 0 { w.looks[look].tint } else { paint[i].tint })
-        }
-        w.add(item.name, look, mesh, color)
+        nodes.push(GlbNode { name: item.name.clone(), mesh, paint })
     }
-    for i in 0..used.len() {
-        if !used[i] { r.warn("unused_bind", "bind[$i]", "no node matches ${d.bind[i].nodes}") }
+    nodes
+}
+
+/// Which rows of `bind` have found a node.
+priv struct Binds { used: Vec<bool> }
+
+/// The look of a node, by the first row that matches its name.
+priv fn Binds.look(mut b: Binds, d: SceneDoc, w: World, name: str, mut r: Report) -> Option<u64> {
+    for i in 0..d.bind.len() {
+        if !glob(d.bind[i].nodes, name) { continue }
+        b.used[i] = true
+        return look_index(w.looks, d.bind[i].material)
     }
+    r.error("unbound_node", name, "no bind row matches this node, so it would vanish")
+    .None
+}
+
+/// A colour on the material wins; otherwise the file's vertex colours are the surface.
+priv fn World.paint(w: World, d: SceneDoc, look: u64, n: GlbNode) -> Vec<bloodshot.V3> {
+    if d.materials[look].color.is_some() || n.paint.len() == 0 { Vec.filled(n.mesh.positions.len(), w.looks[look].tint) } else { n.paint.clone() }
+}
+
+/// The first of the file's shapes in `molds`, in this size. `cast` remembers the sizes already made.
+priv fn World.cast(mut w: World, mut cast: Vec<(u64, f64, u64)>, file: GlbFile, index: u64, scale: f64) -> u64 {
+    for c in cast { if c.0 == index && c.1 == scale { return c.2 } }
+    let first = w.molds.len()
+    let k = scale.to_f32()
+    for n in file.nodes {
+        let mesh = n.mesh.clone()
+        for p in mut mesh.positions { p = p.mul(k) }
+        for uv in mut mesh.uvs { uv = bloodshot.UV3D { u: uv.u * k, v: uv.v * k } }
+        w.molds.push(mesh)
+    }
+    cast.push((index, scale, first))
+    first
 }
 
 /// Bake a node transform into the mesh. A mirrored node also flips its triangles.
-priv fn to_world(mut mesh: bloodshot.Mesh3D, t: bloodshot.Transform3D) {
+pub fn to_world(mut mesh: bloodshot.Mesh3D, t: bloodshot.Transform3D) {
     let cx = t.y.cross(t.z)
     let cy = t.z.cross(t.x)
     let cz = t.x.cross(t.y)
@@ -296,18 +376,19 @@ priv fn to_world(mut mesh: bloodshot.Mesh3D, t: bloodshot.Transform3D) {
     }
 }
 
-priv fn place(mut mesh: bloodshot.Mesh3D, o: ObjectDoc) {
+/// Degrees around X, then Y, then Z, and then the move.
+pub fn placement(at: [f64], turn: [f64]) -> bloodshot.Transform3D {
     let t = bloodshot.Transform3D {}
-    if o.turn.len() == 3 {
+    if turn.len() == 3 {
         let rad = std.f32.PI / 180.0
         let zero = bloodshot.v3(0.0, 0.0, 0.0)
-        t = t.rotated_about(bloodshot.v3(1.0, 0.0, 0.0), o.turn[0].to_f32() * rad)
-        t = t.rotated_about(bloodshot.v3(0.0, 1.0, 0.0), o.turn[1].to_f32() * rad)
-        t = t.rotated_about(bloodshot.v3(0.0, 0.0, 1.0), o.turn[2].to_f32() * rad)
+        t = t.rotated_about(bloodshot.v3(1.0, 0.0, 0.0), turn[0].to_f32() * rad)
+        t = t.rotated_about(bloodshot.v3(0.0, 1.0, 0.0), turn[1].to_f32() * rad)
+        t = t.rotated_about(bloodshot.v3(0.0, 0.0, 1.0), turn[2].to_f32() * rad)
         t.origin = zero
     }
-    if vec3(o.at) is .Some(p) { t.origin = p }
-    to_world(mut mesh, t)
+    if vec3(at) is .Some(p) { t.origin = p }
+    t
 }
 
 /// Enough sides for a smooth outline at arm's length: about 2 mm between corners.

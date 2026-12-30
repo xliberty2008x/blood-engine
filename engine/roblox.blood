@@ -153,8 +153,9 @@ pub fn Part.shape(p: Part) -> Painted {
 /// Every part, simplified and cut to the size of one MeshPart.
 priv fn World.pieces(w: World, spec: RobloxDoc) -> Vec<Piece> {
     let out: Vec<Piece> = []
+    let slims = Slims { by: (spec.max_error_mm * 0.001).to_f32() }
     for part in w.parts {
-        let slim = part.shape().coarse((spec.max_error_mm * 0.001).to_f32(), CREASE_DEG)
+        let slim = slims.of(w, part)
         if slim.triangles() == 0 { continue }
         for shape in slim.split(spec.mesh_triangles) {
             let node = "BE${digits(out.len() + 1, 5)}_${plain_name(part.id)}"
@@ -162,6 +163,24 @@ priv fn World.pieces(w: World, spec: RobloxDoc) -> Vec<Piece> {
         }
     }
     out
+}
+
+/// Simplified shapes. A model that stands in fifty places is simplified once, where its file has it.
+struct Slims { by: f32, made: Vec<(u64, u64, Painted)> = [] }
+
+fn Slims.of(mut s: Slims, w: World, part: Part) -> Painted {
+    let .Some(stamp) = part.stamp else { return part.shape().coarse(s.by, CREASE_DEG) }
+    let k: Option<u64> = .None
+    for i in 0..s.made.len() { if s.made[i].0 == stamp.mold && s.made[i].1 == part.look { k = .Some(i) } }
+    if k.is_none() {
+        let own = part.shape()
+        own.mesh.positions = w.molds[stamp.mold].positions.clone()
+        own.mesh.normals = w.molds[stamp.mold].normals.clone()
+        s.made.push((stamp.mold, part.look, own.coarse(s.by, CREASE_DEG)))
+    }
+    let copy = s.made[k ?? s.made.len() - 1].2.duplicate()
+    to_world(mut copy.mesh, stamp.place)
+    copy
 }
 
 priv fn digits(n: u64, width: u64) -> str {

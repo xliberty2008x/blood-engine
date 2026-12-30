@@ -67,7 +67,7 @@ priv fn names(r: Report, what: str) -> bool {
 }
 
 /// A folder that no other run of these tests shares.
-priv fn folder(name: str) -> str needs { std.sys.Env, std.sys.Process } {
+fn folder(name: str) -> str needs { std.sys.Env, std.sys.Process } {
     std.path.join(std.sys.temp_dir(), "blood-engine-${std.sys.Process.pid()}-$name")
 }
 

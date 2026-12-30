@@ -1,0 +1,191 @@
+/// Finished models from files of their own, each in its place.
+namespace engine
+
+/// A flat card, half a metre wide, brown on the left and white on the right.
+priv fn card() -> GlbPart {
+    let p = Painted {}
+    let up = bloodshot.v3(0.0, 0.0, 1.0)
+    for i in 0u64..8 {
+        let x = i.to_f32() * 0.0625 - 0.25
+        let c = if i < 4 { bloodshot.v3(0.3, 0.15, 0.05) } else { bloodshot.v3(0.8, 0.8, 0.8) }
+        let corners = [bloodshot.v3(x, 0.0, 0.0), bloodshot.v3(x + 0.0625, 0.0, 0.0), bloodshot.v3(x + 0.0625, 0.3, 0.0), bloodshot.v3(x, 0.3, 0.0)]
+        let k: Vec<u32> = []
+        for v in corners { k.push(p.vertex(v, up, c)) }
+        for j in [0u64, 1, 2, 0, 2, 3] { p.mesh.indices.push(k[j]) }
+    }
+    p.mesh.uvs = Vec.from_fn(p.mesh.positions.len(), |i| bloodshot.UV3D { u: p.mesh.positions[i].x, v: p.mesh.positions[i].y })
+    GlbPart { name: "card", mesh: p.mesh, paint: p.color, center: bloodshot.v3(0.0, 0.2, 0.0), material: 0 }
+}
+
+/// A file with a card and, farther to the right, a ball of five thousand triangles.
+priv fn write_card(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ball = bloodshot.Mesh3D.sphere(0.05, 4)
+    let n = ball.positions.len()
+    let ball = GlbPart { name: "ball", mesh: ball, paint: Vec.filled(n, bloodshot.v3(0.5, 0.1, 0.1)), center: bloodshot.v3(0.6, 0.05, 0.0), material: 0 }
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write(std.path.join(dir, "card.glb"), write_glb([card(), ball], [GlbMaterial { name: "paint", roughness: 0.5, metallic: 0.0 }]))?
+}
+
+priv fn cards(models: str, bind: str) -> str {
+    r##"{"format":"blood.scene/1","name":"cards","materials":[{"id":"own","recipe":"plain"},{"id":"blue","recipe":"plain","color":"#2040c0"}],
+"models":[MODELS],"bind":[BIND],"roblox":{"max_error_mm":0.5,"texture_px":256},
+"lights":[{"id":"lamp","at":[0,2,2],"power":30,"kind":{"kind":"point"}}],"cameras":[{"id":"front","eye":[0,0.4,2],"target":[0,0.2,0]}]}"##.replace("MODELS", models).replace("BIND", bind)
+}
+
+priv const ALL_OWN: str = r##"{"nodes":"*","material":"own"}"##
+
+priv fn stage(dir: str, text: str) -> (Option<SceneDoc>, World, Report) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let r = Report.new("test")
+    let d = SceneDoc.parse(text, mut r)
+    let .Some(doc) = d else { return (.None, World {}, r) }
+    doc.check(mut r)
+    let w = if r.ok { World.load(doc, dir, 256, mut r)? } else { World {} }
+    (d, w, r)
+}
+
+priv fn World.named(w: World, id: str) -> Option<u64> {
+    for i in 0..w.parts.len() { if w.parts[i].id == id { return .Some(i) } }
+    .None
+}
+
+test "engine: a model stands where the scene puts it, turned and in the size it asks for" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("place")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        write_card(dir)?
+        let (_, w, r) = stage(dir, cards(r##"{"id":"a","glb":"card.glb"},{"id":"b","glb":"card.glb","at":[0.5,0,0]},
+{"id":"c","glb":"card.glb","at":[1,2,3],"turn":[0,90,0],"scale":2}"##, ALL_OWN))?
+        assert r.findings.len() == 0
+        assert w.parts.len() == 6
+        let .Some(a) = w.named("a/card") else { assert false; return }
+        let .Some(b) = w.named("b/card") else { assert false; return }
+        let .Some(c) = w.named("c/card") else { assert false; return }
+        for i in 0..w.parts[a].mesh.positions.len() {
+            let p = w.parts[a].mesh.positions[i]
+            assert w.parts[b].mesh.positions[i].sub(p.add(bloodshot.v3(0.5, 0.0, 0.0))).length() < 0.000001
+            // A quarter turn around Y takes X to -Z and Z to X.
+            let turned = bloodshot.v3(1.0 + 2.0 * p.z, 2.0 + 2.0 * p.y, 3.0 - 2.0 * p.x)
+            assert w.parts[c].mesh.positions[i].sub(turned).length() < 0.000002
+            assert w.parts[c].mesh.normals[i].sub(bloodshot.v3(1.0, 0.0, 0.0)).length() < 0.000001
+        }
+    }
+}
+
+test "engine: bind tells two copies of one model apart" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("bind")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        write_card(dir)?
+        let two = r##"{"id":"a","glb":"card.glb"},{"id":"b","glb":"card.glb","at":[0.5,0,0]}"##
+        let (_, w, r) = stage(dir, cards(two, r##"{"nodes":"b/*","material":"blue"},{"nodes":"*/card","material":"own"},{"nodes":"a/ball","material":"own"}"##))?
+        assert r.findings.len() == 0
+        for p in w.parts { assert w.looks[p.look].id == (if p.id.starts_with("b/") { "blue" } else { "own" }) }
+        let .Some(a) = w.named("a/card") else { assert false; return }
+        let .Some(b) = w.named("b/card") else { assert false; return }
+        // The file's own colours stay, unless the material names one.
+        assert std.f32.abs(w.parts[a].color[0].x - 0.3) < 0.01
+        assert w.parts[b].color[0].sub(color("#2040c0") ?? bloodshot.v3(0.0, 0.0, 0.0)).length() < 0.0001
+        let lost = stage(dir, cards(two, r##"{"nodes":"a/*","material":"own"},{"nodes":"c/*","material":"own"}"##))?.2
+        assert !lost.ok
+        assert lost.has("unbound_node")
+        assert lost.has("unused_bind")
+    }
+}
+
+test "engine: a card used twice is two parts in the package, exactly half a metre apart" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("twice")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        write_card(dir)?
+        // The third has another colour, so it cannot borrow the simplified shape of the first two.
+        let (doc, w, r) = stage(dir, cards(r##"{"id":"a","glb":"card.glb"},{"id":"b","glb":"card.glb","at":[0.5,0,0]},{"id":"c","glb":"card.glb","at":[0,0,-1],"turn":[0,30,0]}"##,
+            r##"{"nodes":"c/*","material":"blue"},{"nodes":"*","material":"own"}"##))?
+        let .Some(d) = doc else { assert false; return }
+        assert r.ok
+        let out = std.path.join(dir, "package")
+        let made = Report.new("export")
+        w.export(d, out, mut made)?
+        let read = Report.new("audit")
+        w.audit(d, out, mut read)?
+        assert read.ok
+        let doc = std.json.decode<PackageDoc>(std.sys.Fs.read_text(std.path.join(out, "package.json"))?)?
+        let at: Vec<f32> = []
+        for p in doc.pieces { if p.part == "a/card" || p.part == "b/card" { at.push(p.center[0]) } }
+        assert at.len() == 2
+        let apart = std.f32.abs(at[1] - at[0]).to_f64() / doc.studs_per_meter
+        assert std.f64.abs(apart - 0.5) < 0.00005
+    }
+}
+
+test "engine: a model used fifty times is read and simplified once" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("fifty")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        write_card(dir)?
+        let many: Vec<str> = []
+        for i in 0u64..50 { many.push(r##"{"id":"mI","glb":"card.glb","at":[0,0,I],"turn":[0,I,0]}"##.replace("I", "$i")) }
+        let (doc, w, r) = stage(dir, cards(std.text.join(many, ","), ALL_OWN))?
+        let .Some(d) = doc else { assert false; return }
+        assert r.ok
+        assert w.parts.len() == 100
+        assert w.molds.len() == 2
+        let slims = Slims { by: 0.0005 }
+        for p in w.parts { let _ = slims.of(w, p) }
+        assert slims.made.len() == 2
+        // Another size is another shape, because the allowed error does not grow with the model.
+        let bigger = stage(dir, cards(r##"{"id":"a","glb":"card.glb"},{"id":"b","glb":"card.glb","scale":3},{"id":"c","glb":"card.glb","scale":3}"##, ALL_OWN))?.1
+        assert bigger.molds.len() == 4
+    }
+}
+
+test "engine: a wrong model is named with its place" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("wrong")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        write_card(dir)?
+        std.sys.write_text(std.path.join(dir, "broken.glb"), "not a model")?
+        for (models, code, at) in [
+            (r##"{"id":"a","glb":"card.glb"},{"id":"a","glb":"card.glb"}"##, "duplicate_id", "models[1].id")
+            (r##"{"id":"lamp","glb":"card.glb"}"##, "duplicate_id", "lights[0].id")
+            (r##"{"id":"a/b","glb":"card.glb"}"##, "bad_value", "models[0].id")
+            (r##"{"id":"","glb":"card.glb"}"##, "bad_value", "models[0].id")
+            (r##"{"id":"a","glb":"card.glb","scale":0}"##, "out_of_range", "models[0].scale")
+            (r##"{"id":"a","glb":"card.glb","scale":-1}"##, "out_of_range", "models[0].scale")
+            (r##"{"id":"a","glb":"card.glb","at":[1,2]}"##, "bad_vector", "models[0].at")
+            (r##"{"id":"a","glb":"card.glb","uv":"metres"}"##, "bad_value", "models[0].uv")
+            (r##"{"id":"a","glb":"card.glb"},{"id":"b","glb":"gone.glb"}"##, "io", "models[1].glb")
+            (r##"{"id":"a","glb":"broken.glb"}"##, "bad_glb", "models[0].glb")
+            (r##"{"id":"a","glb":"card.glb","size":2}"##, "json", "size")
+        ] {
+            let r = stage(dir, cards(models, ALL_OWN))?.2
+            assert !r.ok
+            let seen = false
+            for f in r.findings { if f.code == code && f.at == at { seen = true } }
+            assert seen
+        }
+    }
+}
+
+test "engine: a model looks like the same file used as a source" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("same")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        write_card(dir)?
+        let seen: Vec<Vec<u8>> = []
+        for uv in ["auto", "meters"] {
+            for (how, bind) in [("\"source\":{\"glb\":\"card.glb\",\"uv\":\"$uv\"}", "*"), ("\"models\":[{\"id\":\"a\",\"glb\":\"card.glb\",\"uv\":\"$uv\"}]", "a/*")] {
+                let text = cards("", "{\"nodes\":\"$bind\",\"material\":\"own\"}").replace("\"models\":[]", how)
+                    .replace("\"recipe\":\"plain\"},", "\"recipe\":\"oak_quartersawn\"},").replace("\"roblox\"", "\"render\":{\"width\":96,\"height\":54,\"samples\":2},\"roblox\"")
+                let (doc, w, r) = stage(dir, text)?
+                let .Some(d) = doc else { assert false; return }
+                assert r.findings.len() == 0
+                let path = std.path.join(dir, "frame.png")
+                w.render(d, d.cameras[0], FrameOptions { samples: 2 }, path)?
+                seen.push(bloodshot.load_rgb_image(path)?.rgb.clone())
+            }
+        }
+        assert seen[0] == seen[1]
+        assert seen[2] == seen[3]
+        assert seen[0] != seen[2]
+    }
+}
