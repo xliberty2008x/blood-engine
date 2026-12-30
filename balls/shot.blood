@@ -179,8 +179,7 @@ priv fn limits(s: Shot, centers: [f64], cue_id: u64, step: f64) -> [f64; 4] fail
     if r != s.cushion.radius {
         fail Problem { code: "radius", at: "pair.radius", message: "Задай той самий радіус для пари й борту." }
     }
-    let h = s.cushion.height
-    let reach = std.f64.sqrt((r - h) * (r + h))
+    let reach = nose_reach(s.cushion)
     let bounds: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
     for i in 0u64..2 {
         let lo = s.origin[i] + reach
@@ -325,7 +324,6 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
         }
         return
     }
-    let cushion = s.cushion
     let both = false
     let inward: [f64; 2] = [0.0, 0.0]
     if edge.impact is .Some(.Rail(rail)) {
@@ -338,7 +336,7 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
         // When a narrow mouth pinches the centre from both sides, solve
         // one symmetric contact instead of an unbounded sequence of t=0 hits.
         let other = jaw_normal(ms[p].jaws[1-side], states[i][0], states[i][2])
-        if pair_length(other[0], other[1]) <= s.pair.radius + CONTACT_GAP {
+        if pair_length(other[0], other[1]) <= nose_reach(s.cushion) + CONTACT_GAP {
             let axis = ms[p].outward
             let facing = inward[0]*axis[0] + inward[1]*axis[1]
             if std.f64.abs(facing) > 1e-12 {
@@ -350,13 +348,11 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
                 }
             }
         }
-        // Vertical jaw faces extend to the equator.
-        cushion.height = 0.0
     } else { return }
     if !both && edge.impact is .Some(kind) {
         record(mut events, ShotEvent { time, id: i, kind, state: states[i] })
     }
-    let out = cushion.bounce(states[i], inward)?
+    let out = s.cushion.bounce(states[i], inward)?
     let wall: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     let normal = out[3]*inward[0] + out[5]*inward[1]
     separate(mut out, mut wall, inward, s.pair.radius, true)
@@ -364,7 +360,7 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
     // centre straight into the opposite face. Redirect only that nudge
     // towards the bed and cap its kinetic energy at the post-separation value.
     if !both && edge.impact is .Some(.Jaw(p, _))
-       && std.num.min(0.5*s.pockets[p].width, ms[p].half_exit) <= s.pair.radius {
+       && std.num.min(0.5*s.pockets[p].width, ms[p].half_exit) <= nose_reach(s.cushion) {
         let axis = ms[p].outward
         let facing = inward[0]*axis[0] + inward[1]*axis[1]
         let delta = out[3]*inward[0]+out[5]*inward[1]-normal
