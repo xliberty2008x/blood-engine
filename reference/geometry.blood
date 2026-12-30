@@ -22,6 +22,7 @@ priv struct Hit {
     albedo: f64 = 0.0
     mirror: f64 = 0.0
     ior: f64 = 1.0
+    alpha: f64 = 0.0
     emission: f64 = 0.0
     lamp: Option<u64> = .None
 }
@@ -29,13 +30,19 @@ priv struct Hit {
 // Відкидаємо перетин із початком вторинного променя в межах 1 нм.
 priv const EPS: f64 = 1e-9
 
-priv fn surface(t: f64, n: V, a: [f32], i: u64) -> Hit {
+priv fn alpha(s: Scene, index: u64) -> f64 {
+    if s.roughness.is_empty() { return 0.0 }
+    let r = s.roughness[index].to_f64()
+    r*r
+}
+
+priv fn surface(t: f64, n: V, a: [f32], i: u64, width: f64) -> Hit {
     Hit { t, normal: n, albedo: a[i].to_f64(), mirror: a[i+1].to_f64(),
-          ior: a[i+2].to_f64(), emission: -1.0 }
+          ior: a[i+2].to_f64(), alpha: width, emission: -1.0 }
 }
 
 // Перетин трьох проміжків уздовж променя. Паралельна вісь не потребує ділення.
-priv fn slab(o: V, d: V, a: [f32], i: u64, mut h: Hit) {
+priv fn slab(o: V, d: V, a: [f32], i: u64, width: f64, mut h: Hit) {
     let p = [o.x, o.y, o.z]
     let v = [d.x, d.y, d.z]
     let near = -std.f64.INFINITY
@@ -59,7 +66,7 @@ priv fn slab(o: V, d: V, a: [f32], i: u64, mut h: Hit) {
     if near <= EPS || near >= h.t { return }
     let n: [f64; 3] = [0.0, 0.0, 0.0]
     n[face] = if v[face] < 0.0 { 1.0 } else { -1.0 }
-    h = surface(near, V { x: n[0], y: n[1], z: n[2] }, a, i+6)
+    h = surface(near, V { x: n[0], y: n[1], z: n[2] }, a, i+6, width)
 }
 
 // Напрям одиничний. Нормаль матової або дзеркальної поверхні обернена до спостерігача.
@@ -69,10 +76,14 @@ priv fn first(s: Scene, o: V, d: V) -> Hit {
         let t = (s.plane[0].to_f64()-o.y)/d.y
         if t > EPS {
             let ny = if d.y < 0.0 { 1.0 } else { -1.0 }
-            h = surface(t, V { x: 0.0, y: ny, z: 0.0 }, s.plane, 1)
+            h = surface(t, V { x: 0.0, y: ny, z: 0.0 }, s.plane, 1, alpha(s,0))
         }
     }
-    for k in 0u64..(s.boxes.len()/9) { slab(o, d, s.boxes, 9*k, mut h) }
+    let boxes = s.plane.len()/4
+    let spheres = boxes + s.boxes.len()/9
+    for k in 0u64..(s.boxes.len()/9) {
+        slab(o, d, s.boxes, 9*k, alpha(s,boxes+k), mut h)
+    }
     for k in 0u64..(s.spheres.len()/7) {
         let i = 7*k
         let to_center = add(xyz(s.spheres,i), mul(o,-1.0))
@@ -85,7 +96,7 @@ priv fn first(s: Scene, o: V, d: V) -> Hit {
         let t = if b-delta > EPS { b-delta } else { b+delta }
         if t > EPS && t < h.t {
             let normal = unit(add(mul(d,t), mul(to_center,-1.0)))
-            h = surface(t, if dot(normal,d) > 0.0 { mul(normal,-1.0) } else { normal }, s.spheres, i+4)
+            h = surface(t, if dot(normal,d) > 0.0 { mul(normal,-1.0) } else { normal }, s.spheres, i+4, alpha(s,spheres+k))
         }
     }
     if d.y == 0.0 { return h }

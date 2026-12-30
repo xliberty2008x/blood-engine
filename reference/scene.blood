@@ -7,6 +7,8 @@ pub struct Scene {
     pub spheres: Vec<f32> = []
     pub lamps: Vec<f32> = []
     pub sky: f32 = 0.0
+    /// По одному r на поверхню у порядку plane, boxes, spheres. Порожній масив означає r = 0.
+    pub roughness: Vec<f32> = []
 }
 
 @derive(Copy)
@@ -59,6 +61,16 @@ priv fn validate(s: Scene, rays: [f32], options: Options) fails { Problem } {
     materials(s.spheres, "spheres", 7)?
     records(s.lamps, "lamps", 6)?
     records(rays, "rays", 6)?
+    let count = s.plane.len()/4 + s.boxes.len()/9 + s.spheres.len()/7
+    if !s.roughness.is_empty() && s.roughness.len() != count {
+        fail problem("count", "roughness", "передай $count значень для площини, коробок і куль або порожній масив")
+    }
+    for i in 0u64..s.roughness.len() {
+        let r = s.roughness[i]
+        if !(r >= 0.0 && r <= 1.0) {
+            fail problem("roughness", "roughness[$i]", "задай скінченну шорсткість від 0 до 1")
+        }
+    }
     for k in 0u64..(s.boxes.len()/9) {
         for j in 0u64..3 {
             let i = 9*k+j

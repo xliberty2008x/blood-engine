@@ -1,0 +1,116 @@
+namespace reference
+
+// Незалежна квадратура BRDF за напрямами світла, без вибірки мікрограней.
+// Для огляду вздовж нормалі μ = cos θ, cos² θₕ = (1+μ)/2, F = 1.
+// Заміна μ = 1−t⁴ згущує вузли біля вузького відблиску.
+priv fn integral(r: f64) -> f64 {
+    let a2 = r*r*r*r
+    let sum = 0.0f64
+    let steps = 65536u64
+    for i in 0u64..steps {
+        let t = (i.to_f64()+0.5)/steps.to_f64()
+        let mu = 1.0-t*t*t*t
+        let q = 1.0+(a2-1.0)*(1.0+mu)*0.5
+        let d = a2/(std.f64.PI*q*q)
+        let g = 2.0*mu/(mu+std.f64.sqrt(mu*mu+a2*(1.0-mu*mu)))
+        sum += 2.0*std.f64.PI*d*g*0.25*4.0*t*t*t
+    }
+    sum/steps.to_f64()
+}
+
+priv fn pixel(s: Scene, ray: [f32], opts: Options) -> f64 {
+    let result = try { render(s,ray,opts)? } catch { _ => { assert false; return 0.0 } }
+    result[0].to_f64()
+}
+
+test "reference: GGX metal sphere loses the integral of masked light" {
+    let s = Scene { sky: 1.0, spheres: [0.0,0.0,0.0, 1.0, 0.0,1.0,1.0] }
+    for r in [0.1f32,0.4,0.8] {
+        s.roughness = [r]
+        let side = if r < 0.2 { 1200u32 } else { 128u32 }
+        let ray: [f32; 6] = [0.0,0.0,2.0, 0.0,0.0,-1.0]
+        let loss = 1.0-pixel(s,ray,Options { side, seed: 41 })
+        let expected = 1.0-integral(r.to_f64())
+        assert loss > 0.0 && loss < 1.0
+        assert std.f64.abs(loss/expected-1.0) < 0.01
+    }
+    s.roughness = [0.8]
+    // Край кулі, cos θᵥ = 0,6. Незалежна кутова квадратура з README.
+    let ray: [f32; 6] = [0.8,0.0,2.0, 0.0,0.0,-1.0]
+    let oblique = pixel(s,ray,Options { seed: 7, side: 128 })
+    assert std.f64.abs(oblique-0.59877940) < 0.002
+}
+
+priv fn profile(s: Scene, z: f32, opts: Options) -> f64 {
+    pixel(s,[0.0,0.08,z, 0.0,-1.0,0.0],opts)
+}
+
+priv fn half_width(s: Scene, sign: f32, half: f64, opts: Options) -> f64 {
+    let lo = 0.0f32
+    let hi = 1.0f32
+    for _ in 0u64..15 {
+        let mid = (lo+hi)*0.5f32
+        if profile(s,mid*sign,opts) > half { lo = mid } else { hi = mid }
+    }
+    (lo.to_f64()+hi.to_f64())*0.5
+}
+
+priv fn width(s: Scene, seed: u64) -> f64 {
+    let opts = Options { seed, side: 192 }
+    let peak = profile(s,0.0,opts)
+    assert peak > 0.0 && peak.to_bits() == profile(s,0.0,opts).to_bits()
+    half_width(s,-1.0,peak*0.5,opts)+half_width(s,1.0,peak*0.5,opts)
+}
+
+test "reference: GGX lamp FWHM on the short axis agrees across seeds and with area quadrature" {
+    let s = Scene { plane: [0.0, 0.0,1.0,1.0], lamps: [0.0,0.8,0.0, 1.5,0.3,1.0] }
+    let values: [f32; 3] = [0.1,0.4,0.8]
+    let expected: [f64; 3] = [0.30013412,0.46691686,1.09004480]
+    for i in 0u64..3 {
+        s.roughness = [values[i]]
+        let a = width(s,41)
+        let b = width(s,1234)
+        assert std.f64.abs(a/b-1.0) < 0.01
+        assert std.f64.abs(a/expected[i]-1.0) < 0.01
+        assert std.f64.abs(b/expected[i]-1.0) < 0.01
+    }
+}
+
+test "reference: GGX tends to the original mirror, including an oblique lamp ray" {
+    let s = Scene { plane: [0.0, 0.0,1.0,1.0], lamps: [0.0,0.8,0.0, 1.5,0.3,2.0] }
+    let opts = Options { seed: 41, side: 32 }
+    let ray: [f32; 6] = [-0.9,0.1,0.0, 1.0,-1.0,0.0]
+    let mirror = pixel(s,ray,opts)
+    assert mirror == 2.0
+    s.roughness = [0.0]
+    assert pixel(s,ray,opts).to_bits() == mirror.to_bits()
+    s.roughness = [0.001]
+    assert std.f64.abs(pixel(s,ray,opts)-mirror) < 0.00001
+    assert profile(s,0.2,opts) == 0.0
+    s.roughness = [0.4]
+    assert profile(s,0.2,opts) > 0.0
+}
+
+test "reference: GGX coat on white stays within the furnace energy budget" {
+    let s = Scene { plane: [0.0, 1.0,0.0,1.5], sky: 1.0, roughness: [0.8] }
+    let opts = Options { seed: 17, side: 128 }
+    let y = profile(s,0.0,opts)
+    assert y > 0.9 && y < 1.0
+    let grazing = pixel(s,[0.0,0.1,0.0, 1.0,-0.00001,0.0],opts)
+    assert grazing > 0.0 && grazing <= 1.0
+}
+
+test "reference: GGX lookup by surface and invalid roughness" {
+    let s = Scene { plane: [-2.0, 0.0,1.0,1.0], sky: 1.0,
+                    boxes: [-1.0,0.0,-1.0, 1.0,1.0,1.0, 0.0,1.0,1.0],
+                    spheres: [2.0,0.0,0.0, 0.5, 0.0,1.0,1.0], roughness: [0.0,0.8,0.4] }
+    let opts = Options { seed: 11, side: 128 }
+    let y = pixel(s,[0.0,2.0,0.0, 0.0,-1.0,0.0],opts)
+    assert std.f64.abs(y-integral(0.8)) < 0.001
+    s.roughness = [0.1,0.4]
+    assert rejection(s,[],1) == "count roughness"
+    for bad in [-0.1f32,1.1,std.f32.NAN,std.f32.INFINITY] {
+        s.roughness = [0.0,bad,0.0]
+        assert rejection(s,[],1) == "roughness roughness[1]"
+    }
+}
