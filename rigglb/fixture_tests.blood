@@ -136,13 +136,18 @@ priv fn split_keys(end: f32, height: f32) -> Vec<f32> {
      0.0,0.25,1.0]
 }
 
-test "rigglb: broadcast two identical keys over three moving keys in either channel order" {
-    let doc=two_clocks()
+priv fn reversed_channels(doc: str) -> str {
     let a=r##"{"sampler":0,"target":{"node":2,"path":"translation"}}"##
     let b=r##"{"sampler":1,"target":{"node":0,"path":"rotation"}}"##
     let reversed=doc.replace("$a,\n      $b","$b,\n      $a")
     assert reversed!=doc
-    for d in [doc,reversed] {
+    reversed
+}
+
+test "rigglb: broadcast two identical keys over three moving keys in either channel order" {
+    let doc=two_clocks()
+    let step=doc.replace("LINEAR","STEP")
+    for d in [reversed_channels(doc),doc,reversed_channels(step),step] {
         let bytes=triangle_with_keys(d,split_keys(1.0,4.0))
         let m=try { read(bytes,0)? } catch { _ => { assert false; return } }
         let c=m.clips[0]
@@ -157,16 +162,70 @@ test "rigglb: broadcast two identical keys over three moving keys in either chan
     }
 }
 
+test "rigglb: sample two LINEAR endpoints at the actual times in either channel order" {
+    let doc=two_clocks()
+    for d in [reversed_channels(doc),doc] {
+        for t in [0.25f32,0.5f32] {
+            let keys=split_keys(1.0,8.0)
+            keys[21]=t
+            let m=try { read(triangle_with_keys(d,keys),0)? } catch { _ => { assert false; return } }
+            let c=m.clips[0]
+            assert c.times.len()==3 && c.times[1]==t
+            assert c.keys[1]==4.0 && c.keys[21]==4.0+4.0*t && c.keys[41]==8.0
+            assert c.keys[15]==0.0 && c.keys[35]==1.0 && c.keys[55]==0.0
+        }
+    }
+}
+
+test "rigglb: keep the two original samples when all channels have two keys" {
+    for d in [TRIANGLE_DOC,reversed_channels(TRIANGLE_DOC)] {
+        let m=try { read(triangle_bytes(d),0)? } catch { _ => { assert false; return } }
+        let c=m.clips[0]
+        assert c.times.len()==2 && c.times[0]==0.0 && c.times[1]==1.0
+        assert c.keys.len()==40 && c.keys[1]==0.0 && c.keys[21]==2.0
+        assert c.keys[16]==1.0 && c.keys[35]==1.0
+    }
+}
+
 test "rigglb: validate the short clock, its bounds and every moving component" {
     let doc=two_clocks()
     assert rejection(triangle_with_keys(doc,split_keys(0.0,4.0)))=="time"
     assert rejection(triangle_with_keys(doc,split_keys(-1.0,4.0)))=="time"
     assert rejection(triangle_with_keys(doc,split_keys(std.f32.from_bits(0x7f800000u32),4.0)))=="time"
-    assert rejection(triangle_with_keys(doc,split_keys(1.0,4.000001)))=="clock"
+    let step=doc.replace("LINEAR","STEP")
+    assert rejection(triangle_with_keys(step,split_keys(1.0,4.000001)))=="interpolation"
+    let jump=doc.replace("\"output\":8","\"output\":8,\"interpolation\":\"STEP\"")
+    assert rejection(triangle_with_keys(jump,split_keys(1.0,4.0)))=="interpolation"
+    for d in [reversed_channels(doc),doc.clone()] {
+        assert rejection(triangle_with_keys(d,split_keys(0.99,4.000001)))=="clock"
+        let shifted=split_keys(1.0,8.0)
+        shifted[0]=0.1
+        assert rejection(triangle_with_keys(d,shifted))=="clock"
+    }
     let short=doc.replace("\"byteOffset\":240,\"byteLength\":24","\"byteOffset\":240,\"byteLength\":23")
     assert rejection(triangle_with_keys(short,split_keys(1.0,4.0)))=="bounds"
     let missing=doc.replace("\"count\":2,\"type\":\"VEC3\"","\"count\":1,\"type\":\"VEC3\"")
     assert rejection(triangle_with_keys(missing,split_keys(1.0,4.0)))=="count"
+}
+
+test "rigglb: interpolate rotation on the short arc and preserve both quaternion endpoints" {
+    // Reuse the longer output view for translation, and extend the first view to two quaternions.
+    let doc=two_clocks()
+        .replace("\"byteOffset\":240,\"byteLength\":24","\"byteOffset\":240,\"byteLength\":32")
+        .replace("\"byteOffset\":264,\"byteLength\":48","\"byteOffset\":272,\"byteLength\":36")
+        .replace("\"count\":2,\"type\":\"VEC3\"","\"count\":2,\"type\":\"VEC4\"")
+        .replace(r##""bufferView":6,"componentType":5126,"count":3,"type":"VEC4""##,
+                 r##""bufferView":6,"componentType":5126,"count":3,"type":"VEC3""##)
+        .replace(r##""sampler":0,"target":{"node":2"##,r##""sampler":1,"target":{"node":2"##)
+        .replace(r##""sampler":1,"target":{"node":0"##,r##""sampler":0,"target":{"node":0"##)
+    // Negative representation of a +120 degree rotation. Quarter-time is +30 degrees.
+    let bytes=triangle_with_keys(doc,[0.0f32,1.0, 0.0,0.0,0.0,1.0, 0.0,0.0,-0.8660254,-0.5,
+                                     1.0,0.0,0.0, 1.0,1.0,0.0, 1.0,2.0,0.0, 0.0, 0.0,0.25,1.0])
+    let m=try { read(bytes,0)? } catch { _ => { assert false; return } }
+    let k=m.clips[0].keys
+    assert k[16]==1.0 && k[56]==-0.5
+    assert std.f32.abs(k[35]-0.25881905f32)<0.000001f32
+    assert std.f32.abs(k[36]-0.9659258f32)<0.000001f32
 }
 
 test "rigglb: a longer constant rotation never adds frames, even for a static clip" {

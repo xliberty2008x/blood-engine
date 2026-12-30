@@ -1,7 +1,7 @@
 namespace rigglb
 
-// Keep validated spans until the first moving channel has set the clock.
-// A constant channel can appear anywhere, including before that channel.
+// Defer expansion until we know the full clock. An exporter can place a
+// constant or a pair of endpoints before the first fully sampled channel.
 priv struct Track { values: Span, offset: u64, lanes: u64, constant: bool }
 
 priv fn identical(b: [u8], values: Span, lanes: u64) -> bool {
@@ -14,10 +14,16 @@ priv fn identical(b: [u8], values: Span, lanes: u64) -> bool {
 }
 
 priv fn merge_clock(b: [u8], times: Span, constant: bool, at: str, mut clip: Clip) fails { Problem } {
-    let first=clip.times.len()==0
-    if !constant && !first && clip.times.len()!=times.count {
-        fail issue("clock",at,"resample moving joint channels on one timeline")
+    let n=clip.times.len()
+    let different=n!=0 && n!=times.count
+    if !constant && different {
+        if (n!=2 && times.count!=2) || times.number(b,0,0)!=clip.times[0]
+            || times.number(b,times.count-1,0)!=clip.times[n-1] {
+            fail issue("clock",at,"use the full timeline or exactly its two endpoints")
+        }
     }
+    let replace=!constant && times.count>n
+    if replace { clip.times=[] }
     let previous=-1.0f32
     for i in 0u64..times.count {
         let t=times.number(b,i,0)
@@ -26,11 +32,46 @@ priv fn merge_clock(b: [u8], times: Span, constant: bool, at: str, mut clip: Cli
         }
         previous=t
         if constant { continue }
-        if first {
+        if replace {
             clip.times.push(t)
-        } else if t!=clip.times[i] {
+        } else if !different && t!=clip.times[i] {
             fail issue("clock","$at.input[$i]","resample moving joint channels on one timeline")
         }
+    }
+}
+
+// glTF LINEAR uses the shortest spherical arc for rotations. Work in f64
+// so opposite finite f32 translations and large time ranges stay finite.
+priv fn between(b: [u8], track: Track, t: f64, dest: u64, mut keys: Vec<f32>) {
+    let v=track.values
+    let u=1.0f64-t
+    let w=t
+    if track.lanes==4 {
+        let aa=0.0f64
+        let bb=0.0f64
+        let dot=0.0f64
+        for j in 0u64..4 {
+            let x=v.number(b,0,j).to_f64()
+            let y=v.number(b,1,j).to_f64()
+            aa+=x*x
+            bb+=y*y
+            dot+=x*y
+        }
+        // Both original keys are checked unchanged by check_key below.
+        if !(aa>0.0 && bb>0.0) { return }
+        let cosine=std.f64.abs(dot)/std.f64.sqrt(aa*bb)
+        if cosine<0.999999999f64 {
+            let angle=std.f64.acos(cosine)
+            let sine=std.f64.sin(angle)
+            u=std.f64.sin(u*angle)/sine
+            w=std.f64.sin(w*angle)/sine
+        }
+        u/=std.f64.sqrt(aa)
+        w/=std.f64.sqrt(bb)
+        if dot<0.0 { w=-w }
+    }
+    for j in 0u64..track.lanes {
+        keys[dest+j]=(u*v.number(b,0,j).to_f64()+w*v.number(b,1,j).to_f64()).to_f32()
     }
 }
 
@@ -59,13 +100,18 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
         used[3*joint+channel]=true
         if c.sampler>=a.samplers.len() { fail issue("sampler",at,"missing animation sampler") }
         let s=a.samplers[c.sampler]
-        if s.interpolation!="LINEAR" { fail issue("interpolation",at,"bake the sampler as LINEAR") }
+        if s.interpolation!="LINEAR" && s.interpolation!="STEP" {
+            fail issue("interpolation",at,"bake the sampler as LINEAR")
+        }
         let lanes=if channel==1 {4u64} else {3u64}
         let offset=if channel==0 {0u64} else if channel==1 {3u64} else {7u64}
         let times=span(doc,s.input,"SCALAR",1,"time")?
         let values=span(doc,s.output,if channel==1 {"VEC4"} else {"VEC3"},lanes,path)?
         if times.count!=values.count { fail issue("count",at,"one transform per key time") }
         let constant=identical(bin,values,lanes)
+        if s.interpolation=="STEP" && !constant {
+            fail issue("interpolation",at,"use STEP only for a constant channel")
+        }
         merge_clock(bin,times,constant,at,mut clip)?
         if tracks.len()==0 { fallback=.Some(times) }
         tracks.push(Track { values, offset: joint*10+offset, lanes, constant })
@@ -74,11 +120,19 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
     if clip.times.len()==0 && fallback is .Some(times) {
         for i in 0u64..times.count { clip.times.push(times.number(bin,i,0)) }
     }
-    for f in 0u64..clip.times.len() {
+    let count=clip.times.len()
+    for f in 0u64..count {
         let start=clip.keys.len()
         for v in rest { clip.keys.push(v) }
         for track in tracks {
-            let row=if track.constant {0u64} else {f}
+            let pair=!track.constant && track.values.count<count
+            if pair && f>0 && f+1<count {
+                let first=clip.times[0].to_f64()
+                let t=(clip.times[f].to_f64()-first)/(clip.times[count-1].to_f64()-first)
+                between(bin,track,t,start+track.offset,mut clip.keys)
+                continue
+            }
+            let row=if track.constant || f==0 {0u64} else if pair {1u64} else {f}
             for j in 0u64..track.lanes {
                 clip.keys[start+track.offset+j]=track.values.number(bin,row,j)
             }
