@@ -16,6 +16,10 @@ pub struct Scene {
     /// Mirror share, refractive index, roughness per instance, as in reference/. Empty is matte.
     pub materials: Vec<f32> = []
     pub exposure: f32 = 1.0
+    /// Things that shade the lamp: spheres as centre and radius, boxes along the axes
+    /// as centre and half sizes. They are not drawn, meshes on their own give no shadow.
+    pub spheres: Vec<f32> = []
+    pub boxes: Vec<f32> = []
 }
 
 priv fn require_finite(values: [f32], at: str) fails { Problem } {
@@ -69,6 +73,19 @@ pub fn Scene.check(s: Scene) fails { Problem } {
             fail Problem { code: "range", at: "materials[$i]", message: "Частка й шорсткість від 0 до 1, показник заломлення від 1." }
         }
     }
+    if s.spheres.len()%4 != 0 || s.boxes.len()%6 != 0 {
+        fail Problem { code: "length", at: "spheres", message: "На кулю дайте центр і радіус, на коробку центр і три півширини." }
+    }
+    require_finite(s.spheres, "spheres")?
+    require_finite(s.boxes, "boxes")?
+    for i in 0..s.spheres.len()/4 {
+        if s.spheres[4*i+3] <= 0.0 { fail Problem { code: "range", at: "spheres[$i]", message: "Дайте додатний радіус." } }
+    }
+    for i in 0..s.boxes.len()/6 {
+        if s.boxes[6*i+3] <= 0.0 || s.boxes[6*i+4] <= 0.0 || s.boxes[6*i+5] <= 0.0 {
+            fail Problem { code: "range", at: "boxes[$i]", message: "Дайте додатні півширини." }
+        }
+    }
     for i in 0..s.meshes.len()/4 {
         let a = s.meshes[4*i].to_u64()
         let count = s.meshes[4*i+1].to_u64()
@@ -105,13 +122,13 @@ priv fn put<T: Copy>(mut dst: [T], src: [T]) {
 @export("live_scene")
 pub fn load(input: [u8], mut lengths: [u64], mut error: [u8],
             mut p: [f32], mut n: [f32], mut t: [f32], mut c: [f32],
-            mut indices: [u32], mut meshes: [u32], mut materials: [f32], mut view: [f32]) -> u32 {
-    if lengths.len() != 7 { return 0 }
+            mut indices: [u32], mut meshes: [u32], mut materials: [f32], mut view: [f32], mut blockers: [f32]) -> u32 {
+    if lengths.len() != 8 { return 0 }
     let query = view.is_empty()
     if input.is_empty() {
-        put(mut lengths, [VERTICES*3, VERTICES*3, INSTANCES*12, INSTANCES*3, INDICES, DEMO.len(), INSTANCES*3])
+        put(mut lengths, [VERTICES*3, VERTICES*3, INSTANCES*12, INSTANCES*3, INDICES, DEMO.len(), INSTANCES*3, 4])
         if query { return 1 }
-        if meshes.len() != DEMO.len() || materials.len() != INSTANCES*3 || view.len() != 20 { return 0 }
+        if meshes.len() != DEMO.len() || materials.len() != INSTANCES*3 || view.len() != 20 || blockers.len() != 4 { return 0 }
         put(mut meshes, DEMO)
         try {
             geometry(mut p, mut n, mut indices, mut t, mut c)?
@@ -131,12 +148,13 @@ pub fn load(input: [u8], mut lengths: [u64], mut error: [u8],
             return 0
         }
     }
-    let sizes = [s.points.len(), s.normals.len(), s.transforms.len(), s.colors.len(), s.indices.len(), s.meshes.len(), s.colors.len()]
+    let sizes = [s.points.len(), s.normals.len(), s.transforms.len(), s.colors.len(), s.indices.len(), s.meshes.len(), s.colors.len(),
+                 std.num.max(s.spheres.len() + s.boxes.len()/6*8, 4u64)]
     put(mut lengths, sizes)
     if query { return 1 }
     if p.len() != sizes[0] || n.len() != sizes[1] || t.len() != sizes[2] || c.len() != sizes[3] ||
         indices.len() != sizes[4] || meshes.len() != sizes[5] ||
-        materials.len() != sizes[6] || view.len() != 20 { return 0 }
+        materials.len() != sizes[6] || view.len() != 20 || blockers.len() != sizes[7] { return 0 }
     put(mut p, s.points)
     put(mut n, s.normals)
     put(mut t, s.transforms)
@@ -149,9 +167,17 @@ pub fn load(input: [u8], mut lengths: [u64], mut error: [u8],
         put(mut materials, s.materials)
     }
     put(mut view, s.camera)
+    // WGSL sees vec4: a sphere is one, a box is two with the last number unused.
+    put(mut blockers, s.spheres)
+    for i in 0..s.boxes.len()/6 {
+        for k in 0u64..3 {
+            blockers[s.spheres.len()+8*i+k] = s.boxes[6*i+k]
+            blockers[s.spheres.len()+8*i+4+k] = s.boxes[6*i+3+k]
+        }
+    }
     if !s.lamp.is_empty() {
         for (to, value) in [(12u64, s.lamp[0]), (13, s.lamp[1]), (14, s.lamp[2]), (15, s.lamp[5]),
-                            (16, s.lamp[3]*0.5), (17, s.lamp[4]*0.5), (18, s.exposure)] { view[to] = value }
+                            (16, s.lamp[3]*0.5), (17, s.lamp[4]*0.5), (18, s.exposure), (19, (s.spheres.len()/4).to_f32())] { view[to] = value }
     }
     1
 }
