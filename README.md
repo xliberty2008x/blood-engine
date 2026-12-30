@@ -37,3 +37,7 @@ scripts/blood-engine render examples/workbench/scene.json --out out --samples 16
 | Як вести задачу та перевірку | [Порядок роботи](AGENTS.md) і [спринт 0](docs/operations/sprint-0.md) |
 
 Blood Engine — робоча назва незалежного проєкту. [Blood](https://github.com/anomalyco/blood) і [Bloodshot](https://github.com/anomalyco/bloodshot) є окремими проєктами.
+
+## Ліцензія
+
+Код і документи цього репозиторію поширюються за [ліцензією MIT](LICENSE). Правки до Bloodshot мають [ліцензію його авторів](vendor/bloodshot/LICENSE), теж MIT. Інструменти, які завантажує `scripts/setup.sh`, мають власні ліцензії.
