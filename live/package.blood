@@ -1,0 +1,6 @@
+Package {
+    name: "live"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["live_sizes", "live_geometry", "live_camera"] }
+}
