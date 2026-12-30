@@ -1,0 +1,5 @@
+Package {
+    name: "cloth"
+    caps: []
+    test_caps: [.Stdio]
+}
