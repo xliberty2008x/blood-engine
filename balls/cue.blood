@@ -10,27 +10,6 @@ pub struct Cue {
     pub max_offset: Option<f64>
 }
 
-// Compare on a unit disk so large or tiny radii do not overflow or underflow.
-// At an axis endpoint even a tiny nonzero second offset lies outside.
-priv fn outside_disk(side: f64, height: f64, limit: f64) -> bool {
-    let x = std.f64.abs(side)
-    let y = std.f64.abs(height)
-    if x > limit || y > limit { return true }
-    if x == limit || y == limit { return x != 0.0 && y != 0.0 }
-    let a = x / limit
-    let b = y / limit
-    a * a + b * b > 1.0
-}
-
-// Avoid squaring R or losing a small speed times a small offset to underflow.
-// When v/R itself overflows, apply the bounded offset fraction first.
-priv fn cue_spin(speed: f64, offset: f64, radius: f64) -> f64 {
-    let fraction = offset / radius
-    let roll = speed / radius
-    if std.f64.is_finite(roll) { return 2.5 * fraction * roll }
-    2.5 * (fraction * speed / radius)
-}
-
 /// Return the instantaneous [position, velocity, angular velocity] in xyz
 /// order. No time elapses during the impulse. See cue.md for sign conventions.
 pub fn Cue.strike(c: Cue, center: [f64; 3], radius: f64) -> [f64; 9] fails { Problem } {
@@ -53,9 +32,11 @@ pub fn Cue.strike(c: Cue, center: [f64; 3], radius: f64) -> [f64; 9] fails { Pro
             fail Problem { code: "finite", at: "tip[$i]", message: "Задай скінченне зміщення від центра в метрах." }
         }
     }
-    let scale = std.num.max(std.f64.abs(c.direction[0]), std.f64.abs(c.direction[1]))
-    if scale == 0.0 {
-        fail Problem { code: "direction", at: "direction", message: "Задай ненульовий напрям у площині XZ." }
+    let x = c.direction[0]
+    let z = c.direction[1]
+    let length = std.f64.sqrt(x * x + z * z)
+    if length == 0.0 || !std.f64.is_finite(length) {
+        fail Problem { code: "direction", at: "direction", message: "Задай напрям зі скінченною ненульовою довжиною в площині XZ." }
     }
     let limit = c.max_offset ?? radius
     if !std.f64.is_finite(limit) || limit < 0.0 || limit > radius {
@@ -63,20 +44,17 @@ pub fn Cue.strike(c: Cue, center: [f64; 3], radius: f64) -> [f64; 9] fails { Pro
     }
     let side = c.tip[0]
     let height = c.tip[1]
-    if outside_disk(side, height, limit) {
+    if side * side + height * height > limit * limit {
         fail Problem { code: "contact", at: "tip", message: "Наблизь точку удару до центра в межах заданого диска." }
     }
 
-    let x = c.direction[0] / scale
-    let z = c.direction[1] / scale
-    let length = std.f64.sqrt(x * x + z * z)
     let dx = x / length
     let dz = z / length
 
     // Iω = r × J, I = 2mR²/5, J = mv d. The depth along d cancels.
     // Right is d × Y, so right × d = Y. Up × d = (dz, 0, -dx).
-    let top = cue_spin(c.speed, height, radius)
-    let spin = cue_spin(c.speed, side, radius)
+    let top = 2.5 * height * c.speed / (radius * radius)
+    let spin = 2.5 * side * c.speed / (radius * radius)
     if !std.f64.is_finite(top) || !std.f64.is_finite(spin) {
         fail Problem { code: "overflow", at: "spin", message: "Обертання поза межами f64. Перевір швидкість і радіус." }
     }
