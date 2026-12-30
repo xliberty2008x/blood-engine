@@ -1,0 +1,89 @@
+namespace simplify
+
+// Independent Euclidean point-to-triangle oracle. Minimise squared distance
+// in barycentric coordinates, checking the sides when the minimum is outside.
+@derive(Copy)
+priv struct P { x: f64, y: f64, z: f64 }
+
+priv fn point(m: Mesh, c: u64) -> P {
+    let i = 3u64*m.indices[c].to_u64()
+    P { x: m.xyz[i].to_f64(), y: m.xyz[i+1].to_f64(), z: m.xyz[i+2].to_f64() }
+}
+
+priv fn add(a: P, scale: f64, b: P) -> P {
+    P { x: a.x+scale*b.x, y: a.y+scale*b.y, z: a.z+scale*b.z }
+}
+
+priv fn dot(a: P, b: P) -> f64 { a.x*b.x+a.y*b.y+a.z*b.z }
+
+priv fn side(p: P, d: P) -> f64 {
+    let q = add(p,-std.f64.clamp(dot(p,d)/dot(d,d),0.0,1.0),d)
+    dot(q,q)
+}
+
+priv fn triangle(p: P, u: P, v: P) -> f64 {
+    let det = dot(u,u)*dot(v,v)-dot(u,v)*dot(u,v)
+    let x = (dot(p,u)*dot(v,v)-dot(p,v)*dot(u,v))/det
+    let y = (dot(p,v)*dot(u,u)-dot(p,u)*dot(u,v))/det
+    if x >= 0.0 && y >= 0.0 && x+y <= 1.0 {
+        let q = add(add(p,-x,u),-y,v)
+        return dot(q,q)
+    }
+    std.f64.min(side(add(p,-1.0,u),add(v,-1.0,u)),std.f64.min(side(p,u),side(p,v)))
+}
+
+priv fn directed(a: Mesh, b: Mesh, steps: u64) -> f64 {
+    let worst = 0.0f64
+    for i in 0u64..a.indices.len()/3 {
+        let o = point(a,3*i)
+        let u = add(point(a,3*i+1),-1.0,o)
+        let v = add(point(a,3*i+2),-1.0,o)
+        for j in 0u64..steps+1 {
+            for k in 0u64..steps+1-j {
+                let p = add(add(o,j.to_f64()/steps.to_f64(),u),k.to_f64()/steps.to_f64(),v)
+                let best = std.f64.INFINITY
+                for f in 0u64..b.indices.len()/3 {
+                    let c = point(b,3*f)
+                    let d = triangle(add(p,-1.0,c),add(point(b,3*f+1),-1.0,c),add(point(b,3*f+2),-1.0,c))
+                    best = std.f64.min(best,d)
+                }
+                worst = std.f64.max(worst,best)
+            }
+        }
+    }
+    std.f64.sqrt(worst)
+}
+
+test "simplify: the peak is exactly 1/128 m above the output, both distances bounded" {
+    let h = 1.0f32/128.0f32
+    let m = Mesh {
+        xyz: [0.0,0.0,0.0, 1.0,0.0,0.0, 1.0,1.0,0.0, 0.0,1.0,0.0, 0.5,0.5,h]
+        indices: [0,1,4, 1,2,4, 2,3,4, 3,0,4]
+    }
+    let tight = reduce(m,std.f64.from_bits(h.to_f64().to_bits()-1))?
+    assert tight.mesh.indices == m.indices && tight.error_m == 0.0
+    let coarse = reduce(m,h.to_f64())?
+    assert coarse.mesh.indices.len() == 6
+    assert coarse.error_m == 1.0f64/128.0
+    assert directed(m,coarse.mesh,32) == coarse.error_m
+    let reverse = directed(coarse.mesh,m,32)
+    // Centre of the flat square to any of the four sloping faces.
+    assert std.f64.abs(reverse-1.0f64/std.f64.sqrt(128.0*128.0+4.0)) < 1e-15f64
+    assert reverse <= coarse.error_m
+}
+
+test "simplify: multiple rounds on tilted terrain stay within the global budget" {
+    let m = grid(8)
+    for i in 0u64..81 {
+        let x = m.xyz[3*i]
+        let y = m.xyz[3*i+1]
+        m.xyz[3*i+2] = x/4.0f32-y/8.0f32+(x*x+y*y)/32.0f32
+    }
+    let result = reduce(m,0.02)?
+    // No three consecutive boundary vertices are collinear. One round
+    // can remove at most floor(81/7) disjoint interior stars of two faces.
+    assert result.mesh.indices.len()/3 < 128-22
+    assert result.error_m > 0.0 && result.error_m <= 0.02
+    assert directed(m,result.mesh,4) <= result.error_m
+    assert directed(result.mesh,m,4) <= result.error_m
+}

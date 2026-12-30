@@ -1,0 +1,245 @@
+namespace simplify
+
+// Signed dominant projection. Stay inside a 45 degree cone so even two
+// different normals in a patch have a positive dot product.
+priv fn component(p: [f32], a: u32, b: u32, c: u32, axis: u64, mut scale: f64) -> f64 {
+    let x = (axis+1)%3
+    let y = (axis+2)%3
+    let i = 3u64*a.to_u64()
+    let j = 3u64*b.to_u64()
+    let k = 3u64*c.to_u64()
+    let left = (p[j+x].to_f64()-p[i+x].to_f64())*(p[k+y].to_f64()-p[i+y].to_f64())
+    let right = (p[j+y].to_f64()-p[i+y].to_f64())*(p[k+x].to_f64()-p[i+x].to_f64())
+    scale += std.f64.abs(left)+std.f64.abs(right)
+    left-right
+}
+
+const STEEP: u64 = 6
+fn projection(p: [f32], a: u32, b: u32, c: u32) -> u64 {
+    let scale = 0.0f64
+    let x = component(p,a,b,c,0,mut scale)
+    let y = component(p,a,b,c,1,mut scale)
+    let z = component(p,a,b,c,2,mut scale)
+    let sum = x*x+y*y+z*z
+    // Roundoff near a degenerate face or cone boundary must not select
+    // a potentially wrong projection. The f32 products fit safely in f64.
+    let noise = 32.0*std.f64.EPSILON*scale
+    if sum == 0.0 { return NONE }
+    let threshold = 0.5*sum + noise*(std.f64.sqrt(sum)+noise)
+    if x*x > threshold { return if x > 0.0 { 0u64 } else { 3u64 } }
+    if y*y > threshold { return if y > 0.0 { 1u64 } else { 4u64 } }
+    if z*z > threshold { return if z > 0.0 { 2u64 } else { 5u64 } }
+    STEEP
+}
+
+// Round toward +infinity only when the FastTwoSum or fused product
+// residual shows that the nearest representable result fell short.
+priv fn above(x: f64) -> f64 {
+    if x < 0.0 { std.f64.from_bits(x.to_bits()-1) } else { std.f64.from_bits(x.to_bits()+1) }
+}
+
+priv fn upper(a: f64, b: f64) -> f64 {
+    let s = a+b
+    let r = if std.f64.abs(a) >= std.f64.abs(b) { b-(s-a) } else { a-(s-b) }
+    if r > 0.0 { above(s) } else { s }
+}
+
+priv fn product(a: f64, b: f64) -> f64 {
+    let p = a*b
+    if std.f64.fma(a,b,-p) > 0.0 { above(p) } else { p }
+}
+
+// The projection stays fixed. Subtract a common affine height function
+// from both surfaces to remove tilt. Any slopes give a valid enclosure.
+priv fn slab(m: Mesh, fan: [u64], axis: u64) -> f64 {
+    let n = [0.0f64,0.0,0.0]
+    let scale = 0.0f64
+    for c in fan {
+        for i in 0u64..3 {
+            n[i] += component(m.xyz,m.indices[c],m.indices[next(c)],m.indices[prev(c)],i,mut scale)
+        }
+    }
+    let x = (axis+1)%3
+    let y = (axis+2)%3
+    let dx = n[x]/n[axis]
+    let dy = n[y]/n[axis]
+    let hi = std.f64.NEG_INFINITY
+    let neg_lo = std.f64.NEG_INFINITY
+    for c in fan {
+        for k in [c,next(c),prev(c)] {
+            let j = 3u64*m.indices[k].to_u64()
+            let a = m.xyz[j+x].to_f64()
+            let b = m.xyz[j+y].to_f64()
+            let z = m.xyz[j+axis].to_f64()
+            hi = std.f64.max(hi,upper(upper(product(dx,a),product(dy,b)),z))
+            neg_lo = std.f64.max(neg_lo,upper(upper(product(-dx,a),product(-dy,b)),-z))
+        }
+    }
+    upper(hi,neg_lo)
+}
+
+// Certify that v is strictly between its two feature neighbours. Both
+// products of each minor must agree exactly, including their residuals.
+priv fn straight(p: [f32], v: u32, a: u32, b: u32) -> bool {
+    let u = [0.0f64,0.0,0.0]
+    let w = [0.0f64,0.0,0.0]
+    for i in 0u64..3 {
+        let x = p[3u64*v.to_u64()+i].to_f64()
+        let lo = p[3u64*a.to_u64()+i].to_f64()
+        let hi = p[3u64*b.to_u64()+i].to_f64()
+        if lo == hi && x == lo { continue }
+        if !(lo < x && x < hi || hi < x && x < lo) { return false }
+        u[i] = upper(x,-lo)
+        w[i] = upper(hi,-x)
+        if u[i] != -upper(lo,-x) || w[i] != -upper(x,-hi) { return false }
+    }
+    for i in 0u64..3 {
+        let j = (i+1)%3
+        let p0 = u[i]*w[j]
+        if p0 != u[j]*w[i] || std.f64.fma(u[i],w[j],-p0) != std.f64.fma(u[j],w[i],-p0) { return false }
+    }
+    true
+}
+
+priv fn opposite(m: Mesh, l: Links, a: u32, b: u32) -> u64 {
+    let .Some(c) = l.edge.lookup(key(a,b)) else { return NONE }
+    m.indices[prev(c)].to_u64()
+}
+
+// The only common neighbours may be the opposite corners of the removed
+// triangles. A shared link edge would duplicate a face (tetrahedron).
+priv fn can_move(m: Mesh, l: Links, fan: [u64], v: u32, t: u32) -> bool {
+    let x = opposite(m,l,v,t)
+    let y = opposite(m,l,t,v)
+    for c in fan {
+        let a = m.indices[next(c)]
+        let b = m.indices[prev(c)]
+        if a == t || b == t { continue }
+        for w in [a,b] {
+            if w.to_u64() != x && w.to_u64() != y &&
+                (l.edge.contains(key(t,w)) || l.edge.contains(key(w,t))) { return false }
+        }
+        if opposite(m,l,b,a) == t.to_u64() || projection(m.xyz,t,a,b) != l.axis[c/3] { return false }
+    }
+    true
+}
+
+@derive(Copy)
+priv struct Move { target: u32, uv: u32, bound: f64 }
+
+priv fn candidate(m: Mesh, l: Links, fan: [u64], used: [bool], limit: f64) -> Option<Move> {
+    let ids = m.indices
+    let v = ids[fan[0]]
+    let constraints = Vec.new<u32>()
+    let common = true
+    let low = 0.0f64
+    let high = 0.0f64
+    for c in fan {
+        let a = ids[next(c)]
+        let b = ids[prev(c)]
+        let axis = l.axis[c/3]
+        if used[a.to_u64()] || used[b.to_u64()] || axis == STEEP { return .None }
+        if axis != l.axis[fan[0]/3] { common = false }
+        let d = l.twin[c]
+        if d == NONE || axis != l.axis[d/3] || (!m.materials.is_empty() && m.materials[c/3] != m.materials[d/3]) {
+            constraints.push(a)
+        }
+        if l.twin[prev(c)] == NONE { constraints.push(b) }
+        // Lock both ends of a UV cut, including a cut with one common UV.
+        if !m.uv.is_empty() {
+            for e in [c,prev(c)] {
+                let f = l.twin[e]
+                if f != NONE && (m.uv[e] != m.uv[next(f)] || m.uv[next(e)] != m.uv[f]) { return .None }
+            }
+        }
+        let h = m.xyz[3u64*v.to_u64()+axis%3].to_f64()
+        for w in [a,b] {
+            let z = m.xyz[3u64*w.to_u64()+axis%3].to_f64()
+            if z > h { high = std.f64.max(high,upper(z,-h)) }
+            if z < h { low = std.f64.max(low,upper(h,-z)) }
+        }
+    }
+    if !constraints.is_empty() &&
+        (constraints.len() != 2 || !straight(m.xyz,v,constraints[0],constraints[1])) { return .None }
+    let bound = upper(high,low)
+    if common && bound > 0.0 { bound = std.f64.min(bound,slab(m,fan,l.axis[fan[0]/3]%3)) }
+    if bound > limit { return .None }
+    for c in fan {
+        for k in [next(c),prev(c)] {
+            let t = ids[k]
+            if !constraints.is_empty() && !constraints.contains(t) { continue }
+            if can_move(m,l,fan,v,t) {
+                let uv = if m.uv.is_empty() { 0u32 } else { m.uv[k] }
+                return .Some(Move { target: t, uv: uv, bound: bound })
+            }
+        }
+    }
+    .None
+}
+
+priv fn rebuild(mut level: Level, choices: [Option<Move>]) {
+    let out = Mesh {}
+    let source = Vec.new<u32>()
+    let m = level.mesh
+    let ids = m.indices
+    let remap = Vec.filled<u64>(choices.len(), NONE)
+    for i in 0u64..level.source.len() {
+        let skip = false
+        for c in 3u64*i..3u64*i+3 {
+            if choices[ids[c].to_u64()] is .Some(step) {
+                if step.target == ids[next(c)] || step.target == ids[prev(c)] { skip = true }
+            }
+        }
+        if skip { continue }
+        for c in 3u64*i..3u64*i+3 {
+            let j = ids[c].to_u64()
+            let uv = if m.uv.is_empty() { 0u32 } else { m.uv[c] }
+            if choices[j] is .Some(step) { j = step.target.to_u64(); uv = step.uv }
+            if remap[j] == NONE {
+                remap[j] = out.xyz.len()/3
+                for k in 0u64..3 { out.xyz.push(m.xyz[3*j+k]) }
+            }
+            out.indices.push(remap[j].to_u32())
+            if !m.uv.is_empty() { out.uv.push(uv) }
+        }
+        if !m.materials.is_empty() { out.materials.push(m.materials[i]) }
+        source.push(level.source[i])
+    }
+    level.mesh = move out
+    level.source = move source
+}
+
+/// One level from the original mesh. The budget is for both directed distances.
+pub fn reduce(mesh: Mesh, limit_m: f64) -> Level fails { Problem } {
+    validate(mesh,limit_m)?
+    let level = Level { mesh: mesh.clone(), source: [], error_m: 0.0 }
+    for i in 0u64..mesh.indices.len()/3 { level.source.push(i.to_u32()) }
+    loop {
+        let l = links(level.mesh)?
+        let n = l.start.len()-1
+        let choices = Vec.filled<Option<Move>>(n,.None)
+        let used = Vec.filled<bool>(n,false)
+        let changed = false
+        let total = level.error_m
+        // Disjoint vertex stars in one round: take their maximum, then add
+        // bounds across rounds by the triangle inequality.
+        for v in 0u64..n {
+            let fan = l.corners[l.start[v]..l.start[v+1]]
+            if used[v] || fan.is_empty() { continue }
+            let .Some(step) = candidate(level.mesh,l,fan,used,limit_m) else { continue }
+            let bound = upper(level.error_m,step.bound)
+            if bound > limit_m { continue }
+            total = std.f64.max(total,bound)
+            changed = true
+            choices[v] = .Some(step)
+            used[v] = true
+            for c in fan {
+                used[level.mesh.indices[next(c)].to_u64()] = true
+                used[level.mesh.indices[prev(c)].to_u64()] = true
+            }
+        }
+        if !changed { return move level }
+        rebuild(mut level,choices)
+        level.error_m = total
+    }
+}

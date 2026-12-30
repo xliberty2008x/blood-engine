@@ -1,0 +1,180 @@
+namespace simplify
+
+fn grid(n: u32) -> Mesh {
+    let mesh = Mesh {}
+    for y in 0u32..n+1 {
+        for x in 0u32..n+1 {
+            mesh.xyz.push(x.to_f32()/n.to_f32())
+            mesh.xyz.push(y.to_f32()/n.to_f32())
+            mesh.xyz.push(0.0)
+            if x < n && y < n {
+                let i = y*(n+1)+x
+                for k in [i, i+1, i+n+2, i, i+n+2, i+n+1] { mesh.indices.push(k) }
+            }
+        }
+    }
+    mesh
+}
+
+test "simplify: 20000 planar triangles become two at zero metres" {
+    let m = grid(100)
+    assert m.indices.len() == 60000
+    let level = reduce(m, 0.0)?
+    assert level.mesh.indices.len() == 6
+    assert level.mesh.xyz.len() == 12
+    assert level.error_m == 0.0
+}
+
+priv fn cube(n: u32) -> Mesh {
+    let m = Mesh {}
+    let k = n+1
+    for z in 0u32..k {
+        for y in 0u32..k {
+            for x in 0u32..k {
+                for u in [x,y,z] { m.xyz.push(u.to_f32()/n.to_f32()) }
+            }
+        }
+    }
+    // Shared lattice vertices, local u cross v points along the positive axis.
+    let strides = [1u32,k,k*k]
+    for side in 0u64..6 {
+        let axis = side%3
+        let u = strides[(axis+1)%3]
+        let v = strides[(axis+2)%3]
+        let base = if side < 3 { 0u32 } else { n*strides[axis] }
+        for i in 0u32..n {
+            for j in 0u32..n {
+                let a = base+i*u+j*v
+                let b = if side < 3 { a+v } else { a+u }
+                let d = if side < 3 { a+u } else { a+v }
+                for t in [a,b,a+u+v,a,a+u+v,d] { m.indices.push(t) }
+                m.materials.push(side.to_u32())
+                m.materials.push(side.to_u32())
+            }
+        }
+    }
+    m
+}
+
+test "simplify: a closed cube retains six sharp unit squares and outward winding" {
+    let m = cube(10)
+    assert m.indices.len() == 3600
+    let level = reduce(m,0.0)?
+    let out = level.mesh
+    assert out.indices.len() == 36
+    assert out.xyz.len() == 24
+    assert level.error_m == 0.0
+    let edges = Set.new<u64>()
+    let counts = Vec.filled<u64>(6,0)
+    for i in 0u64..12 {
+        let side = out.materials[i].to_u64()
+        assert side == m.materials[level.source[i].to_u64()].to_u64()
+        counts[side] += 1
+        let signed_area2 = 0.0f32
+        let axis = side%3
+        let u = (axis+1)%3
+        let v = (axis+2)%3
+        for k in 0u64..3 {
+            let a = out.indices[3*i+k].to_u64()
+            let b = out.indices[3*i+(k+1)%3].to_u64()
+            assert edges.insert(8*a+b)
+            assert out.xyz[3*a+axis] == (side/3).to_f32()
+            signed_area2 += out.xyz[3*a+u]*out.xyz[3*b+v]-out.xyz[3*b+u]*out.xyz[3*a+v]
+        }
+        assert signed_area2 == (if side < 3 { -1.0f32 } else { 1.0f32 })
+    }
+    for e in edges.items_view() { assert edges.contains(e%8*8+e/8) }
+    for count in counts { assert count == 2 }
+}
+
+test "simplify: crossing material and UV boundaries, exact repeats" {
+    let m = grid(4)
+    // A vertical UV cut and a horizontal change of material.
+    for f in 0u64..32 {
+        m.materials.push((f/16).to_u32())
+        for j in 0u64..3 { m.uv.push(m.indices[3*f+j]+(if f%8 >= 2 { 25u32 } else { 0u32 })) }
+    }
+    let a = reduce(m,0.0)?
+    let b = reduce(m,0.0)?
+    assert a.mesh.indices.len() < m.indices.len()
+    assert a.error_m.to_bits() == b.error_m.to_bits()
+    assert a.mesh.indices == b.mesh.indices && a.source == b.source
+    assert a.mesh.materials == b.mesh.materials && a.mesh.uv == b.mesh.uv
+    assert a.mesh.xyz.len() == b.mesh.xyz.len()
+    for i in 0u64..a.mesh.xyz.len() { assert a.mesh.xyz[i].to_bits() == b.mesh.xyz[i].to_bits() }
+    let seen = Vec.filled<bool>(50,false)
+    for f in 0u64..a.source.len() {
+        let old = a.source[f].to_u64()
+        let mat = a.mesh.materials[f]
+        assert m.materials[old] == mat
+        for c in 3u64*f..3u64*f+3 {
+            let v = a.mesh.indices[c].to_u64()
+            let x = a.mesh.xyz[3*v]
+            let y = a.mesh.xyz[3*v+1]
+            assert (mat == 0 && y <= 0.5) || (mat == 1 && y >= 0.5)
+            let right = old%8 >= 2
+            assert (right && x >= 0.25) || (!right && x <= 0.25)
+            let uv = a.mesh.uv[c]
+            assert uv == (4.0f32*x+20.0f32*y).to_u32()+(if right { 25u32 } else { 0u32 })
+            seen[uv.to_u64()] = true
+        }
+    }
+    for i in 0u64..5 { assert seen[1+5*i] && seen[26+5*i] }
+}
+
+priv fn failure(m: Mesh, limit: f64) -> str {
+    try { let _ = reduce(m,limit)?; "" } catch {
+        e => {
+            assert !e.at.is_empty() && !e.message.is_empty()
+            e.code.clone()
+        }
+    }
+}
+
+test "simplify: malformed geometry and attributes fail at a named location" {
+    let m = grid(1)
+    assert failure(m,-1.0) == "tolerance"
+    assert failure(m,std.f64.NAN) == "tolerance"
+    m.materials.push(1)
+    assert failure(m,0.0) == "count"
+    m.materials.clear()
+    m.uv.push(1)
+    assert failure(m,0.0) == "count"
+    m.uv.clear()
+    m.indices[0] = 42
+    assert failure(m,0.0) == "index"
+    m.indices[0] = 1
+    assert failure(m,0.0) == "area"
+    m.indices.push(0)
+    assert failure(m,0.0) == "triangles"
+    m.xyz[1] = std.f32.INFINITY
+    assert failure(m,0.0) == "number"
+    m.xyz.push(1.0)
+    assert failure(m,0.0) == "positions"
+}
+
+test "simplify: topology violations" {
+    let m = grid(2)
+    m.indices = [0,1,4,0,1,3]
+    assert failure(m,0.0) == "edge"
+    m.indices = [0,1,4,1,0,4]
+    assert failure(m,0.0) == "duplicate"
+    m.indices = [0,1,4,4,5,8]
+    assert failure(m,0.0) == "vertex"
+}
+
+test "simplify: an exactly tilted plane and its sloping edges collapse losslessly" {
+    let m = grid(8)
+    for v in 0u64..m.xyz.len()/3 {
+        m.xyz[3*v+2] = -1.0f32+m.xyz[3*v]/4.0f32-m.xyz[3*v+1]/8.0f32
+    }
+    let result = reduce(m,0.0)?
+    assert result.error_m == 0.0
+    assert result.mesh.indices.len() == 6
+    for i in 0u64..4 {
+        let x = result.mesh.xyz[3*i]
+        let y = result.mesh.xyz[3*i+1]
+        assert (x == 0.0 || x == 1.0) && (y == 0.0 || y == 1.0)
+        assert result.mesh.xyz[3*i+2] == -1.0f32+x/4.0f32-y/8.0f32
+    }
+}
