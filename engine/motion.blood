@@ -1,0 +1,263 @@
+/// Where things are at any moment. Each answer depends on the time alone and never on the frame
+/// before, so frame 100 comes out the same by itself and in the middle of a film.
+namespace engine
+
+/// A joint that carries something.
+@derive(Copy, Eq)
+pub struct Hook { actor: u64, joint: u64 }
+
+/// Three numbers at a moment, in the world or counted from a joint.
+@derive(Copy)
+struct Stop { t: f64, v: [f64; 3], on: Option<Hook> }
+
+/// The way of one thing. Each list has at least one stop, except `target`, which a model has not.
+pub struct Track {
+    pub id: str
+    smooth: bool = false
+    along: bool = false
+    at: Vec<Stop> = []
+    turn: Vec<Stop> = []
+    target: Vec<Stop> = []
+}
+
+pub struct Motion {
+    pub bodies: Vec<Body> = []
+    pub actors: Vec<Actor> = []
+    pub tracks: Vec<Track> = []
+}
+
+/// The last stop at or before `t`, and the share of the way from it to the next one.
+priv fn seek(s: [Stop], t: f64) -> (u64, f64) {
+    let i = 0u64
+    while i + 1 < s.len() && s[i + 1].t <= t { i += 1 }
+    if i + 1 >= s.len() || t <= s[i].t { return (i, 0.0) }
+    (i, (t - s[i].t) / (s[i + 1].t - s[i].t))
+}
+
+priv fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (x, y, z) = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    std.f64.sqrt(x * x + y * y + z * z)
+}
+
+/// Speed through stop `i`. How fast is the harmonic mean of both sides after Fritsch and Butland, and
+/// the direction lies halfway between them. It is zero at the ends, beside a stretch that stands and
+/// where the way turns back, so on a straight line the path never runs past a stop.
+priv fn slope(s: [Stop], i: u64) -> [f64; 3] {
+    let out = [0.0f64; 3]
+    if i == 0 || i + 1 >= s.len() || s[i - 1].on != s[i].on || s[i + 1].on != s[i].on { return out }
+    let (before, after) = (s[i].t - s[i - 1].t, s[i + 1].t - s[i].t)
+    let (a, b) = (apart(s[i - 1].v, s[i].v), apart(s[i].v, s[i + 1].v))
+    if !(a > 0.0 && b > 0.0) { return out }
+    let (u, v) = (2.0 * after + before, after + 2.0 * before)
+    let speed = (u + v) / (u * before / a + v * after / b)
+    for k in 0u64..3 { out[k] = speed * 0.5 * ((s[i].v[k] - s[i - 1].v[k]) / a + (s[i + 1].v[k] - s[i].v[k]) / b) }
+    out
+}
+
+priv fn ease(u: f64) -> f64 { u * u * (3.0 - 2.0 * u) }
+
+/// The numbers at share `u` between stop `i` and the next one, both counted from the same place.
+priv fn between(s: [Stop], i: u64, u: f64, smooth: bool) -> [f64; 3] {
+    let out = s[i].v
+    if i + 1 >= s.len() || u == 0.0 { return out }
+    let h = s[i + 1].t - s[i].t
+    let (p, q) = if smooth { (slope(s, i), slope(s, i + 1)) } else { ([0.0f64; 3], [0.0f64; 3]) }
+    for k in 0u64..3 {
+        let (a, b) = (s[i].v[k], s[i + 1].v[k])
+        out[k] = if smooth { a + (b - a) * ease(u) + h * u * (1.0 - u) * ((1.0 - u) * p[k] - u * q[k]) } else { a * (1.0 - u) + b * u }
+    }
+    out
+}
+
+/// How fast a smooth path goes at share `u` after stop `i`, over the time of the whole stretch.
+priv fn pace(s: [Stop], i: u64, u: f64) -> [f64; 3] {
+    let h = s[i + 1].t - s[i].t
+    let (p, q) = (slope(s, i), slope(s, i + 1))
+    let out = [0.0f64; 3]
+    for k in 0u64..3 {
+        out[k] = 6.0 * u * (1.0 - u) * (s[i + 1].v[k] - s[i].v[k]) + h * ((1.0 - u) * (1.0 - 3.0 * u) * p[k] + u * (3.0 * u - 2.0) * q[k])
+    }
+    out
+}
+
+priv fn point(v: [f64; 3]) -> bloodshot.V3 { bloodshot.v3(v[0].to_f32(), v[1].to_f32(), v[2].to_f32()) }
+
+/// The place at `t`. Between a stop in the world and one on a joint it goes straight from the one to
+/// the other, wherever the joint is by then.
+priv fn Motion.spot(m: Motion, s: [Stop], smooth: bool, t: f64) -> bloodshot.V3 {
+    let (i, u) = seek(s, t)
+    if u == 0.0 || s[i].on == s[i + 1].on { return m.out(s[i].on, between(s, i, u, smooth), t) }
+    let w = (if smooth { ease(u) } else { u }).to_f32()
+    m.out(s[i].on, s[i].v, t).mul(1.0 - w).add(m.out(s[i + 1].on, s[i + 1].v, t).mul(w))
+}
+
+priv fn Motion.out(m: Motion, on: Option<Hook>, v: [f64; 3], t: f64) -> bloodshot.V3 {
+    if on is .Some(h) { m.hook(h, t).point(point(v)) } else { point(v) }
+}
+
+/// Where a joint is in the world.
+fn Motion.hook(m: Motion, h: Hook, t: f64) -> bloodshot.Transform3D {
+    let actor = m.actors[h.actor]
+    m.place(actor.track, t).compose(m.bodies[actor.body].joint(m.row(h.actor, t), h.joint, actor.scale))
+}
+
+/// The turn at `t`, without a place.
+priv fn Motion.facing(m: Motion, s: [Stop], smooth: bool, t: f64) -> bloodshot.Transform3D {
+    let (i, u) = seek(s, t)
+    if u == 0.0 || s[i].on == s[i + 1].on { return m.turned(s[i].on, between(s, i, u, smooth), t) }
+    let row = [0.0f32; 10]
+    let (a, b) = (turn_key(m.turned(s[i].on, s[i].v, t)), turn_key(m.turned(s[i + 1].on, s[i + 1].v, t)))
+    let _ = rig.mix(a, b, (if smooth { ease(u) } else { u }).to_f32(), mut row)
+    bloodshot.Transform3D.quaternion(bloodshot.v3(row[3], row[4], row[5]), row[6])
+}
+
+priv fn Motion.turned(m: Motion, on: Option<Hook>, v: [f64; 3], t: f64) -> bloodshot.Transform3D {
+    let turn = placement([], v)
+    let .Some(h) = on else { return turn }
+    let base = m.hook(h, t)
+    base.origin = bloodshot.v3(0.0, 0.0, 0.0)
+    base.compose(turn)
+}
+
+/// A turn as one row of keys, with its quaternion from the largest part, which never loses digits.
+priv fn turn_key(t: bloodshot.Transform3D) -> [f32; 10] {
+    let (a, b, c) = (t.x.x, t.y.y, t.z.z)
+    let q = [0.0f32; 4]
+    if a + b + c > 0.0 { q = [t.y.z - t.z.y, t.z.x - t.x.z, t.x.y - t.y.x, 1.0 + a + b + c] }
+    else if a > b && a > c { q = [1.0 + a - b - c, t.x.y + t.y.x, t.z.x + t.x.z, t.y.z - t.z.y] }
+    else if b > c { q = [t.x.y + t.y.x, 1.0 + b - a - c, t.y.z + t.z.y, t.z.x - t.x.z] }
+    else { q = [t.z.x + t.x.z, t.y.z + t.z.y, 1.0 + c - a - b, t.x.y - t.y.x] }
+    let k = 1.0 / std.f32.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
+    [0.0f32, 0.0, 0.0, q[0] * k, q[1] * k, q[2] * k, q[3] * k, 1.0, 1.0, 1.0]
+}
+
+/// Direction of travel over the level plane at share `u` after stop `i`, as an angle from +Z towards
+/// +X. None where the thing stands or passes to another joint.
+priv fn Track.course(k: Track, i: u64, u: f64) -> Option<f64> {
+    if i + 1 >= k.at.len() || k.at[i].on != k.at[i + 1].on { return .None }
+    let (a, b) = (k.at[i], k.at[i + 1])
+    let (x, z) = (b.v[0] - a.v[0], b.v[2] - a.v[2])
+    if !(std.f64.sqrt(x * x + z * z) > 0.000001) { return .None }
+    if k.smooth {
+        // At a stop the speed may be zero while the direction is not, so look right beside it.
+        let w = std.num.clamp(u, 0.0001, 0.9999)
+        let v = pace(k.at, i, w)
+        if std.f64.sqrt(v[0] * v[0] + v[2] * v[2]) > 0.000000001 { return .Some(std.f64.atan2(v[0], v[2])) }
+    }
+    .Some(std.f64.atan2(x, z))
+}
+
+/// An angle within half a turn either way.
+fn wrap(a: f64) -> f64 {
+    let full = 2.0 * std.f64.PI
+    a - full * std.f64.floor(a / full + 0.5)
+}
+
+/// How far the path of `track` turns the model. What its clips turn by themselves is part of that
+/// direction, so a turn on the spot and the path do not add up.
+fn Motion.heading(m: Motion, track: u64, t: f64) -> f64 {
+    let k = m.tracks[track]
+    let (i, u) = seek(k.at, t)
+    let waits = t < k.at[0].t
+    if !waits && k.course(i, u) is .Some(way) { return way - m.swing(track, t).yaw }
+    let before: Option<(f64, f64)> = .None
+    for j in 0..i { if k.course(j, 1.0) is .Some(way) { before = .Some((k.at[j + 1].t, way - m.swing(track, k.at[j + 1].t).yaw)) } }
+    let after: Option<(f64, f64)> = .None
+    for j in (if waits { 0 } else { i + 1 })..k.at.len() {
+        if after.is_none() && k.course(j, 0.0) is .Some(way) { after = .Some((k.at[j].t, way - m.swing(track, k.at[j].t).yaw)) }
+    }
+    match (before, after) {
+        (.Some(a), .Some(b)) => {
+            let u = std.num.clamp((t - a.0) / (b.0 - a.0), 0.0, 1.0)
+            a.1 + wrap(b.1 - a.1) * (if k.smooth { ease(u) } else { u })
+        }
+        (.Some(a), .None) => a.1
+        (.None, .Some(b)) => b.1
+        (.None, .None) => 0.0
+    }
+}
+
+/// Where a thing stands at `t`: its path, its turn, and what its clips have moved it by.
+pub fn Motion.place(m: Motion, track: u64, t: f64) -> bloodshot.Transform3D {
+    let k = m.tracks[track]
+    let place = m.facing(k.turn, k.smooth, t)
+    if k.along { place = place.rotated_about(bloodshot.v3(0.0, 1.0, 0.0), m.heading(track, t).to_f32()) }
+    place.origin = m.spot(k.at, k.smooth, t)
+    if m.actor_on(track) is .Some(a) { place = place.compose(m.frame(a, m.actors[a].cue(t), t).transform(m.actors[a].scale)) }
+    place
+}
+
+/// Metres of path between two moments. Curves are measured in 32 straight steps for each stretch.
+fn Motion.gone(m: Motion, track: u64, from: f64, to: f64) -> f64 {
+    let k = m.tracks[track]
+    let sum = 0.0f64
+    for i in 0..k.at.len() - 1 {
+        let (a, b) = (k.at[i].t, k.at[i + 1].t)
+        let (lo, hi) = (std.num.max(from, a), std.num.min(to, b))
+        if !(hi > lo) || k.at[i].on != k.at[i + 1].on { continue }
+        let steps = if k.smooth { 32u64 } else { 1u64 }
+        let last = between(k.at, i, (lo - a) / (b - a), k.smooth)
+        for j in 1u64..=steps {
+            let u = (lo - a + (hi - lo) * j.to_f64() / steps.to_f64()) / (b - a)
+            let next = between(k.at, i, u, k.smooth)
+            sum += apart(last, next)
+            last = next
+        }
+    }
+    sum
+}
+
+/// How long a thing has stood by `t`, counted from `from` at the earliest.
+fn Motion.stood(m: Motion, track: u64, from: f64, t: f64) -> f64 {
+    let s = m.tracks[track].at
+    let since = from
+    for i in 0..s.len() - 1 {
+        if s[i].t < t && s[i + 1].t > from && s[i].on == s[i + 1].on && s[i].v != s[i + 1].v { since = std.num.min(t, s[i + 1].t) }
+    }
+    t - since
+}
+
+pub fn Motion.track(m: Motion, id: str) -> Option<u64> {
+    for i in 0..m.tracks.len() { if m.tracks[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn Motion.actor_on(m: Motion, track: u64) -> Option<u64> {
+    for i in 0..m.actors.len() { if m.actors[i].track == track { return .Some(i) } }
+    .None
+}
+
+priv fn Motion.swing(m: Motion, track: u64, t: f64) -> Shift {
+    if m.actor_on(track) is .Some(a) { m.reached(a, m.actors[a].cue(t), t) } else { Shift {} }
+}
+
+priv fn list(v: bloodshot.V3) -> Vec<f64> { [v.x.to_f64(), v.y.to_f64(), v.z.to_f64()] }
+
+pub fn Motion.camera(m: Motion, c: CameraDoc, t: f64) -> CameraDoc {
+    let .Some(i) = m.track(c.id) else { return c.clone() }
+    let k = m.tracks[i]
+    CameraDoc {
+        eye: if k.at.len() > 0 { list(m.spot(k.at, k.smooth, t)) } else { c.eye.clone() }
+        target: if k.target.len() > 0 { list(m.spot(k.target, k.smooth, t)) } else { c.target.clone() }
+        ..c.clone()
+    }
+}
+
+pub fn Motion.lamp(m: Motion, l: LightDoc, t: f64) -> LightDoc {
+    let .Some(i) = m.track(l.id) else { return l.clone() }
+    let k = m.tracks[i]
+    let out = l.clone()
+    if k.at.len() > 0 { out.at = list(m.spot(k.at, k.smooth, t)) }
+    if k.target.len() > 0 && out.kind is .Area { size, .. } {
+        out.kind = .Area { size: size.clone(), target: list(m.spot(k.target, k.smooth, t)) }
+    }
+    out
+}
+
+/// The scene with its cameras and lamps where they are at `t`, as if they never moved.
+pub fn Motion.freeze(m: Motion, d: SceneDoc, t: f64) -> SceneDoc {
+    let out = d.clone()
+    for i in 0..d.cameras.len() { out.cameras[i] = m.camera(d.cameras[i], t) }
+    for i in 0..d.lights.len() { out.lights[i] = m.lamp(d.lights[i], t) }
+    out
+}

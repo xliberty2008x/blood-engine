@@ -124,7 +124,7 @@ test "engine: a sign in two colours glows in both" {
     }
 }
 
-priv struct Trial { scene: str, samples: u64 = 16, seed: u64 = 1 }
+struct Trial { scene: str, samples: u64 = 16, seed: u64 = 1 }
 
 /// The pixels of the first camera's frame.
 priv fn Trial.shoot(t: Trial, name: str) -> Vec<u8>
@@ -135,7 +135,7 @@ needs { std.sys.Fs, std.sys.Env, std.sys.Process, bloodshot.Host, ui.WindowHost 
 }
 
 /// The file's name holds the process, so two runs of these tests do not share it.
-priv fn World.shoot(w: World, d: SceneDoc, t: Trial, name: str) -> Vec<u8>
+fn World.shoot(w: World, d: SceneDoc, t: Trial, name: str) -> Vec<u8>
 needs { std.sys.Fs, std.sys.Env, std.sys.Process, bloodshot.Host, ui.WindowHost } fails { bloodshot.Error, std.sys.IoError } {
     let path = std.path.join(std.sys.temp_dir(), "blood-engine-${std.sys.Process.pid()}-$name.png")
     defer { std.sys.Fs.remove(path) ?? () }

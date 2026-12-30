@@ -2,7 +2,13 @@ namespace rigglb
 
 // by_node[node id] and slot[skin joint index] address the same output palette.
 // A non-joint on the path to a joint must remain a static identity.
-struct Order { by_node: Vec<u64>, slot: Vec<u64>, bridge: Vec<bool> }
+struct Order {
+    by_node: Vec<u64>
+    slot: Vec<u64>
+    bridge: Vec<bool>
+    /// Nodes between a joint and a mesh that hangs on it. The mesh keeps the place that they give it.
+    hung: Vec<bool>
+}
 
 fn check_key(key: [f32], at: str) fails { Problem } {
     for v in key {
@@ -131,5 +137,5 @@ fn skeleton(doc: Document, bin: [u8], skin: u64, mut model: Model) -> Order fail
         }
         if !covered[joint] { fail issue("root","skins[$skin]","select a common ancestor of all joints") }
     }
-    Order { by_node, slot, bridge }
+    Order { by_node, slot, bridge, hung: Vec.filled(size,false) }
 }

@@ -91,6 +91,14 @@ test "engine: a command with a wrong value is refused, not guessed" {
     assert parse_args(["render", "s.json", "--out"]).is_none()
 }
 
+test "engine: a moment is given in seconds or as a frame and its rate" {
+    for (text, t) in [("0", 0.0f64), ("1.5", 1.5f64), ("50/30", 50.0f64 / 30.0f64), ("36000", 36000.0f64)] {
+        let .Some(a) = parse_args(["check", "s.json", "--time", text.clone()]) else { assert false; return }
+        assert a.time == t
+    }
+    for bad in ["", "-1", "soon", "1/0", "1/-2", "1/2/3", "36001", "nan", "inf"] { assert parse_args(["check", "s.json", "--time", bad.clone()]).is_none() }
+}
+
 test "engine: a star matches any run of characters" {
     assert glob("*", "")
     assert glob("*__w", "desk__w")

@@ -87,3 +87,18 @@ test "rigglb: meshes that the skeleton does not carry are named and not read" {
     let two=read(triangle_bytes(other),0)?
     assert two.surfaces.len()==1 && two.apart.len()==1 && two.apart[0]=="twin"
 }
+
+test "rigglb: a hanging mesh that moves by itself is refused, one that is only written down is read" {
+    // The first channel of the file turns the child joint. Here it takes hold of the eye instead,
+    // which stands a quarter turn around Z: the second key of the file is a half turn.
+    let eye="{\"name\":\"eye\",\"mesh\":1,\"rotation\":[0,0,1,0]}"
+    let doc=hanging("child",eye)
+    assert doc.contains("\"node\":0,\"path\":\"rotation\"")
+    let own=doc.replace("\"node\":0,\"path\":\"rotation\"","\"node\":3,\"path\":\"rotation\"")
+    assert rejection(triangle_bytes(own))=="ancestor"
+    // The same turn at every key, with the other sign, is what the node says already.
+    let still=triangle_with_keys(own,[0.0f32,1.0, 1.0,0.0,0.0, 1.0,2.0,0.0, 0.0,0.0,-1.0,0.0, 0.0,0.0,1.0,0.0])
+    assert read(still,0)?.surfaces.len()==2
+    let ring=hanging("child","{\"mesh\":1},{\"children\":[5]},{\"mesh\":1,\"children\":[4]}")
+    assert rejection(triangle_bytes(ring))=="cycle"
+}

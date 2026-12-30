@@ -97,6 +97,21 @@ priv fn between(b: [u8], track: Track, t: f64, dest: u64, mut keys: Vec<f32>) {
     }
 }
 
+/// Does a channel ever take a node away from the place that the node itself gives?
+priv fn strays(doc: Document, bin: [u8], node: Node, a: Animation, c: Channel, at: str) -> bool fails { Problem } {
+    let own=if c.target.path=="translation" { node.translation.clone() } else if c.target.path=="rotation" { node.rotation.clone() } else { node.scale.clone() }
+    if c.sampler>=a.samplers.len() { fail issue("sampler",at,"missing animation sampler") }
+    let values=span(doc,a.samplers[c.sampler].output,if own.len()==4 {"VEC4"} else {"VEC3"},own.len(),c.target.path)?
+    for i in 0u64..values.count {
+        // A quaternion and its opposite are the same turn.
+        let dot=0.0f32
+        for j in 0u64..own.len() { dot+=values.number(bin,i,j)*own[j] }
+        let sign=if own.len()==4 && dot<0.0f32 {-1.0f32} else {1.0f32}
+        for j in 0u64..own.len() { if !(std.f32.abs(sign*values.number(bin,i,j)-own[j])<0.0001f32) { return true } }
+    }
+    false
+}
+
 fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32]) -> Clip fails { Problem } {
     let a=doc.animations[index]
     let clip=Clip { name: a.name.clone() }
@@ -112,7 +127,12 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
         if node>=order.by_node.len() { fail issue("target",at,"unknown animation node") }
         if order.bridge[node] { fail issue("ancestor",at,"include the animated ancestor in the skin") }
         let joint=order.by_node[node]
-        if joint==n { continue }
+        if joint==n {
+            if order.hung[node] && strays(doc,bin,doc.nodes[node],a,c,at)? {
+                fail issue("ancestor",at,"the mesh on this node moves against its joint: give it a joint of its own")
+            }
+            continue
+        }
         let path=c.target.path
         if path!="translation" && path!="rotation" && path!="scale" {
             fail issue("target",at,"expected translation, rotation or scale")
@@ -189,7 +209,7 @@ pub fn read(data: [u8], skin: u64) -> Model fails { Problem } {
     let bin=data[start..data.len()]
     let model=Model {}
     let order=skeleton(doc,bin,skin,mut model)?
-    geometry(doc,bin,skin,order,mut model)?
+    geometry(doc,bin,skin,mut order,mut model)?
     for i in 0u64..doc.animations.len() {
         let clip=extract_clip(doc,bin,i,order,model.rest)?
         if clip.times.len()!=0 { model.clips.push(clip) }

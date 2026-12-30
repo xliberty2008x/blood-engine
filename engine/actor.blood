@@ -1,0 +1,239 @@
+/// Models with a skeleton: what their clips do to them at any moment. The file is read by `rigglb`
+/// and the pose is worked out by `rig`. Here is only which clip plays, and where it leaves the model.
+namespace engine
+
+/// A file with a skeleton, read once however many models use it.
+pub struct Body {
+    pub model: rigglb.Model
+    ticks: Vec<Vec<u64>> = []
+    /// Height of the file's own shape, in its metres.
+    pub tall: f64 = 0.0
+    /// What the feet say about each clip, for those that hold the ground somewhere in the scene.
+    pub strides: Vec<Option<Stride>> = []
+}
+
+/// A turn over the level plane and a move along it: what a clip may hand over to the model.
+@derive(Copy)
+struct Shift { yaw: f64 = 0.0, x: f64 = 0.0, z: f64 = 0.0 }
+
+pub struct Actor {
+    pub id: str
+    body: u64
+    /// Its own row in `Motion.tracks`.
+    track: u64
+    scale: f64
+    cues: Vec<Cue> = []
+}
+
+@derive(Copy)
+struct Cue {
+    clip: u64
+    from: f64
+    blend: f64
+    start: f64
+    speed: f64
+    repeat: bool
+    sync: bool
+    grip: bool
+    keep: bool
+    /// What the cues before this one have moved the model by.
+    base: Shift = Shift {}
+}
+
+/// A microsecond is finer than the steps of a 32-bit second at any length a clip has.
+const TICKS: u64 = 1000000
+
+fn Shift.after(a: Shift, b: Shift) -> Shift {
+    let (s, c) = (std.f64.sin(a.yaw), std.f64.cos(a.yaw))
+    Shift { yaw: wrap(a.yaw + b.yaw), x: a.x + b.x * c + b.z * s, z: a.z - b.x * s + b.z * c }
+}
+
+fn Shift.back(a: Shift) -> Shift {
+    let (s, c) = (std.f64.sin(a.yaw), std.f64.cos(a.yaw))
+    Shift { yaw: -a.yaw, x: -a.x * c + a.z * s, z: -a.x * s - a.z * c }
+}
+
+fn Shift.times(a: Shift, n: u64) -> Shift {
+    let (out, power, left) = (Shift {}, a, n)
+    while left > 0 {
+        if left % 2 == 1 { out = out.after(power) }
+        power = power.after(power)
+        left /= 2
+    }
+    out
+}
+
+fn Shift.transform(a: Shift, scale: f64) -> bloodshot.Transform3D {
+    let t = bloodshot.Transform3D {}
+    if a.yaw != 0.0 { t = t.rotated_about(bloodshot.v3(0.0, 1.0, 0.0), a.yaw.to_f32()) }
+    t.origin = bloodshot.v3((a.x * scale).to_f32(), 0.0, (a.z * scale).to_f32())
+    t
+}
+
+pub fn Body.new(move model: rigglb.Model) -> Body fails { rigglb.Problem } {
+    let b = Body { model }
+    for c in b.model.clips { b.ticks.push(c.ticks(TICKS)?); b.strides.push(.None) }
+    let (low, high) = (1.0e30f32, -1.0e30f32)
+    for i in 0..b.model.vertices.len() / 14 {
+        low = std.num.min(low, b.model.vertices[14 * i + 1])
+        high = std.num.max(high, b.model.vertices[14 * i + 1])
+    }
+    b.tall = (high - low).to_f64()
+    b
+}
+
+/// Seconds from the first key of a clip to its last.
+fn Body.length(b: Body, clip: u64) -> f64 {
+    let t = b.model.clips[clip].times
+    t[t.len() - 1].to_f64() - t[0].to_f64()
+}
+
+/// The pose `at` seconds after the first key: ten numbers per joint.
+fn Body.sample(b: Body, clip: u64, at: f64) -> Vec<f32> {
+    let c = b.model.clips[clip]
+    let n = b.model.rest.len()
+    let (pair, share) = ([0u64; 2], [0.0f32; 1])
+    let _ = rig.cursor(b.ticks[clip], b.ticks[clip][0] + (at * TICKS.to_f64() + 0.5).to_u64(), mut pair, mut share)
+    let row: Vec<f32> = Vec.filled(n, 0.0)
+    if rig.mix(c.keys[pair[0] * n..pair[0] * n + n], c.keys[pair[1] * n..pair[1] * n + n], share[0], mut row) != 1 { return b.model.rest.clone() }
+    row
+}
+
+/// What the root of the skeleton does over the level plane from the first key to `at`.
+fn Body.drift(b: Body, clip: u64, at: f64) -> Shift {
+    let a = b.sample(clip, 0.0)
+    let c = b.sample(clip, at)
+    // The turn from one to the other, and of it only the part around the vertical.
+    let y = c[4] * a[6] - c[6] * a[4] + c[3] * a[5] - c[5] * a[3]
+    let w = c[6] * a[6] + c[3] * a[3] + c[4] * a[4] + c[5] * a[5]
+    let turned = Shift { yaw: if y == 0.0 && w == 0.0 { 0.0 } else { wrap(2.0 * std.f64.atan2(y.to_f64(), w.to_f64())) } }
+    let was = turned.after(Shift { x: a[0].to_f64(), z: a[2].to_f64() })
+    Shift { yaw: turned.yaw, x: c[0].to_f64() - was.x, z: c[2].to_f64() - was.z }
+}
+
+/// Place of a joint in a pose, in metres of the scene, from the model's own origin.
+fn Body.joint(b: Body, row: [f32], joint: u64, scale: f64) -> bloodshot.Transform3D {
+    let m = b.pose(row).0
+    let j = 12 * joint
+    let k = scale.to_f32()
+    bloodshot.Transform3D {
+        x: bloodshot.v3(m[j], m[j + 4], m[j + 8]), y: bloodshot.v3(m[j + 1], m[j + 5], m[j + 9]), z: bloodshot.v3(m[j + 2], m[j + 6], m[j + 10])
+        origin: bloodshot.v3(m[j + 3], m[j + 7], m[j + 11]).mul(k)
+    }
+}
+
+/// Matrices of the joints, and the ones that carry the skin. Both are 3x4 by rows.
+fn Body.pose(b: Body, row: [f32]) -> (Vec<f32>, Vec<f32>) {
+    let n = b.model.parents.len() * 12
+    let (world, palette): (Vec<f32>, Vec<f32>) = (Vec.filled(n, 0.0), Vec.filled(n, 0.0))
+    let _ = rig.pose(b.model.parents, b.model.bind, row, 0, 0, 0.0f32, mut world, mut palette)
+    (world, palette)
+}
+
+/// The clip that plays at `t`: the last one that has taken over.
+fn Actor.cue(a: Actor, t: f64) -> u64 {
+    let i = 0u64
+    while i + 1 < a.cues.len() && a.cues[i + 1].from <= t { i += 1 }
+    i
+}
+
+/// Seconds since the first key of cue `i`, and how many times it has run through by then.
+fn Motion.clock(m: Motion, actor: u64, i: u64, t: f64) -> (f64, u64) {
+    let a = m.actors[actor]
+    let q = a.cues[i]
+    let b = m.bodies[a.body]
+    let long = b.length(q.clip)
+    if !(long > 0.0) { return (0.0, 0) }
+    let begin = if q.sync && i > 0 { m.clock(actor, i - 1, q.from).0 / std.num.max(b.length(a.cues[i - 1].clip), 0.000001) * long } else { q.start }
+    if q.grip && b.strides[q.clip] is .Some(s) && s.total() > 0.0 {
+        let way = s.gone(begin) + m.gone(a.track, q.from, t) / a.scale
+        let loops = if q.repeat { std.f64.floor(way / s.total()) } else { 0.0 }
+        // Where the clip stands, time goes on: a body leans before the first step and settles after
+        // the last one.
+        let (first, last) = s.when(std.num.clamp(way - loops * s.total(), 0.0, s.total()))
+        let since = if loops > 0.0 { first } else { std.num.max(first, begin) }
+        return (std.num.min(since + m.stood(a.track, q.from, t) * q.speed, last), loops.to_u64())
+    }
+    let x = begin + std.num.max(t - q.from, 0.0) * q.speed
+    if !q.repeat { return (std.num.min(x, long), 0) }
+    let n = std.f64.floor(x / long)
+    (std.num.clamp(x - n * long, 0.0, long), n.to_u64())
+}
+
+/// Where the model's own frame is while cue `i` plays, from where its path puts it.
+fn Motion.frame(m: Motion, actor: u64, i: u64, t: f64) -> Shift {
+    let a = m.actors[actor]
+    if a.cues.len() == 0 { return Shift {} }
+    let q = a.cues[i]
+    if !q.keep { return q.base }
+    let b = m.bodies[a.body]
+    q.base.after(b.drift(q.clip, b.length(q.clip)).times(m.clock(actor, i, t).1))
+}
+
+/// The same, with what the root has done since: the place that the next cue takes over.
+fn Motion.reached(m: Motion, actor: u64, i: u64, t: f64) -> Shift {
+    let a = m.actors[actor]
+    if a.cues.len() == 0 || !a.cues[i].keep { return m.frame(actor, i, t) }
+    m.frame(actor, i, t).after(m.bodies[a.body].drift(a.cues[i].clip, m.clock(actor, i, t).0))
+}
+
+/// The pose at `t`, ten numbers per joint, in the frame of the clip that plays then.
+pub fn Motion.row(m: Motion, actor: u64, t: f64) -> Vec<f32> {
+    let a = m.actors[actor]
+    let b = m.bodies[a.body]
+    if a.cues.len() == 0 { return b.model.rest.clone() }
+    let now = a.cue(t)
+    let first = now
+    while first > 0 && t < a.cues[first].from + a.cues[first].blend { first -= 1 }
+    let row = b.sample(a.cues[first].clip, m.clock(actor, first, t).0)
+    for i in first + 1..=now {
+        let q = a.cues[i]
+        b.carry(mut row, m.frame(actor, i, t).back().after(m.frame(actor, i - 1, t)))
+        let u = (t - q.from) / q.blend
+        let mixed: Vec<f32> = Vec.filled(row.len(), 0.0)
+        if rig.mix(row, b.sample(q.clip, m.clock(actor, i, t).0), (u * u * (3.0 - 2.0 * u)).to_f32(), mut mixed) == 1 { row = mixed }
+    }
+    row
+}
+
+/// Move the roots of a pose, so that it stands in the world where it stood before its frame moved.
+fn Body.carry(b: Body, mut row: Vec<f32>, s: Shift) {
+    if s.yaw == 0.0 && s.x == 0.0 && s.z == 0.0 { return }
+    let (y, w) = (std.f64.sin(s.yaw * 0.5).to_f32(), std.f64.cos(s.yaw * 0.5).to_f32())
+    for j in 0..b.model.parents.len() {
+        if b.model.parents[j] != -1 { continue }
+        let k = 10 * j
+        let to = s.after(Shift { x: row[k].to_f64(), z: row[k + 2].to_f64() })
+        row[k] = to.x.to_f32()
+        row[k + 2] = to.z.to_f32()
+        let q = [row[k + 3], row[k + 4], row[k + 5], row[k + 6]]
+        row[k + 3] = w * q[0] + y * q[2]
+        row[k + 4] = w * q[1] + y * q[3]
+        row[k + 5] = w * q[2] - y * q[0]
+        row[k + 6] = w * q[3] - y * q[1]
+    }
+}
+
+/// The skin of a pose in the file's own metres.
+fn Body.skin(b: Body, row: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(b.model.vertices.len() / 14 * 6, 0.0)
+    let _ = rig.skin(b.model.vertices, b.pose(row).1, mut out)
+    out
+}
+
+/// The skin at `t`: a place and a normal for every vertex, in metres of the world.
+pub fn Motion.skin(m: Motion, actor: u64, t: f64) -> Vec<f32> {
+    let a = m.actors[actor]
+    let b = m.bodies[a.body]
+    let out = b.skin(m.row(actor, t))
+    let place = m.place(a.track, t)
+    let k = a.scale.to_f32()
+    for i in 0..out.len() / 6 {
+        let j = 6 * i
+        let p = place.point(bloodshot.v3(out[j] * k, out[j + 1] * k, out[j + 2] * k))
+        let n = place.vector(bloodshot.v3(out[j + 3], out[j + 4], out[j + 5]))
+        out[j] = p.x; out[j + 1] = p.y; out[j + 2] = p.z
+        out[j + 3] = n.x; out[j + 4] = n.y; out[j + 5] = n.z
+    }
+    out
+}
