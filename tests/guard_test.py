@@ -23,6 +23,7 @@ BAD = {
     "docs/clip.mp4": ("kind of file", b"\x00"),
     "bench.jpg": ("kind of file", JPEG),
     "docs/photo.jpg": ("Exif", JPEG + b"\xff\xe1\x00\x04ab\xff\xda"),
+    "docs/secrethouse.png": ("private word", PNG + b"\x00\x00\x00\x01IDATx\x00\x00\x00\x00"),
     "docs/shot.png": ("tEXt", PNG + b"\x00\x00\x00\x01tEXtx\x00\x00\x00\x00"),
     "docs/fake.png": ("not a JPEG", b"GIF89a"),
 }

@@ -188,16 +188,21 @@ local function run()
 	end
 	for _, other in MaterialService:GetChildren() do
 		if names[other.Name] and other:GetAttribute("BloodEngine") ~= doc.scene then
-			finding("error", "name_taken", other.Name, "the place has its own material with this name, and parts find theirs by name")
+			finding("error", "name_taken", other.Name, "the place has a material with this name that no build of this scene has made, and parts find theirs by name; remove it or rename the scene")
 		end
 	end
 
-	local files, nodes = {}, {}
+	local files, nodes, held = {}, {}, 0
 	for i, name in doc.files do
 		local gltf, bytes, bin = readGlb(name)
 		files[i] = { gltf = gltf, bytes = bytes, bin = bin }
-		for _, node in gltf.nodes do
+		for _, index in gltf.scenes[(gltf.scene or 0) + 1].nodes do
+			local node = gltf.nodes[index + 1]
+			if nodes[node.name] then
+				finding("error", "duplicate_node", node.name, "two meshes in the GLB files share this name")
+			end
 			nodes[node.name] = { file = files[i], node = node }
+			held += 1
 		end
 	end
 
@@ -236,30 +241,54 @@ local function run()
 		buildLight(row, model)
 	end
 	atMost("missing_pieces", #doc.pieces - built, 0)
+	atMost("extra_meshes", held - #doc.pieces, 0)
 	atMost("missing_triangles", math.abs(doc.triangles - triangles), 0)
 	atMost("size_error_studs", offSize, 0.05)
 	if not report.ok then
 		return
 	end
 
-	-- The new scene is whole. Only now does the old one go.
-	local oldModels, oldVariants = made(workspace, doc.scene), made(MaterialService, doc.scene)
-	for _, variant in variants do
-		variant.Parent = MaterialService
+	-- The new scene is whole. Studio may still refuse a step, so the old one goes last, when
+	-- nothing is left that can fail, and a refused step takes back those before it.
+	local old, light = { made(workspace, doc.scene), made(MaterialService, doc.scene) }, {}
+	local ok, message = pcall(function()
+		if doc.set_lighting then
+			local ambient = Color3.new(doc.ambient[1], doc.ambient[2], doc.ambient[3])
+			for _, row in
+				{
+					{ "LightingStyle", Enum.LightingStyle.Realistic },
+					{ "PrioritizeLightingQuality", true },
+					{ "EnvironmentDiffuseScale", 1 },
+					{ "EnvironmentSpecularScale", 1 },
+					{ "Ambient", ambient },
+					{ "OutdoorAmbient", ambient },
+				}
+			do
+				table.insert(light, { row[1], Lighting[row[1]] })
+				Lighting[row[1]] = row[2]
+			end
+		end
+		for _, variant in variants do
+			variant.Parent = MaterialService
+		end
+		model.Parent = workspace
+	end)
+	if not ok then
+		for _, row in light do
+			pcall(function()
+				Lighting[row[1]] = row[2]
+			end)
+		end
+		for _, variant in variants do
+			variant:Destroy()
+		end
+		model:Destroy()
+		error(message, 0)
 	end
-	model.Parent = workspace
-	for _, old in { oldModels, oldVariants } do
-		for _, instance in old do
+	for _, list in old do
+		for _, instance in list do
 			instance:Destroy()
 		end
-	end
-	if doc.set_lighting then
-		Lighting.LightingStyle = Enum.LightingStyle.Realistic
-		Lighting.PrioritizeLightingQuality = true
-		Lighting.EnvironmentDiffuseScale = 1
-		Lighting.EnvironmentSpecularScale = 1
-		Lighting.Ambient = Color3.new(doc.ambient[1], doc.ambient[2], doc.ambient[3])
-		Lighting.OutdoorAmbient = Lighting.Ambient
 	end
 end
 

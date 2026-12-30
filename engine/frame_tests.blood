@@ -98,6 +98,32 @@ test "engine: a glow has the colour of its surface" {
     }
 }
 
+test "engine: a sign in two colours glows in both" {
+    provide { bloodshot.FilmHost } {
+        let (d, w, _) = built(r##"{"format":"blood.scene/1","name":"sign","materials":[{"id":"sign","glow":1}],
+"objects":[{"id":"sign","shape":{"kind":"box","size":[4,4,0.1]},"material":"sign"}],
+"cameras":[{"id":"front","eye":[0,0,2],"target":[0,0,0],"fov_deg":40}],
+"render":{"width":96,"height":54,"samples":16,"bounces":1}}"##)?
+        let m = bloodshot.Mesh3D {}
+        let color: Vec<bloodshot.V3> = []
+        for (from, c) in [(-2.0f32, bloodshot.v3(0.6, 0.02, 0.02)), (0.0, bloodshot.v3(0.02, 0.02, 0.6))] {
+            let corners = [bloodshot.v3(from, -2.0, 0.0), bloodshot.v3(from + 2.0, -2.0, 0.0), bloodshot.v3(from + 2.0, 2.0, 0.0), bloodshot.v3(from, 2.0, 0.0)]
+            m.push_quad(corners, bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 2.0, v: 4.0 })
+            for _ in 0u64..4 { color.push(c) }
+        }
+        w.parts[0] = Part { id: "sign", look: 0, mesh: m, color }
+        let rgb = w.shoot(d, Trial { scene: "" }, "sign")?
+        let halves: [Vec<u8>; 2] = [[], []]
+        for y in 0u64..54 {
+            halves[0].push_bytes(rgb[y * 96 * 3..(y * 96 + 40) * 3])
+            halves[1].push_bytes(rgb[(y * 96 + 56) * 3..(y * 96 + 96) * 3])
+        }
+        let (left, right) = (mean_light(halves[0]), mean_light(halves[1]))
+        assert left.x > left.z * 3.0
+        assert right.z > right.x * 3.0
+    }
+}
+
 priv struct Trial { scene: str, samples: u64 = 16, seed: u64 = 1 }
 
 /// The pixels of the first camera's frame.
@@ -219,6 +245,39 @@ test "engine: light that has only bounced is clean after eight rays" {
         let b = Trial { scene, samples: 8, seed: 2 }.shoot("grain-2")?
         assert frame_stats(a).mean > 0.3
         assert frame_noise(a, b) < 5.0
+    }
+}
+
+/// What each pixel has over the mean of its four neighbours: the finest detail of a frame.
+priv fn fine(rgb: [u8]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let row = 96u64 * 3
+    for y in 1u64..53 {
+        for i in y * row + 3..(y + 1) * row - 3 {
+            let around = rgb[i - 3].to_f64() + rgb[i + 3].to_f64() + rgb[i - row].to_f64() + rgb[i + row].to_f64()
+            out.push(rgb[i].to_f64() - around / 4.0)
+        }
+    }
+    out
+}
+
+test "engine: sixteen rays show the same wood as a thousand" {
+    provide { bloodshot.FilmHost } {
+        let scene = r##"{"format":"blood.scene/1","name":"plank","materials":[{"id":"oak","recipe":"oak_quartersawn"},{"id":"wall","color":"#cccccc"}],
+"objects":[{"id":"plank","shape":{"kind":"box","size":[1,0.02,1]},"material":"oak"},
+ {"id":"wall","shape":{"kind":"box","size":[1,1,0.02]},"at":[0,0.5,-0.5],"material":"wall"}],
+"lights":[{"id":"window","at":[0.6,0.4,0.2],"power":3,"kind":{"kind":"area","size":[0.3,0.3],"target":[0,0,0]}}],
+"cameras":[{"id":"front","eye":[0,0.16,0.1],"target":[0,0,0],"fov_deg":50}],
+"render":{"width":96,"height":54,"samples":16,"bounces":4}}"##
+        let few = Trial { scene: scene.clone() }.shoot("few")?
+        let many = Trial { scene, samples: 1024 }.shoot("many")?
+        let (a, b) = (fine(few), fine(many))
+        let (cross, own) = (0.0f64, 0.0f64)
+        for i in 0..a.len() { cross += a[i] * b[i]; own += b[i] * b[i] }
+        // The grain is one and a half steps deep here, so a blurred frame would lose it unnoticed.
+        assert std.f64.sqrt(own / b.len().to_f64()) > 1.2
+        assert std.f64.abs(cross / own - 1.0) < 0.12
+        assert frame_noise(few, many) < 1.0
     }
 }
 

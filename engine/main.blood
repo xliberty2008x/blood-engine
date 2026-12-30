@@ -1,5 +1,6 @@
 /// `blood-engine`: one command, one JSON object on stdout, one exit code.
-/// 0: done and clean. 1: the scene or the result has errors, listed in `findings`. 2: misuse.
+/// 0: done and clean. 1: the scene or the result has errors, listed in `findings`. 2: misuse, with
+/// the usage in the only finding.
 namespace engine
 
 const USAGE: str = "blood-engine <command> SCENE.json [options]
@@ -42,24 +43,29 @@ fn parse_args(argv: [str]) -> Option<Args> {
 pub fn main() -> u8 {
     provide { bloodshot.FilmHost } {
         let argv = std.os.args()
-        let .Some(a) = parse_args(argv) else {
-            std.sys.Stdio.eprintln(USAGE)
-            return 2
-        }
+        let .Some(a) = parse_args(argv) else { return misuse(if argv.len() > 0 { argv[0].clone() } else { "" }) }
         let t0 = std.sys.Clock.now()
         let r = Report.new(a.command)
         let known = try { run(a, mut r)? } catch {
             bloodshot.Error { detail, .. } => { r.error("engine", a.command, detail); true }
             std.sys.IoError { path, kind } => { r.error("io", path, "$kind"); true }
         }
-        if !known {
-            std.sys.Stdio.eprintln(USAGE)
-            return 2
-        }
+        if !known { return misuse(a.command) }
         r.elapsed_ms = (std.sys.Clock.now() - t0) / 1000000
-        let _ = try { std.sys.Stdio.write_out("${std.json.encode(r)}\n")? } catch { _ => () }
+        say(r)
         if r.ok { 0 } else { 1 }
     }
+}
+
+priv fn say(r: Report) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out("${std.json.encode(r)}\n")? } catch { _ => () }
+}
+
+priv fn misuse(command: str) -> u8 needs { std.sys.Stdio } {
+    let r = Report.new(command)
+    r.error("usage", "", USAGE)
+    say(r)
+    2
 }
 
 priv fn run(a: Args, mut r: Report) -> bool

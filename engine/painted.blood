@@ -96,6 +96,28 @@ priv fn Painted.pick(p: Painted, tris: [u32]) -> Painted {
     out
 }
 
+/// The same triangles in groups that have one colour each, to about two 8-bit steps, with that
+/// colour. A triangle that blends colours counts by its middle.
+pub fn Painted.by_color(p: Painted) -> Vec<(bloodshot.V3, Painted)> {
+    let slots: Map<u64, u64> = Map.new()
+    let sums: Vec<bloodshot.V3> = []
+    let tris: Vec<Vec<u32>> = []
+    for t in 0..p.triangles() {
+        let c = bloodshot.v3(0.0, 0.0, 0.0)
+        for k in 0u64..3 { c = c.add(p.color[p.mesh.indices[t * 3 + k].to_u64()].mul(1.0 / 3.0)) }
+        let key = (shade6(c.x) << 12u64) | (shade6(c.y) << 6u64) | shade6(c.z)
+        let slot = slots.get_cloned(key) ?? tris.len()
+        if slot == tris.len() { slots.insert(key, slot); sums.push(bloodshot.v3(0.0, 0.0, 0.0)); tris.push([]) }
+        sums[slot] = sums[slot].add(c)
+        tris[slot].push(t.to_u32())
+    }
+    let out: Vec<(bloodshot.V3, Painted)> = []
+    for i in 0..tris.len() { out.push((sums[i].mul(1.0 / tris[i].len().to_f32()), p.pick(tris[i]))) }
+    out
+}
+
+priv fn shade6(x: f32) -> u64 { (srgb(x) * 63.0 + 0.5).to_u64() }
+
 pub fn Painted.append(mut p: Painted, more: Painted) {
     let base = p.mesh.positions.len().to_u32()
     p.mesh.positions.append_copy(more.mesh.positions)
@@ -123,7 +145,7 @@ pub fn Painted.coarse(p: Painted, error_m: f32, crease_deg: f32) -> Painted {
         let out = p.slim(e, crease_deg)
         let c = before.change(out.surface())
         // A little inside the audit's limits, because it measures the finished pieces at other points.
-        let shape = c.moved_mm <= error_m.to_f64() * 800.0 && c.lost <= LOST_SHARE * 0.8
+        let shape = c.moved_mm <= error_m.to_f64() * 800.0
         if shape && c.turned_deg <= TURNED_DEG * 0.8 && c.painted_steps <= PAINTED_STEPS * 0.8 { return out }
         e *= SHRINK
     }

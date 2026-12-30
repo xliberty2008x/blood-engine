@@ -25,8 +25,9 @@ pub struct SceneDoc {
 pub struct SourceDoc {
     /// Path to a `.glb`, relative to the scene file.
     pub glb: str
-    /// `meters`: the file's UVs are surface metres and carry the grain direction.
-    /// `auto`: ignore UVs and project from the world axes.
+    /// `meters`: the file's UVs are surface metres and carry the grain direction, along V.
+    /// `auto`: ignore UVs and project from the world axes. The grain then stands upright on walls
+    /// and lies along Z on level surfaces.
     pub uv: str = "auto"
 }
 
@@ -142,10 +143,12 @@ pub struct RobloxDoc {
     pub studs_per_meter: f64 = 3.571428571
     /// Hard limit of one MeshPart.
     pub mesh_triangles: u64 = 20000
-    /// Budget for the whole scene, 0 for none. Over it the export fails, because the budget never
-    /// moves the surface farther than `max_error_mm`.
+    /// Budget for the whole scene, 0 for none. Over it the export reports an error and keeps the
+    /// shape: the budget never moves the surface farther than `max_error_mm`.
     pub total_triangles: u64 = 0
-    /// No point of the surface may move farther than this. 0 keeps every triangle.
+    /// How far the surface may move, measured at every vertex, in the middle of every triangle and
+    /// between them at least every centimetre. Less than 0.05 counts as 0.05, because files keep
+    /// 32-bit studs. 0 keeps every triangle.
     pub max_error_mm: f64 = 1.0
     pub texture_px: u64 = 1024
     /// Let the package set Lighting to Realistic. A game with its own mood says false.

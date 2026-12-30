@@ -66,9 +66,16 @@ macos() {
   fetch "$OIDN/oidn-2.5.1.arm64.macos.tar.gz" 98e0aca8e7ab69e9f4f0191582a500fd8b0d9085d68662f18ab6469e934a6efd "$TOOLS/oidn"
 }
 
-# Look at every commit before it is pushed. This writes into the clone's own settings only.
+# Look at every commit before it is pushed. This writes into the clone's own settings only, and
+# never over somebody else's hooks.
 if git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
-  git -C "$REPO" config core.hooksPath >/dev/null || git -C "$REPO" config core.hooksPath scripts/hooks
+  hooks="$(git -C "$REPO" config core.hooksPath || true)"
+  case "$hooks" in
+    "") git -C "$REPO" config core.hooksPath scripts/hooks ;;
+    scripts/hooks) ;;
+    *) echo "warning: git takes its hooks from $hooks, so nothing checks your commits before a push." >&2
+       echo "  Call scripts/hooks/pre-push from there, or run: git config core.hooksPath scripts/hooks" >&2 ;;
+  esac
 fi
 
 mkdir -p "$TOOLS"

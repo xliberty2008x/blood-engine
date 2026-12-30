@@ -75,7 +75,6 @@ test "engine: simplifying keeps the shape, the shading and the colour edge" {
     assert c.moved_mm < 1.0
     assert c.turned_deg < 12.0
     assert c.painted_steps < 1.6
-    assert c.lost == 0.0
     for v in out.color { assert v.x == RED.x || v.x == GREY.x }
 }
 
@@ -93,7 +92,7 @@ test "engine: a colour too fine for the allowed error is left alone" {
     }
     let c = p.surface().change(p.coarse(0.001, 40.0).surface())
     assert c.painted_steps < 1.6
-    assert c.lost == 0.0
+    assert c.moved_mm < 1.0
 }
 
 test "engine: what was added is seen as well as what is gone" {
@@ -107,6 +106,37 @@ test "engine: what was added is seen as well as what is gone" {
     bent.append(copy)
     for (a, b) in [(one.surface(), dyed.surface()), (dyed.surface(), one.surface())] { assert a.change(b).painted_steps > 50.0 }
     for (a, b) in [(one.surface(), bent.surface()), (bent.surface(), one.surface())] { assert near(a.change(b).turned_deg, 36.87, 0.1) }
+}
+
+test "engine: a small thing beside a large one is measured like the large one" {
+    // A share of the points would never land on a square centimetre beside a square metre.
+    let board = quad(bloodshot.v3(0.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(0.0, 0.0, 0.0), GREY)
+    let chip = quad(bloodshot.v3(1.2, 0.0, 0.01), bloodshot.v3(1.21, 0.0, 0.01), bloodshot.v3(1.21, 0.0, 0.0), bloodshot.v3(1.2, 0.0, 0.0), GREY)
+    let both = board.duplicate()
+    both.append(chip)
+    let far = chip.duplicate()
+    for p in mut far.mesh.positions { p = p.add(bloodshot.v3(0.0, 0.05, 0.0)) }
+    let moved = board.duplicate()
+    moved.append(far)
+    assert near(both.surface().change(moved.surface()).moved_mm, 50.0, 0.001)
+    // Gone, or added: 21 cm from its far corner to the board, whatever the direction.
+    assert near(both.surface().change(board.surface()).moved_mm, 210.0, 0.001)
+    assert near(board.surface().change(both.surface()).moved_mm, 210.0, 0.001)
+}
+
+test "engine: a hole in a surface is seen although every corner is still there" {
+    let floor = Painted {}
+    let torn = Painted {}
+    for i in 0u64..20 {
+        for j in 0u64..20 {
+            let (x, z) = (i.to_f32() * 0.02, j.to_f32() * 0.02)
+            let tile = quad(bloodshot.v3(x, 0.0, z + 0.02), bloodshot.v3(x + 0.02, 0.0, z + 0.02), bloodshot.v3(x + 0.02, 0.0, z), bloodshot.v3(x, 0.0, z), GREY)
+            floor.append(tile)
+            if i != 7 || j != 11 { torn.append(tile) }
+        }
+    }
+    assert floor.surface().change(torn.surface()).moved_mm > 4.0
+    assert torn.surface().change(floor.surface()).moved_mm > 4.0
 }
 
 priv fn wave(i: u64, j: u64) -> bloodshot.V3 {

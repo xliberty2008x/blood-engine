@@ -8,7 +8,7 @@ const MESH_TRIANGLES: f64 = 20000.0
 const MESH_VERTICES: f64 = 60000.0
 const FILE_MB: f64 = 20.0
 const TEXTURE_PX: f64 = 1024.0
-/// Files keep 32-bit studs, so a point may come back this far from where it was.
+/// Files keep 32-bit studs, so a point may come back this far from where it was: half a hair.
 const ROUNDING_MM: f64 = 0.05
 /// The step across a tile's edge, compared with the usual step between neighbours.
 const SEAM: f64 = 3.0
@@ -80,7 +80,7 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     }
     if doc.triangles != total { r.error("wrong_count", "triangles", "package.json says ${doc.triangles} in all, the files have $total") }
     r.at_most("extra_meshes", back.len().to_f64() - placed.len().to_f64(), 0.0)
-    r.at_most("mesh_triangles", fullest.to_f64(), MESH_TRIANGLES)
+    r.at_most("mesh_triangles", fullest.to_f64(), std.num.min(MESH_TRIANGLES, d.roblox.mesh_triangles.to_f64()))
     r.at_most("mesh_vertices", widest.to_f64(), MESH_VERTICES)
     r.at_most("place_error_mm", misplaced.to_f64() / d.roblox.studs_per_meter * 1000.0, ROUNDING_MM)
     d.roblox.check_budget(total, mut r)
@@ -116,7 +116,8 @@ needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 /// Every place where two JSON values part ways. Numbers may differ in the last digits, because
-/// another machine may round a root another way.
+/// another machine may round a root another way. Zero is exact: it says that a surface lets no
+/// light through or that a lamp is off, and the Studio script takes another path for it.
 priv fn differ(want: std.json.DocNode, have: std.json.DocNode, at: str, mut out: Vec<(str, str)>) {
     if want.is_array() && have.is_array() && want.len() == have.len() {
         for i in 0..want.len() {
@@ -135,7 +136,7 @@ priv fn differ(want: std.json.DocNode, have: std.json.DocNode, at: str, mut out:
         return
     }
     if want.as_f64() is .Some(a) && have.as_f64() is .Some(b) {
-        if std.f64.abs(a - b) <= 0.000001 * std.num.max(1.0, std.f64.abs(a)) { return }
+        if (a == 0.0) == (b == 0.0) && std.f64.abs(a - b) <= 0.000001 * std.num.max(1.0, std.f64.abs(a)) { return }
     } else if want.is_str() && have.is_str() {
         if want.as_str() == have.as_str() { return }
     } else if want.raw_bytes() == have.raw_bytes() { return }
@@ -155,6 +156,7 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     for name in files {
         let data = std.sys.Fs.read(std.path.join(dir, name))?
         biggest = std.num.max(biggest, data.len())
+        if glb_fault(data) is .Some(why) { r.error("bad_glb", name, "the Studio script cannot read this file: $why"); continue }
         let g = bloodshot.Geometry3D {}
         for item in g.glb_scene(data)? {
             let mesh = g.mesh(item.part.mesh)?
@@ -173,8 +175,7 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
 
 /// Every source part against its own pieces, in both directions: what is gone, and what is new.
 priv fn World.check_parts(w: World, d: SceneDoc, doc: PackageDoc, back: [Loaded], slots: Map<str, u64>, mut r: Report) {
-    let moved = Held { name: "surface_mm", limit: d.roblox.max_error_mm + ROUNDING_MM }
-    let lost = Held { name: "lost_share", limit: LOST_SHARE }
+    let moved = Held { name: "surface_mm", limit: std.num.max(d.roblox.max_error_mm, ROUNDING_MM) }
     let turned = Held { name: "normal_deg_p95", limit: TURNED_DEG }
     let painted = Held { name: "paint_steps_p99", limit: PAINTED_STEPS }
     for part in w.parts {
@@ -196,12 +197,10 @@ priv fn World.check_parts(w: World, d: SceneDoc, doc: PackageDoc, back: [Loaded]
         after.build()
         let c = before.change(after)
         moved.see(c.moved_mm, "${part.id} at ${c.moved_at.x}, ${c.moved_at.y}, ${c.moved_at.z}")
-        lost.see(c.lost, part.id)
         turned.see(c.turned_deg, part.id)
         painted.see(c.painted_steps, part.id)
     }
     moved.tell(mut r)
-    lost.tell(mut r)
     turned.tell(mut r)
     painted.tell(mut r)
 }

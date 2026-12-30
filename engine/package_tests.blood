@@ -165,7 +165,7 @@ test "engine: the audit catches a package that contradicts its scene" {
         w.export(d, out, mut wrote)?
         let path = std.path.join(out, "package.json")
         let sound = try { std.json.decode<PackageDoc>(std.sys.Fs.read_text(path)?)? } catch { _ => { assert false; return } }
-        let cases = 20u64
+        let cases = 21u64
         for n in 0..cases {
             let p = sound.clone()
             let lamp = p.lights[0].clone()
@@ -191,6 +191,8 @@ test "engine: the audit catches a package that contradicts its scene" {
                 16 => { p.pieces[0].center.truncate(2); "bad_vector" }
                 17 => { p.pieces.push(row); "duplicate_node" }
                 18 => { p.triangles += 1; "wrong_count" }
+                // Next to nothing, but the Studio script leaves out the textures of all that lets light through.
+                19 => { p.materials[0].transparency = 0.0000005; "materials[0].transparency" }
                 _ => { p.pieces[0].node = "gone"; "missing_node" }
             }
             std.sys.write_text(path, std.json.encode(p))?
@@ -199,6 +201,59 @@ test "engine: the audit catches a package that contradicts its scene" {
             assert !r.ok
             assert names(r, expected) || failed(r, expected)
         }
+
+        std.sys.write_text(path, std.json.encode(sound))?
+        let strict = d.clone()
+        strict.roblox.mesh_triangles = 200
+        let r = Report.new("audit")
+        w.audit(strict, out, mut r)?
+        assert failed(r, "mesh_triangles")
+    }
+}
+
+/// The same GLB with its description changed. Its header fits again.
+priv fn respelled(file: [u8], from: str, to: str) -> Vec<u8> fails { std.Malformed } {
+    let size = file[12].to_u64() | (file[13].to_u64() << 8u64) | (file[14].to_u64() << 16u64)
+    let json: Vec<u8> = []
+    json.push_str(std.text.from_utf8_slice(file[20..20 + size])?.replace(from, to))
+    while json.len() % 4 != 0 { json.push(' ') }
+    let out: Vec<u8> = []
+    out.push_bytes(file[0..8])
+    out.push_u32_le((file.len() - size + json.len()).to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_bytes(file[16..20])
+    out.append_copy(json)
+    out.push_bytes(file[20 + size..file.len()])
+    out
+}
+
+test "engine: the audit refuses a mesh file that Studio would read another way" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("layout")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (d, w) = shelf(dir)?
+        let out = std.path.join(dir, "package")
+        let wrote = Report.new("export")
+        w.export(d, out, mut wrote)?
+        let path = std.path.join(out, "meshes_01.glb")
+        let sound = std.sys.Fs.read(path)?
+        assert glb_fault(respelled(sound, "\"nodes\"", "\"nodes\"")?).is_none()
+        for (from, to) in [
+            // A second node with the name of the first, outside the scene.
+            ("\"nodes\":[{\"name\":", "\"nodes\":[{\"name\":\"BE00002_toy_2\",\"mesh\":0,\"translation\":[0,0,0]},{\"name\":")
+            ("\"translation\"", "\"scale\":[2,2,2],\"translation\"")
+            ("\"TEXCOORD_0\"", "\"TEXCOORD_1\"")
+            ("\"count\":", "\"byteOffset\":12,\"count\":")
+            ("\"byteLength\":", "\"byteStride\":16,\"byteLength\":")
+            ("\"componentType\":5123,\"normalized\"", "\"componentType\":5121,\"normalized\"")
+            ("\"byteOffset\":0,", "\"byteOffset\":999999999,")
+        ] {
+            std.sys.Fs.write(path, respelled(sound, from, to)?)?
+            let r = Report.new("audit")
+            w.audit(d, out, mut r)?
+            assert r.has("bad_glb")
+        }
+        assert glb_fault(sound[0..sound.len() - 4]).is_some()
     }
 }
 
@@ -236,6 +291,23 @@ test "engine: a PNG reads back, whichever program wrote it" {
         assert five.px == 5
         assert five.bytes == pixels
         assert read_png(file[0..80]).is_none()
+        // Cut after the pixels, a wrong checksum, and a chunk that no reader knows.
+        assert read_png(file[0..file.len() - 12]).is_none()
+        for i in [40u64, 60, file.len() - 1] {
+            let bad = file.clone()
+            bad[i] = bad[i] ^ 1u8
+            assert read_png(bad).is_none()
+        }
+        let odd = Pixels { px: 2, channels: 1, bytes: [7u8, 250u8, 0u8, 31u8] }.png()
+        for kind in ["IDXX", "JDAT", "iDAT"] {
+            let bad: Vec<u8> = []
+            bad.push_bytes(odd[0..33])
+            let at = 33u64
+            let end = odd.len() - 12
+            png_chunk(mut bad, kind, odd[at + 8..end - 4])
+            bad.push_bytes(odd[end..odd.len()])
+            assert read_png(bad).is_none()
+        }
 
         // And the system reads ours.
         let path = folder("five.png")

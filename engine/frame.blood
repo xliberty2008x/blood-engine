@@ -96,19 +96,24 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
     for l in w.looks { looks.push(l.trace(mut g, w.metric_uv)?) }
     let draws: Vec<Draw> = []
     for p in w.parts {
-        let paint: Vec<bloodshot.Paint3D> = Vec.with_capacity(p.color.len())
         let look = w.looks[p.look]
         let doubled = look.translucency > 0.0 && p.two_sided()
-        for i in 0..p.color.len() {
-            let c = if doubled { two_sides(p.color[i], look.translucency) } else { p.color[i] }
-            paint.push(bloodshot.Paint3D { tint: look.paint(c), source: p.mesh.positions[i] })
-        }
-        // Vertex paint reaches neither the glow nor the light that goes through, so they take the
-        // mean colour of the part.
+        // Vertex paint reaches neither the glow nor the light that goes through. The first takes a
+        // draw for each colour, the second the mean colour of the part.
         let m = looks[p.look].clone()
-        if look.glow > 0.0 { m.emission = look.paint(mean_paint(p.color)).mul(look.glow) }
         if doubled { m.diffuse_transmission = side_share(mean_paint(p.color), look.translucency) }
-        draws.push(Draw { mesh: g.painted_mesh(p.mesh.clone(), paint)?, look: m })
+        let groups: Vec<(bloodshot.V3, Painted)> = []
+        if look.glow > 0.0 { groups = p.shape().by_color() } else { groups.push((look.tint, p.shape())) }
+        for (own, piece) in groups {
+            let paint: Vec<bloodshot.Paint3D> = Vec.with_capacity(piece.color.len())
+            for i in 0..piece.color.len() {
+                let c = if doubled { two_sides(piece.color[i], look.translucency) } else { piece.color[i] }
+                paint.push(bloodshot.Paint3D { tint: look.paint(c), source: piece.mesh.positions[i] })
+            }
+            let shone = m.clone()
+            if look.glow > 0.0 { shone.emission = look.paint(own).mul(look.glow) }
+            draws.push(Draw { mesh: g.painted_mesh(piece.mesh.clone(), paint)?, look: shone })
+        }
     }
     let card = g.add(bloodshot.Mesh3D.panel())
     let ambient = (color(d.render.ambient) ?? bloodshot.v3(0.0, 0.0, 0.0)).mul(d.render.ambient_power.to_f32())

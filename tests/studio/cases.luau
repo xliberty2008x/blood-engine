@@ -26,6 +26,14 @@ local function snapshot()
 	table.move(materials:GetChildren(), 1, #materials:GetChildren(), #out + 1, out)
 	return out
 end
+local LIGHT = { "LightingStyle", "PrioritizeLightingQuality", "EnvironmentDiffuseScale", "EnvironmentSpecularScale", "Ambient", "OutdoorAmbient" }
+local function light()
+	local out = {}
+	for i, name in LIGHT do
+		out[i] = services:GetService("Lighting")[name]
+	end
+	return out
+end
 local function same(a, b)
 	if #a ~= #b then
 		return false
@@ -43,12 +51,14 @@ local foreign = studio.create("Model")
 foreign.Name = doc.scene
 foreign.Parent = workspace
 
+local dusk = light()
 local first = assemble()
 for _, f in first.findings do
 	print(f.level, f.code, f.at, f.message)
 end
 assert(first.ok, "a sound package was refused")
 assert(#first.findings == 0, "a sound package with maps gives no findings")
+assert(not same(dusk, light()), "the package sets the light")
 assert(not services:GetService("HttpService").HttpEnabled, "the HTTP setting of the place is put back")
 assert(#workspace:GetChildren() == 2 and workspace:GetChildren()[1] == foreign, "the model stands beside the other one")
 local model = workspace:GetChildren()[2]
@@ -73,14 +83,27 @@ for _ = 1, 2 do
 end
 
 -- From here on nothing may change in the place, whatever is wrong with the package.
-local maps, sound = studio.files["maps.json"], studio.files["package.json"]
-local function refused(what, code)
+-- The light goes back to the evening before each case, or a package's own light would hide a change.
+local function darken()
+	for i, name in LIGHT do
+		services:GetService("Lighting")[name] = dusk[i]
+	end
+end
+local kept = table.clone(studio.files)
+local maps, sound = kept["maps.json"], kept["package.json"]
+local function refused(what, code, forbidden)
+	darken()
 	local before = snapshot()
+	studio.locked[forbidden or ""] = true
 	local report = assemble()
+	studio.locked[forbidden or ""] = nil
 	assert(not report.ok, what .. " is an error")
 	assert(not code or codes(report)[code], `{what} is reported as {code}`)
 	assert(same(before, snapshot()), what .. " leaves the place as it was")
-	studio.files["maps.json"], studio.files["package.json"] = maps, sound
+	assert(same(dusk, light()), what .. " leaves the light as it was")
+	for name, data in kept do
+		studio.files[name] = data
+	end
 end
 studio.files["package.json"] = string.gsub(sound, doc.pieces[1].node, "BE99999_gone", 1)
 refused("a missing mesh", "missing_node")
@@ -90,6 +113,44 @@ studio.files["package.json"] = string.gsub(sound, '"triangles":(%d+)', '"triangl
 refused("a wrong triangle count", "limit")
 studio.files["package.json"] = string.gsub(sound, '"class":"%a+"', '"class":"Sun"', 1)
 refused("a light that Roblox does not know", "studio")
+studio.files["package.json"] = string.gsub(sound, '"ambient":%[[^,]+', '"ambient":[2', 1)
+refused("an ambient light that no colour can hold", "studio")
+for _, name in LIGHT do
+	refused(`a place that refuses {name}`, "studio", name)
+end
+-- A second node with the name of the first, once beside the scene and once in it.
+local glb = doc.files[1]
+local function respell(change)
+	local bytes = buffer.fromstring(kept[glb])
+	local size = buffer.readu32(bytes, 12)
+	local text = change(buffer.readstring(bytes, 20, size))
+	local bin = buffer.readstring(bytes, 20 + size, buffer.len(bytes) - 20 - size)
+	text ..= string.rep(" ", -#text % 4)
+	local head = buffer.create(20)
+	buffer.copy(head, 0, bytes, 0, 20)
+	buffer.writeu32(head, 8, 20 + #text + #bin)
+	buffer.writeu32(head, 12, #text)
+	studio.files[glb] = buffer.tostring(head) .. text .. bin
+end
+local function second(name, inside)
+	respell(function(text)
+		local node = `"nodes":[\{"name":"{name}","mesh":1,"translation":[0,0,0]},\{"name"`
+		return (string.gsub(string.gsub(text, '"nodes":%[{"name"', node, 1), '("scenes":%[{"nodes":%[)([%d,]+)', function(open, list)
+			local rest = string.gsub(list, "%d+", function(i)
+				return tostring(tonumber(i) + 1)
+			end)
+			return open .. (if inside then "0," else "") .. rest
+		end, 1))
+	end)
+end
+second(doc.pieces[1].node, false)
+darken()
+local shy = assemble()
+assert(shy.ok and #shy.findings == 0, "a node outside the scene is not taken for the one inside")
+second(doc.pieces[1].node, true)
+refused("two meshes with one name", "duplicate_node")
+second("BE99999", true)
+refused("a mesh that the package does not place", "limit")
 studio.files["package.json"] = nil
 refused("a missing package", "studio")
 studio.files["maps.json"] = string.gsub(maps, "rbxassetid://", "", 1)

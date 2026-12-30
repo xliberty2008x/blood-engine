@@ -71,17 +71,18 @@ def metadata(data):
     return found
 
 
-def scan(text, words):
+def scan(text, words, where=None):
     for what, pattern in TEXT + [("a private word", "(?i:" + re.escape(w) + ")") for w in words]:
         hit = re.search(pattern, text)
         if hit:
             # The text itself is not printed: the log of a check is public too.
-            yield f"{what} in line {text.count(chr(10), 0, hit.start()) + 1}"
+            yield f"{what} in {where or 'line ' + str(text.count(chr(10), 0, hit.start()) + 1)}"
 
 
 def problems(mode, path, data, words):
     name = pathlib.PurePosixPath(path)
     suffix = name.suffix or (name.name if name.name.startswith(".") else "")
+    yield from scan(path, words, "the name of the file")
     if mode in ("120000", "160000"):
         yield "links and submodules are not allowed"
         return
@@ -101,7 +102,7 @@ def problems(mode, path, data, words):
         return
     if "\0" in text:
         yield "binary data in a text file"
-    yield from scan(f"{text}\n{path}", words)
+    yield from scan(text, words)
 
 
 def main():

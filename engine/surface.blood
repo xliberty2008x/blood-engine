@@ -24,14 +24,16 @@ pub struct Spot { pub at: bloodshot.V3, pub normal: bloodshot.V3, pub color: blo
 
 pub fn Surface.triangles(s: Surface) -> u64 { s.corners.len() / 3 }
 
-/// Add a mesh, moved by `offset` and scaled by `scale`. Triangles without an area are dropped.
+/// Add a mesh, moved by `offset` and scaled by `scale`. Triangles thinner than a thousandth of a
+/// millimetre are dropped: nobody sees them, and rounding decides which way they face.
 pub fn Surface.add(mut s: Surface, m: bloodshot.Mesh3D, color: [bloodshot.V3], offset: bloodshot.V3, scale: f32) {
     for t in 0..m.indices.len() / 3 {
         let i = [m.indices[t * 3].to_u64(), m.indices[t * 3 + 1].to_u64(), m.indices[t * 3 + 2].to_u64()]
         let a = m.positions[i[0]].add(offset).mul(scale)
         let b = m.positions[i[1]].add(offset).mul(scale)
         let c = m.positions[i[2]].add(offset).mul(scale)
-        if !(b.sub(a).cross(c.sub(a)).length() > 0.0) { continue }
+        let longest = std.num.max(b.sub(a).length(), std.num.max(c.sub(b).length(), a.sub(c).length()))
+        if !(b.sub(a).cross(c.sub(a)).length() > longest * 0.000001) { continue }
         s.corners.push(a)
         s.corners.push(b)
         s.corners.push(c)
@@ -95,8 +97,11 @@ priv fn gap2(b: Branch, p: bloodshot.V3) -> f32 {
 /// between surfaces that lie on each other, such as a label on a bottle.
 const COLOR_REACH: f32 = 0.00002
 
-/// The nearest point that faces the same way as `normal`. Thin cloth has two sides a millimetre
-/// apart, and the far side must not answer for the near one.
+/// Thin cloth has two sides a millimetre apart, and the far side must not answer for the near one.
+/// The wall of a shallow step may: the ground it stood on faces a right angle away.
+priv fn answers(face: bloodshot.V3, normal: bloodshot.V3) -> bool { face.dot(normal) > -0.5 * face.length() }
+
+/// The nearest point that does not face away from `normal`, a unit vector.
 pub fn Surface.nearest(s: Surface, p: bloodshot.V3, normal: bloodshot.V3, color: bloodshot.V3) -> Option<Hit> {
     // Kept as distance plus the colour's share, squared, so that branches compare without a root.
     let best = 1.0e30f32
@@ -123,7 +128,7 @@ pub fn Surface.nearest(s: Surface, p: bloodshot.V3, normal: bloodshot.V3, color:
             let a = s.corners[t]
             let b = s.corners[t + 1]
             let c = s.corners[t + 2]
-            if b.sub(a).cross(c.sub(a)).dot(normal) <= 0.0 { continue }
+            if !answers(b.sub(a).cross(c.sub(a)), normal) { continue }
             let w = closest_on_triangle(p, a, b, c)
             let q = a.mul(w.x).add(b.mul(w.y)).add(c.mul(w.z))
             let d = q.sub(p).length()
@@ -133,6 +138,28 @@ pub fn Surface.nearest(s: Surface, p: bloodshot.V3, normal: bloodshot.V3, color:
     }
     if best >= 1.0e29 { return .None }
     .Some(Hit { distance, normal: s.blend(s.normals, tri, bary).unit(), color: s.blend(s.colors, tri, bary) })
+}
+
+/// Is there such a point within `reach`? Much quicker than the nearest one.
+priv fn Surface.within(s: Surface, p: bloodshot.V3, normal: bloodshot.V3, reach: f32) -> bool {
+    let stack: Vec<u32> = []
+    if s.nodes.len() > 0 { stack.push(0u32) }
+    while stack.len() > 0 {
+        let id = stack.pop() ?? 0u32
+        let n = s.nodes[id.to_u64()]
+        if gap2(n, p) > reach * reach { continue }
+        if n.count == 0u32 { stack.push(n.right); stack.push(id + 1u32); continue }
+        for k in n.first.to_u64()..n.first.to_u64() + n.count.to_u64() {
+            let t = s.order[k].to_u64() * 3
+            let a = s.corners[t]
+            let b = s.corners[t + 1]
+            let c = s.corners[t + 2]
+            if !answers(b.sub(a).cross(c.sub(a)), normal) { continue }
+            let w = closest_on_triangle(p, a, b, c)
+            if a.mul(w.x).add(b.mul(w.y)).add(c.mul(w.z)).sub(p).length() <= reach { return true }
+        }
+    }
+    false
 }
 
 priv fn Surface.blend(s: Surface, v: [bloodshot.V3], t: u64, w: bloodshot.V3) -> bloodshot.V3 {
@@ -226,39 +253,82 @@ pub fn Spread.share(s: Spread, share: f64) -> f64 {
 
 /// How `b` differs from `a`, seen from points on `a`.
 priv struct Drift {
-    /// The farthest that any point moved, and where.
-    moved_mm: f32 = 0.0
-    moved_at: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    farthest: Farthest
     turned_deg: Spread = Spread {}
     /// Largest channel difference in 8-bit sRGB steps.
     painted_steps: Spread = Spread {}
-    /// Points of `a` with no surface of `b` within a hand's width.
-    lost: u64 = 0
+}
+
+/// The point of one surface that is farthest from another, in metres.
+@derive(Copy)
+priv struct Farthest { distance: f32 = 0.0, at: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 } }
+
+/// What a point counts as when nothing at all is left that faces its way.
+const GONE_M: f32 = 1000.0
+
+priv fn Farthest.see(mut f: Farthest, b: Surface, p: bloodshot.V3, face: bloodshot.V3) {
+    if b.within(p, face, f.distance) { return }
+    let hit: Option<Hit> = b.nearest(p, face, face)
+    let d = if hit is .Some(h) { h.distance } else { GONE_M }
+    if d > f.distance { f = Farthest { distance: d, at: p } }
+}
+
+/// How far a surface may be left unmeasured: a centimetre, and less on a small thing.
+const GAP_M: f32 = 0.01
+
+/// Look at every corner and the middle of every triangle, and at rows of points across the large
+/// ones. A share of the points would miss a small thing beside a large one.
+priv fn Surface.farthest_from(a: Surface, b: Surface) -> Farthest {
+    let f = Farthest {}
+    if a.nodes.len() == 0 { return f }
+    let gap = std.num.min(GAP_M, a.nodes[0].hi.sub(a.nodes[0].lo).length() / 32.0)
+    for t in 0..a.triangles() {
+        let p = [a.corners[t * 3], a.corners[t * 3 + 1], a.corners[t * 3 + 2]]
+        let twice = p[1].sub(p[0]).cross(p[2].sub(p[0]))
+        let face = twice.unit()
+        // The rows run along the longest side.
+        let side = 0u64
+        for i in 0u64..3 {
+            f.see(b, p[i], face)
+            if p[(i + 1) % 3].sub(p[i]).length() > p[(side + 1) % 3].sub(p[side]).length() { side = i }
+        }
+        let from = p[side]
+        let along = p[(side + 1) % 3].sub(from)
+        let up = p[(side + 2) % 3].sub(from)
+        let rows = std.f32.ceil(twice.length() / along.length() / gap).to_u64()
+        for i in 0..rows {
+            let v = (i.to_f32() + 0.5) / rows.to_f32()
+            let points = std.f32.ceil(along.length() * (1.0 - v) / gap).to_u64()
+            for j in 0..points {
+                let u = (j.to_f32() + 0.5) / points.to_f32() * (1.0 - v)
+                f.see(b, from.add(along.mul(u)).add(up.mul(v)), face)
+            }
+        }
+    }
+    f
 }
 
 priv fn Surface.drift(a: Surface, b: Surface, points: u64) -> Drift {
-    let d = Drift {}
+    let d = Drift { farthest: a.farthest_from(b) }
     for p in a.spots(points) {
         let hit: Option<Hit> = b.nearest(p.at, p.normal, p.color)
-        if hit is .Some(h) && h.distance < 0.1 {
-            if h.distance * 1000.0 > d.moved_mm { d.moved_mm = h.distance * 1000.0; d.moved_at = p.at }
+        if hit is .Some(h) {
             d.turned_deg.push(std.f32.acos(std.f32.clamp(h.normal.dot(p.normal), -1.0, 1.0)) * (180.0 / std.f32.PI))
             let e = std.num.max(step(h.color.x, p.color.x), std.num.max(step(h.color.y, p.color.y), step(h.color.z, p.color.z)))
             d.painted_steps.push(e)
-        } else { d.lost += 1 }
+        }
     }
     d
 }
 
-/// What became of a surface, in four numbers. The exporter steers by them and the audit judges by
+/// What became of a surface, in three numbers. The exporter steers by them and the audit judges by
 /// them, each on its own data.
 @derive(Copy)
 pub struct Change {
-    /// No point moved farther than this, and where one did.
+    /// The farthest that any point of either surface is from the other, and where. What is gone, or
+    /// was not there before, counts by its distance to whatever is left.
     pub moved_mm: f64
     pub moved_at: bloodshot.V3
-    /// Share of points left without a surface, or with one that was not there before.
-    pub lost: f64
     /// 95 of 100 points turned less than this.
     pub turned_deg: f64
     /// 99 of 100 points changed colour by less than this many 8-bit steps.
@@ -270,10 +340,10 @@ pub fn Surface.change(before: Surface, after: Surface) -> Change {
     let points = std.num.clamp(before.triangles() / 8, 400, 4000)
     let there = before.drift(after, points)
     let here = after.drift(before, points)
+    let worst = if there.farthest.distance >= here.farthest.distance { there.farthest } else { here.farthest }
     Change {
-        moved_mm: std.num.max(there.moved_mm, here.moved_mm).to_f64()
-        moved_at: if there.moved_mm >= here.moved_mm { there.moved_at } else { here.moved_at }
-        lost: std.num.max(there.lost, here.lost).to_f64() / points.to_f64()
+        moved_mm: worst.distance.to_f64() * 1000.0
+        moved_at: worst.at
         turned_deg: std.num.max(there.turned_deg.share(0.95), here.turned_deg.share(0.95))
         painted_steps: std.num.max(there.painted_steps.share(0.99), here.painted_steps.share(0.99))
     }
@@ -282,6 +352,5 @@ pub fn Surface.change(before: Surface, after: Surface) -> Change {
 /// How far a part may differ from its source, whatever the allowed error.
 pub const TURNED_DEG: f64 = 15.0
 pub const PAINTED_STEPS: f64 = 2.0
-pub const LOST_SHARE: f64 = 0.002
 
 priv fn step(a: f32, b: f32) -> f32 { std.f32.abs(srgb(a) - srgb(b)) * 255.0 }

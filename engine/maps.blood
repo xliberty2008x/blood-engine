@@ -100,6 +100,9 @@ pub fn Pixels.png(p: Pixels) -> Vec<u8> {
 }
 
 const PNG: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+const HEAD: [u8; 4] = ['I', 'H', 'D', 'R']
+const DATA: [u8; 4] = ['I', 'D', 'A', 'T']
+const LAST: [u8; 4] = ['I', 'E', 'N', 'D']
 
 priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
     out.push_u32_be(data.len().to_u32())
@@ -111,21 +114,30 @@ priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
 }
 
 /// The square 8-bit gray or RGB PNG that Roblox asks for, whichever program wrote it. The host's
-/// own reader would do, but on macOS it also corrects gray for the display.
+/// own reader would do, but on macOS it also corrects gray for the display, and a reader that
+/// forgives a cut or damaged file would hide what Roblox then refuses.
 pub fn read_png(file: [u8]) -> Option<Pixels> {
-    if file.len() < 33 || file[0..8] != PNG { return .None }
+    if file.len() < 45 || file[0..8] != PNG { return .None }
     let px = be32(file, 16)
     let channels = if file[25] == 2u8 { 3u64 } else { 1u64 }
-    let plain = file[24] == 8u8 && (file[25] == 0u8 || file[25] == 2u8) && file[28] == 0u8
-    if !plain || px == 0 || px > 8192 || px != be32(file, 20) { return .None }
     let packed: Vec<u8> = []
     let at = 8u64
-    while at + 12 <= file.len() {
+    let ended = false
+    while at < file.len() {
+        if ended || file.len() - at < 12 { return .None }
         let end = at + 8 + be32(file, at)
-        if end + 4 > file.len() { return .None }
-        if file[at + 4] == 'I' && file[at + 5] == 'D' { packed.push_bytes(file[at + 8..end]) }
+        if end + 4 > file.len() || std.hash.crc32(file[at + 4..end]).to_u64() != be32(file, end) { return .None }
+        let kind = file[at + 4..at + 8]
+        let head = kind == HEAD
+        if head != (at == 8) || (head && end != at + 21) { return .None }
+        if kind == DATA { packed.push_bytes(file[at + 8..end]) }
+        else if kind == LAST { ended = true }
+        // A capital letter marks a chunk that a reader must understand.
+        else if !head && kind[0] < 'a' { return .None }
         at = end + 4
     }
+    let plain = file[24] == 8u8 && (file[25] == 0u8 || file[25] == 2u8) && file[26] == 0u8 && file[27] == 0u8 && file[28] == 0u8
+    if !ended || !plain || px == 0 || px > 8192 || px != be32(file, 20) { return .None }
     let row = px * channels
     let size = std.compress.deflate.Options { max_out: px * (row + 1) }
     let raw = try { std.compress.deflate.inflate_zlib(packed, size)? } catch { _ => return .None }

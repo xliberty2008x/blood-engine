@@ -30,10 +30,10 @@ part() { # name command...
   pids+=($!)
 }
 part guard sh -c 'python3 "$0/scripts/guard.py" && python3 "$0/tests/guard_test.py"' "$REPO"
-part scene blood_test engine/scene_tests.blood
-part shape blood_test engine/shape_tests.blood
-part package blood_test engine/package_tests.blood
-part frame blood_test engine/frame_tests.blood
+for file in "$REPO"/engine/*_tests.blood; do
+  name="$(basename "$file" _tests.blood)"
+  part "$name" blood_test "engine/${name}_tests.blood"
+done
 part patches blood_test src/geometry/io/mesh3d_extract_tests.blood src/geometry/mesh/decimate_tests.blood
 # macOS denoises with Bloodshot's own code.
 [[ "$MACHINE" == Linux* ]] && part denoiser denoiser

@@ -98,6 +98,9 @@ local CLASSES = {
 	Lighting = set(BASE .. "Ambient OutdoorAmbient Brightness LightingStyle PrioritizeLightingQuality EnvironmentDiffuseScale EnvironmentSpecularScale ExposureCompensation"),
 }
 
+-- Properties that a test forbids, as Studio does for a script without the right to them.
+local locked = {}
+
 local METHODS = {}
 local function create(class)
 	assert(CLASSES[class], "unknown class " .. tostring(class))
@@ -117,6 +120,7 @@ local function create(class)
 		end,
 		__newindex = function(_, key, value)
 			assert(CLASSES[class][key], `{class} has no property {key}`)
+			assert(not locked[key], `The current thread cannot write '{key}'`)
 			assert(value ~= nil or key == "Parent", `{class}.{key} was set to nil`)
 			if key == "Parent" then
 				local before = state.props.Parent
@@ -335,6 +339,17 @@ local services = {
 	MaterialService = create("MaterialService"),
 	Lighting = create("Lighting"),
 }
+-- A new place in Studio starts with these.
+for name, value in {
+	LightingStyle = "Enum.LightingStyle.Soft",
+	PrioritizeLightingQuality = false,
+	EnvironmentDiffuseScale = 0.5,
+	EnvironmentSpecularScale = 0.5,
+	Ambient = Color3.new(0.27, 0.27, 0.27),
+	OutdoorAmbient = Color3.new(0.5, 0.5, 0.5),
+} do
+	services.Lighting[name] = value
+end
 local workspace = create("Workspace")
 local game = {
 	GetService = function(_, name)
@@ -356,5 +371,6 @@ return {
 	},
 	decode = decode,
 	create = create,
+	locked = locked,
 	files = FILES,
 }
