@@ -13,7 +13,6 @@ static NSWindow *open_window(void) {
     [window center];
     [window makeKeyAndOrderFront:nil];
     if (@available(macOS 14.0, *)) [NSApp activate];
-    else [NSApp activateIgnoringOtherApps:YES];
     return window;
 }
 
