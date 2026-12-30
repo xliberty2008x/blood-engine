@@ -37,6 +37,8 @@ pub struct ShotEvent {
 pub struct Track {
     pub times: Vec<f64>
     pub positions: Vec<f64>
+    /// Angular velocity, rad/s, laid out as positions. Turn the drawn balls with it.
+    pub spins: Vec<f64>
     pub events: Vec<ShotEvent>
     pub pocketed_at: Vec<Option<f64>>
 }
@@ -456,13 +458,17 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
     states[i] = out
 }
 
-priv fn frame(fs: [Flight], time: f64, dt: f64, max_positions: u64, mut track: Track) fails { Problem } {
+priv fn frame(s: Shot, fs: [Flight], time: f64, dt: f64, max_positions: u64, mut track: Track) fails { Problem } {
     if track.positions.len() + 3 * fs.len() > max_positions {
         fail Problem { code: "frames", at: "max_positions", message: "Збільш ліміт координат або інтервал між кадрами." }
     }
     track.times.push(time)
     for f in fs {
-        for k in 0u64..3 { track.positions.push(coord(f, k, dt)) }
+        let b = advance(s, f, dt)
+        for k in 0u64..3 {
+            track.positions.push(coord(f, k, dt))
+            track.spins.push(b[6+k])
+        }
     }
 }
 
@@ -472,7 +478,7 @@ pub fn Shot.play(s: Shot, centers: [f64], cue_id: u64, cue: Cue, step: f64,
                  max_positions: u64 = 12000000, max_events: u64 = 100000) -> Track fails { Problem } {
     let bounds = limits(s, centers, cue_id, step)?
     let ms = mouths(s)?
-    let track = Track { times: [], positions: [], events: [], pocketed_at: [] }
+    let track = Track { times: [], positions: [], spins: [], events: [], pocketed_at: [] }
     let states: Vec<[f64; 9]> = []
     for i in 0..centers.len()/3 {
         let c = [centers[3*i], centers[3*i+1], centers[3*i+2]]
@@ -497,7 +503,7 @@ pub fn Shot.play(s: Shot, centers: [f64], cue_id: u64, cue: Cue, step: f64,
         let edge = next_boundary(s, fs, bounds, ms, track.pocketed_at)?
         if edge.dt == std.f64.INFINITY {
             if track.times.len() == 0 || track.times[track.times.len()-1] < time {
-                frame(fs, tick, 0.0, max_positions, mut track)?
+                frame(s, fs, tick, 0.0, max_positions, mut track)?
             }
             break
         }
@@ -506,7 +512,7 @@ pub fn Shot.play(s: Shot, centers: [f64], cue_id: u64, cue: Cue, step: f64,
             fail Problem { code: "duration", at: "events", message: "Перевір скупчення контактів і швидкість згасання руху." }
         }
         while tick <= end {
-            frame(fs, tick, tick - time, max_positions, mut track)?
+            frame(s, fs, tick, tick - time, max_positions, mut track)?
             tick = track.times.len().to_f64() * step
         }
         for i in 0..fs.len() {
