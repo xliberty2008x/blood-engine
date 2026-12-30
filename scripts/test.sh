@@ -57,6 +57,7 @@ done < <(cut -f1 "$logs/tests" | sort -u)
 part patches blood_test src/geometry/io/mesh3d_extract_tests.blood src/geometry/mesh/decimate_tests.blood
 # macOS denoises with Bloodshot's own code.
 [[ "$MACHINE" == Linux* ]] && part denoiser denoiser
+[[ "$MACHINE" == Linux* ]] && part live-frame "$REPO/live/ci.sh"
 part example-studio example
 
 ((${#names[@]})) || { echo "no part is called $only" >&2; exit 2; }

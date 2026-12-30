@@ -33,12 +33,20 @@ priv fn face(mut points: [f32], mut normals: [f32], mut indices: [u32], base: u6
     }
 }
 
+@derive(std.Json)
 pub struct Problem { pub code: str, pub at: str, pub message: str }
 
 // Floor (just the cube's top), three boxes and one sphere.
 pub const VERTICES: u64 = 24 + 6 * (STEPS + 1) * (STEPS + 1)
 pub const INDICES: u64 = 36 + 36 * STEPS * STEPS
 pub const INSTANCES: u64 = 5
+// Only the demo reuses the top face of the first mesh as a floor.
+priv const BOX: u32 = 6 * 2 * 3
+priv const DEMO: [u32; 12] = [
+    0, 2 * 3, 0, 1,
+    0, BOX, 1, 3,
+    BOX, INDICES.to_u32() - BOX, 4, 1
+]
 
 priv const TRANSFORMS: [f32; 60] = [
     3.4,0.0,0.0, 0.0,   0.0,1.00,0.0,-1.00,   0.0,0.0,3.0, 0.0,
