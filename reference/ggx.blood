@@ -1,0 +1,27 @@
+namespace reference
+
+// Розтягуємо напрям огляду в дотичній площині до одиничної шорсткості.
+// На сфері видимі нормалі задає сума цього напряму і рівномірної проби шапки.
+priv fn facet(view: V, n: V, alpha: f64, u: f64, v: f64) -> V {
+    let t = tangent_axis(n)
+    let b = cross(n,t)
+    let eye = unit(V { x: alpha*dot(view,t), y: alpha*dot(view,b),
+                       z: std.num.max(0.0, dot(view,n)) })
+    let height = (1.0+eye.z)*(1.0-v)
+    let z = height-eye.z
+    let radius = std.f64.sqrt(std.num.max(0.0,1.0-z*z))
+    let (sn,cs) = std.f64.sin_cos(std.f64.TAU*u)
+    let horizontal = add(mul(t,eye.x+radius*cs), mul(b,eye.y+radius*sn))
+    if height == 0.0 { return n }
+    unit(add(mul(n,height), mul(horizontal,alpha)))
+}
+
+// Після скорочення густини вибірки видимих мікрограней лишається G₂ / G₁.
+// Форма без ділення на косинус також працює на ковзному куті.
+priv fn visibility(alpha: f64, view: f64, light: f64) -> f64 {
+    if light <= 0.0 { return 0.0 }
+    let a2 = alpha*alpha
+    let sv = std.f64.sqrt(a2+(1.0-a2)*view*view)
+    let sl = std.f64.sqrt(a2+(1.0-a2)*light*light)
+    light*(view+sv)/(light*sv+view*sl)
+}
