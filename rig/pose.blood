@@ -2,7 +2,14 @@ namespace rig
 
 // Coordinate system: glTF, Y up. Matrices are row-major affine 3x4.
 // A key holds local translation (3), quaternion xyzw (4) and scale (3).
-priv fn interpolate(a: f32, b: f32, t: f32) -> f32 { a+(b-a)*t }
+priv fn interpolate(a: f32, b: f32, t: f32) -> f32 {
+    // Keep the exact endpoint even when b is too small to affect b-a.
+    if t==0.0f32 { return a }
+    if t==1.0f32 { return b }
+    // Opposite signs can overflow b-a for finite input translations.
+    if (a<0.0f32)!=(b<0.0f32) { return a*(1.0f32-t)+b*t }
+    a+(b-a)*t
+}
 
 priv fn local_transform(keys: [f32], a: u64, b: u64, t: f32, mut m: [f32]) {
     // Both ends may be slightly off the unit sphere after quantization.
@@ -251,4 +258,19 @@ test "normalized input and two differently rounded endpoints give the same arc" 
     }
     q[7] = 0.01f32
     assert pose(parents,inv,q,0,1,0.25f32,mut world,mut test_pose)==-5
+}
+
+test "preserve translation endpoints and opposite finite extremes" {
+    let parent=[-1i32]
+    let inv=[1.0f32,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0]
+    let keys=[16777216.0f32,3.0e38,0.0, 0.0,0.0,0.0,1.0, 1.0,1.0,1.0,
+              0.25,-3.0e38,0.0, 0.0,0.0,0.0,1.0, 1.0,1.0,1.0]
+    let world=[0.0f32;12]
+    let pal=[0.0f32;12]
+    for t in [0.0f32,0.5f32,1.0f32] {
+        assert pose(parent,inv,keys,0,1,t,mut world,mut pal)==1
+        if t==0.0f32 { assert pal[3]==keys[0] && pal[7]==keys[1] }
+        if t==0.5f32 { assert pal[7]==0.0f32 }
+        if t==1.0f32 { assert pal[3]==keys[10] && pal[7]==keys[11] }
+    }
 }
