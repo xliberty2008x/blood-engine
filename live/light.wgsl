@@ -83,6 +83,7 @@ fn lamp_gloss(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, roughness: f32) -> Gloss
   let axes = frame_of(n);
   var eye = v * axes;
   eye = normalize(vec3f(eye.xy, max(eye.z, 1e-3)));
+  let ray = vec3f(-eye.xy, eye.z);
   let alpha = max(roughness * roughness, 1e-3);
   var sum = vec3f(0.0);
   if (p.y < lamp.at.y) {
@@ -101,9 +102,14 @@ fn lamp_gloss(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, roughness: f32) -> Gloss
         e.a = last;
         e.b = first;
       }
-      // Lines bend a little in slope space, one middle point is enough.
+      // Lines bend in slope space. Split the edge where it passes closest to the mirror ray,
+      // there the lobe is, so a sharp glare keeps the exact outline of the lamp.
+      let across = cross(e.a, e.b);
+      let from_a = dot(cross(e.a, ray), across);
+      let from_b = dot(cross(ray, e.b), across);
+      let part = select(0.5, clamp(from_a / (from_a + from_b), 0.0, 1.0), from_a + from_b > 0.0);
       let a = slope(e.a, eye, alpha);
-      let m = slope(0.5 * (e.a + e.b), eye, alpha);
+      let m = slope(mix(e.a, e.b, part), eye, alpha);
       let b = slope(e.b, eye, alpha);
       sum += wedge(a, m) + wedge(m, b);
     }

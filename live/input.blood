@@ -20,6 +20,9 @@ pub struct Scene {
     /// as centre and half sizes. They are not drawn, meshes on their own give no shadow.
     pub spheres: Vec<f32> = []
     pub boxes: Vec<f32> = []
+    /// Colour RGB and the three numbers of materials for every sphere, then every box:
+    /// what a coat mirrors. Empty makes them black in mirrors.
+    pub paints: Vec<f32> = []
 }
 
 priv fn require_finite(values: [f32], at: str) fails { Problem } {
@@ -27,6 +30,12 @@ priv fn require_finite(values: [f32], at: str) fails { Problem } {
         if !std.f32.is_finite(x) {
             fail Problem { code: "nonfinite", at: at.clone(), message: "Передайте лише скінченні числа." }
         }
+    }
+}
+
+priv fn require_material(m: [f32], at: str) fails { Problem } {
+    if m[0] < 0.0 || m[0] > 1.0 || m[1] < 1.0 || m[2] < 0.0 || m[2] > 1.0 {
+        fail Problem { code: "range", at: at.clone(), message: "Частка й шорсткість від 0 до 1, показник заломлення від 1." }
     }
 }
 
@@ -68,10 +77,7 @@ pub fn Scene.check(s: Scene) fails { Problem } {
     }
     require_finite(s.materials, "materials")?
     for i in 0..s.materials.len()/3 {
-        let r = s.materials[3*i+2]
-        if s.materials[3*i] < 0.0 || s.materials[3*i] > 1.0 || s.materials[3*i+1] < 1.0 || r < 0.0 || r > 1.0 {
-            fail Problem { code: "range", at: "materials[$i]", message: "Частка й шорсткість від 0 до 1, показник заломлення від 1." }
-        }
+        require_material(s.materials[3*i..3*i+3], "materials[$i]")?
     }
     if s.spheres.len()%4 != 0 || s.boxes.len()%6 != 0 {
         fail Problem { code: "length", at: "spheres", message: "На кулю дайте центр і радіус, на коробку центр і три півширини." }
@@ -85,6 +91,13 @@ pub fn Scene.check(s: Scene) fails { Problem } {
         if s.boxes[6*i+3] <= 0.0 || s.boxes[6*i+4] <= 0.0 || s.boxes[6*i+5] <= 0.0 {
             fail Problem { code: "range", at: "boxes[$i]", message: "Дайте додатні півширини." }
         }
+    }
+    if !s.paints.is_empty() && s.paints.len() != s.spheres.len()/4*6 + s.boxes.len() {
+        fail Problem { code: "length", at: "paints", message: "На кожну кулю, далі на кожну коробку дайте колір і матеріал, шість чисел." }
+    }
+    require_finite(s.paints, "paints")?
+    for i in 0..s.paints.len()/6 {
+        require_material(s.paints[6*i+3..6*i+6], "paints[$i]")?
     }
     for i in 0..s.meshes.len()/4 {
         let a = s.meshes[4*i].to_u64()
@@ -149,7 +162,7 @@ pub fn load(input: [u8], mut lengths: [u64], mut error: [u8],
         }
     }
     let sizes = [s.points.len(), s.normals.len(), s.transforms.len(), s.colors.len(), s.indices.len(), s.meshes.len(), s.colors.len(),
-                 std.num.max(s.spheres.len() + s.boxes.len()/6*8, 4u64)]
+                 std.num.max(s.spheres.len()*3 + s.boxes.len()/6*16, 4u64)]
     put(mut lengths, sizes)
     if query { return 1 }
     if p.len() != sizes[0] || n.len() != sizes[1] || t.len() != sizes[2] || c.len() != sizes[3] ||
@@ -173,6 +186,13 @@ pub fn load(input: [u8], mut lengths: [u64], mut error: [u8],
         for k in 0u64..3 {
             blockers[s.spheres.len()+8*i+k] = s.boxes[6*i+k]
             blockers[s.spheres.len()+8*i+4+k] = s.boxes[6*i+3+k]
+        }
+    }
+    let paints = s.spheres.len() + s.boxes.len()/6*8
+    for i in 0..(blockers.len()-paints)/8 {
+        for k in 0u64..3 {
+            blockers[paints+8*i+k] = if s.paints.is_empty() { 0.0 } else { s.paints[6*i+k] }
+            blockers[paints+8*i+4+k] = if s.paints.is_empty() { 1.0 } else { s.paints[6*i+3+k] }
         }
     }
     if !s.lamp.is_empty() {

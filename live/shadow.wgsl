@@ -1,7 +1,9 @@
 // How much of the lamp a point sees past spheres and boxes. No shadow map, no random samples.
 // The lamp is cut into strips along X. On a strip both the light and the shadow of a convex
 // thing have closed forms, across the strip a box edge gives its covered share.
-@group(0) @binding(1) var<storage, read> blockers: array<vec4f>; // spheres first, then centre and half sizes of boxes
+@group(0) @binding(1) var<storage, read> blockers: array<vec4f>;
+// Spheres first, then centre and half sizes of boxes, then colour and material of each in the same order.
+fn boxes_after(spheres: u32) -> u32 { return (arrayLength(&blockers) - 3u * spheres) / 4u; }
 
 const NEAR = 8; // blockers that can shade one point at once
 
@@ -73,7 +75,7 @@ fn box_cut(c: vec3f, half: vec3f, h: f32, z: f32, width: f32) -> Cut {
 fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   let h = lamp.at.y - p.y;
   if (h <= 0.0) { return 1.0; }
-  let boxes = (arrayLength(&blockers) - spheres) / 2u;
+  let boxes = boxes_after(spheres);
   // Keep only the blockers that some ray to the lamp can meet. At the height of its centre
   // such a ray passes within the radius times the slant of the longest ray.
   let away = lamp.at - p;
@@ -83,9 +85,10 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   for (var i = 0u; i < spheres + boxes && kept < NEAR; i++) {
     let k = select(spheres + 2u * (i - spheres), i, i < spheres);
     let c = blockers[k].xyz - p;
-    let size = select(length(blockers[min(k + 1u, arrayLength(&blockers) - 1u)].xyz), blockers[k].w, i < spheres);
+    let half = select(blockers[k + 1u].xyz, blockers[k].www, i < spheres);
+    let size = select(length(half), half.x, i < spheres);
     let t = clamp(c.y / h, 0.0, 1.0);
-    if (c.y < -size || any(abs(c.xz - t * away.xz) > t * lamp.half + size * slant)) { continue; }
+    if (c.y + half.y <= 1e-5 || any(abs(c.xz - t * away.xz) > t * lamp.half + size * slant)) { continue; }
     close[kept] = i;
     kept++;
   }

@@ -36,10 +36,13 @@ fn shade(v: Vertex) -> vec3f {
   let way = normalize(eye - v.at);
   let spheres = u32(view.size.w);
   var seen = vec2f(1.0);
-  if (arrayLength(&blockers) > 1u || spheres > 0u) {
+  var around = vec3f(0.0);
+  if (arrayLength(&blockers) > 1u) {
     seen = vec2f(lamp_seen(lamp, v.at, n, spheres, 8u), glare_seen(lamp, v.at, n, way, v.surface.z, spheres));
+    let share = mirror_share(max(dot(n, way), 0.0), v.surface);
+    if (share > 0.0) { around = share * mirrored(lamp, v.at, reflect(-way, n), spheres); }
   }
-  return view.lamp.w * lit(lamp, v.at, n, way, v.color, v.surface, seen);
+  return view.lamp.w * (lit(lamp, v.at, n, way, v.color, v.surface, seen) + around);
 }
 @fragment fn fs(v: Vertex) -> @location(0) vec4f {
   let light = shade(v);
