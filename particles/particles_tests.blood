@@ -1,0 +1,164 @@
+namespace particles
+
+priv fn drop() -> Source { Source { rate: 1, lifetime: 4.0, size: 0.02, y: 10.0, seed: 42 } }
+
+
+priv fn same(a: Vec<f32>, b: Vec<f32>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].to_bits() != b[i].to_bits() { return false } }
+    true
+}
+
+priv fn identical(a: Frame, b: Frame) -> bool {
+    same(a.positions, b.positions) && same(a.velocities, b.velocities) &&
+        same(a.sizes, b.sizes) && same(a.ages, b.ages)
+}
+
+test "particles: drop from rest over sixty steps matches the independent targets in 42" {
+    let src = drop()
+    for drag in [0.0f32, 2.0f32] {
+        src.drag = drag
+        let s = src.start().value()?
+        let f = Frame {}
+        assert s.step(1.0, mut f).is_none()
+        for _ in 0..60 { assert s.step(1.0 / 60.0, mut f).is_none() }
+        let distance = 10.0 - f.positions[4]
+        let speed = -f.velocities[4]
+        let d: f32 = if drag == 0.0 { 4.905 } else { 2.784 }
+        let v: f32 = if drag == 0.0 { 9.81 } else { 4.241 }
+        assert std.f32.abs(distance - d) <= d * 0.005
+        assert std.f32.abs(speed - v) <= v * 0.005
+    }
+}
+
+test "particles: rebound energy gives one quarter of the original height" {
+    let src = drop()
+    src.y = 1.0
+    src.restitution = 0.5
+    let s = src.start().value()?
+    let f = Frame {}
+    assert s.step(1.0, mut f).is_none()
+    let peak: f32 = 0.0
+    for _ in 0..55 {
+        assert s.step(1.0 / 60.0, mut f).is_none()
+        if f.velocities[1] > 0.0 || peak > 0.0 { peak = std.num.max(peak, f.positions[1]) }
+    }
+    assert std.f32.abs(peak - 0.25) <= 0.0025
+    assert s.step(1.0, mut f).is_none()
+    assert f.positions[4] == 0.0 && f.velocities[4] == 0.0
+}
+
+test "particles: sweep across a 1 cm plate and travel for the remaining time" {
+    let src = drop()
+    src.y = 1.01
+    src.top = 0.01
+    src.speed_y = -100.0
+    src.restitution = 1.0
+    let s = src.start().value()?
+    let f = Frame {}
+    let dt: f64 = 1.0 / 60.0
+    assert 1.01 - 100.0 * dt < 0.0
+    assert s.step(1.0 + dt, mut f).is_none()
+    // Energy at impact and the remaining fraction of the step.
+    let speed = std.f64.sqrt(10000.0 + 2.0 * 9.81)
+    let left = dt - 2.0 / (100.0 + speed)
+    let y = 0.01 + speed * left - 4.905 * left * left
+    assert std.f64.abs(f.positions[1].to_f64() - y) < 1e-6
+    assert f.velocities[1] > 0.0
+}
+
+test "particles: exact count for one, regular and irregular steps, even after expiry" {
+    let src = drop()
+    src.rate = 1000
+    src.lifetime = 0.5
+    let once = src.start().value()?
+    let regular = once
+    let irregular = once
+    let a = Frame {}
+    let b = Frame {}
+    assert once.step(2.5, mut a).is_none()
+    for _ in 0..150 { assert regular.step(1.0 / 60.0, mut b).is_none() }
+    assert regular.emitted() == 2500 && once.emitted() == 2500
+    assert identical(a, b)
+    for dt in [0.001f64, 0.0, 0.137, 0.062, 1.3, 1.0] { assert irregular.step(dt, mut b).is_none() }
+    assert irregular.emitted() == 2500 && identical(a, b)
+    assert a.ages.len() == 500 && a.ages[0] == 0.0 && a.ages[499] == 0.499
+    assert a.sizes[0] == 0.02 && a.positions.len() == 1500 && a.velocities.len() == 1500
+}
+
+test "particles: seeded spray replays every float bit from start and snapshot" (seed: u64) {
+    let src = drop()
+    src.seed = seed
+    src.rate = 30
+    src.spread = 3.0
+    src.drag = 2.0
+    src.restitution = 0.6
+    src.y = 0.4
+    let s = src.start().value()?
+    let replay = src.start().value()?
+    let a = Frame {}
+    let b = Frame {}
+    assert s.step(0.137, mut a).is_none()
+    let saved = s
+    assert s.step(0.863, mut a).is_none()
+    assert replay.step(1.0, mut b).is_none()
+    assert identical(a, b)
+    assert saved.step(0.863, mut b).is_none()
+    assert identical(a, b) && saved.emitted() == s.emitted()
+    src.seed = seed ^ 1
+    let other = src.start().value()?
+    assert other.step(1.0, mut b).is_none()
+    assert !same(a.positions, b.positions)
+    for i in 0..a.ages.len() { assert a.positions[3 * i + 1] >= 0.0 }
+}
+
+test "particles: invalid parameters and time have actionable errors and preserve the frame" {
+    let src = drop()
+    let s = src.start().value()?
+    let f = Frame {}
+    src.drag = -1.0
+    let .Err(p) = src.start() else { assert false; return }
+    assert p.code == "drag" && p.at == "drag" && p.message != ""
+    src.drag = 0.0
+    src.restitution = std.f32.NAN
+    assert src.start().is_err()
+    assert s.step(1.0, mut f).is_none()
+    for dt in [-1.0f64, std.f64.NAN, std.f64.INFINITY] {
+        let .Some(e) = s.step(dt, mut f) else { assert false; return }
+        assert e.code == "step" && e.at == "dt" && e.message != ""
+        assert s.emitted() == 1 && f.ages.len() == 1 && f.ages[0] == 0.0
+    }
+}
+
+test "particles: roundoff at a birth boundary does not delay the last drop" {
+    let src = drop()
+    src.rate = 1000
+    let s = src.start().value()?
+    let f = Frame {}
+    for _ in 0..77 { assert s.step(2.5 / 77.0, mut f).is_none() }
+    assert s.emitted() == 2500
+    let early = src.start().value()?
+    assert early.step(2.5 - 1e-10, mut f).is_none()
+    assert early.emitted() == 2499
+}
+
+test "particles: elastic return, sticking contact and weak drag" {
+    let src = drop()
+    src.y = 0.0
+    src.speed_y = 1.0
+    src.restitution = 1.0
+    let s = src.start().value()?
+    let f = Frame {}
+    assert s.step(1.0 + 8.5 / 9.81, mut f).is_none()
+    assert std.f32.abs(f.velocities[1] - 0.5) < 1e-6
+    src.speed_y = -1.0
+    src.restitution = 0.0
+    let stuck = src.start().value()?
+    assert stuck.step(1.5, mut f).is_none()
+    assert f.positions[1] == 0.0 && f.velocities[1] == 0.0
+    src = drop()
+    src.drag = 1e-10
+    let weak = src.start().value()?
+    assert weak.step(2.0, mut f).is_none()
+    assert std.f32.abs(f.positions[4] - 5.095) < 1e-5
+}

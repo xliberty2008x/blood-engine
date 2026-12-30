@@ -1,0 +1,113 @@
+namespace live
+
+// One grid per face. The two increasing axes cross to the outward normal.
+// Project the same grids onto a unit sphere, keeping shared edges coincident.
+priv const STEPS: u64 = 96
+
+priv fn face(mut points: [f32], mut normals: [f32], mut indices: [u32], base: u64, first: u64,
+             axis: u64, sign: f32, steps: u64) {
+    for j in 0..=steps {
+        for i in 0..=steps {
+            let p: [f32; 3] = [0.0, 0.0, 0.0]
+            p[axis] = sign
+            p[(axis + 1) % 3] = sign * (2.0 * i.to_f32() - steps.to_f32()) / steps.to_f32()
+            p[(axis + 2) % 3] = (2.0 * j.to_f32() - steps.to_f32()) / steps.to_f32()
+            let n: [f32; 3] = [0.0, 0.0, 0.0]
+            n[axis] = sign
+            if steps > 1 {
+                let r = std.f32.sqrt(p[0]*p[0] + p[1]*p[1] + p[2]*p[2])
+                for k in 0..3 { p[k] = p[k] / r; n[k] = p[k] }
+            }
+            let v = base + j * (steps + 1) + i
+            for k in 0..3 {
+                points[3*v + k] = p[k]
+                normals[3*v + k] = n[k]
+            }
+            if i < steps && j < steps {
+                let a = v.to_u32()
+                let b = a + steps.to_u32() + 1
+                let quad = [a, a+1, b, b, a+1, b+1]
+                for k in 0..6 { indices[first + 6*(j*steps + i) + k] = quad[k] }
+            }
+        }
+    }
+}
+
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+// Floor (just the cube's top), three boxes and one sphere.
+pub const VERTICES: u64 = 24 + 6 * (STEPS + 1) * (STEPS + 1)
+pub const INDICES: u64 = 36 + 36 * STEPS * STEPS
+pub const INSTANCES: u64 = 5
+
+priv const TRANSFORMS: [f32; 60] = [
+    3.4,0.0,0.0, 0.0,   0.0,1.00,0.0,-1.00,   0.0,0.0,3.0, 0.0,
+    0.6,0.0,0.0,-1.8,   0.0,0.85,0.0, 0.85,   0.0,0.0,0.6,-0.6,
+    0.5,0.0,0.0, 0.0,   0.0,0.55,0.0, 0.55,   0.0,0.0,0.5,-1.2,
+    0.5,0.0,0.0,-0.7,   0.0,0.36,0.0, 0.36,   0.0,0.0,0.5, 1.0,
+    0.8,0.0,0.0, 1.5,   0.0,0.80,0.0, 0.80,   0.0,0.0,0.8, 0.4
+]
+
+priv const COLORS: [f32; 15] = [
+    0.42,0.54,0.62,  0.94,0.36,0.12,  0.13,0.68,0.53,  0.99,0.70,0.20,  0.24,0.52,0.97
+]
+
+pub fn geometry(mut points: [f32], mut normals: [f32], mut indices: [u32],
+                mut transforms: [f32], mut colors: [f32]) fails { Problem } {
+    if points.len() != VERTICES*3 || normals.len() != VERTICES*3 || indices.len() != INDICES ||
+        transforms.len() != INSTANCES*12 || colors.len() != INSTANCES*3 {
+        fail Problem { code: "length", at: "geometry", message: "Звірте розміри з VERTICES, INDICES та INSTANCES." }
+    }
+    let base: u64 = 0
+    let first: u64 = 0
+    for steps in [1u64, STEPS] {
+        for axis in [1u64, 0, 2] {
+            for sign in [1.0f32, -1.0] {
+                face(mut points, mut normals, mut indices, base, first, axis, sign, steps)
+                base += (steps + 1) * (steps + 1)
+                first += 6 * steps * steps
+            }
+        }
+    }
+    for i in 0..transforms.len() { transforms[i] = TRANSFORMS[i] }
+    for i in 0..colors.len() { colors[i] = COLORS[i] }
+}
+
+// World to view, camera looking down -Z. Orbit the point (0, 0.6, 0)
+// on a horizontal circle with radius 7.2 m, 3 m above that point.
+pub fn camera(seconds: f32, mut rows: [f32]) fails { Problem } {
+    if rows.len() != 12 {
+        fail Problem { code: "length", at: "camera", message: "Дайте 12 чисел для матриці 3×4." }
+    }
+    if !std.f32.is_finite(seconds) {
+        fail Problem { code: "time", at: "seconds", message: "Передайте скінченний час у секундах." }
+    }
+    let (s, c) = std.f32.sin_cos(seconds * 0.4)
+    let a: f32 = 5.0 / 13.0
+    let b: f32 = 12.0 / 13.0
+    let m = [c, 0.0, -s, 0.0, -a*s, b, -a*c, -0.6*b, b*s, a, b*c, -7.8-0.6*a]
+    for i in 0..12 { rows[i] = m[i] }
+}
+
+// The C host maps a zero return to a diagnostic at the call site.
+@export("live_sizes")
+pub fn sizes(mut counts: [u32]) -> u32 {
+    if counts.len() != 5 { return 0 }
+    let lengths = [VERTICES*3, VERTICES*3, INSTANCES*12, INSTANCES*3, INDICES]
+    for i in 0..5 { counts[i] = lengths[i].to_u32() }
+    1
+}
+
+@export("live_geometry")
+pub fn write_geometry(mut points: [f32], mut normals: [f32], mut transforms: [f32],
+                      mut colors: [f32], mut indices: [u32]) -> u32 {
+    try { geometry(mut points, mut normals, mut indices, mut transforms, mut colors)? }
+    catch { Problem { .. } => return 0 }
+    1
+}
+
+@export("live_camera")
+pub fn write_camera(seconds: f32, mut rows: [f32]) -> u32 {
+    try { camera(seconds, mut rows)? } catch { Problem { .. } => return 0 }
+    1
+}

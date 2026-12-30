@@ -1,0 +1,206 @@
+namespace rigglb
+
+// Defer expansion until we know the full clock. An exporter can place a
+// constant or a pair of endpoints before the first fully sampled channel.
+priv struct Track { values: Span, offset: u64, lanes: u64, constant: bool }
+
+// Blender's optimized STEP keys can differ by roundoff. Measure the full
+// range of each component. LINEAR retains even very small movements.
+priv fn stationary(b: [u8], values: Span, lanes: u64, offset: u64, step: bool, at: str) -> bool fails { Problem } {
+    let changed=false
+    for j in 0u64..lanes {
+        let lo=values.number(b,0,j)
+        let hi=lo
+        for i in 1u64..values.count {
+            let x=values.number(b,i,j)
+            if x==lo { continue }
+            if !step { return false }
+            if !std.f32.is_finite(x) || !std.f32.is_finite(lo) {
+                fail issue("number",at,"expected finite STEP values")
+            }
+            changed=true
+            if x<lo { lo=x }
+            if x>hi { hi=x }
+            if hi-lo>=0.0001f32 { return false }
+        }
+    }
+    // Broadcasting the first value must not hide an invalid scale or rotation.
+    if changed && offset!=0 {
+        let key=[0.0f32,0.0,0.0, 0.0,0.0,0.0,1.0, 1.0,1.0,1.0]
+        for i in 1u64..values.count {
+            for j in 0u64..lanes { key[offset+j]=values.number(b,i,j) }
+            check_key(key,at)?
+        }
+    }
+    true
+}
+
+priv fn merge_clock(b: [u8], times: Span, constant: bool, at: str, mut clip: Clip) fails { Problem } {
+    let n=clip.times.len()
+    let different=n!=0 && n!=times.count
+    if !constant && different {
+        if (n!=2 && times.count!=2) || times.number(b,0,0)!=clip.times[0]
+            || times.number(b,times.count-1,0)!=clip.times[n-1] {
+            fail issue("clock",at,"use the full timeline or exactly its two endpoints")
+        }
+    }
+    let replace=!constant && times.count>n
+    if replace { clip.times=[] }
+    let previous=-1.0f32
+    for i in 0u64..times.count {
+        let t=times.number(b,i,0)
+        if !std.f32.is_finite(t) || t<0.0f32 || t<=previous {
+            fail issue("time","$at.input[$i]","expected finite, strictly increasing seconds")
+        }
+        previous=t
+        if constant { continue }
+        if replace {
+            clip.times.push(t)
+        } else if !different && t!=clip.times[i] {
+            fail issue("clock","$at.input[$i]","resample moving joint channels on one timeline")
+        }
+    }
+}
+
+// glTF LINEAR uses the shortest spherical arc for rotations. Work in f64
+// so opposite finite f32 translations and large time ranges stay finite.
+priv fn between(b: [u8], track: Track, t: f64, dest: u64, mut keys: Vec<f32>) {
+    let v=track.values
+    let u=1.0f64-t
+    let w=t
+    if track.lanes==4 {
+        let aa=0.0f64
+        let bb=0.0f64
+        let dot=0.0f64
+        for j in 0u64..4 {
+            let x=v.number(b,0,j).to_f64()
+            let y=v.number(b,1,j).to_f64()
+            aa+=x*x
+            bb+=y*y
+            dot+=x*y
+        }
+        // Both original keys are checked unchanged by check_key below.
+        if !(aa>0.0 && bb>0.0) { return }
+        let cosine=std.f64.abs(dot)/std.f64.sqrt(aa*bb)
+        if cosine<0.999999999f64 {
+            let angle=std.f64.acos(cosine)
+            let sine=std.f64.sin(angle)
+            u=std.f64.sin(u*angle)/sine
+            w=std.f64.sin(w*angle)/sine
+        }
+        u/=std.f64.sqrt(aa)
+        w/=std.f64.sqrt(bb)
+        if dot<0.0 { w=-w }
+    }
+    for j in 0u64..track.lanes {
+        keys[dest+j]=(u*v.number(b,0,j).to_f64()+w*v.number(b,1,j).to_f64()).to_f32()
+    }
+}
+
+fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32]) -> Clip fails { Problem } {
+    let a=doc.animations[index]
+    let clip=Clip { name: a.name.clone() }
+    let n=order.slot.len()
+    let tracks: Vec<Track>=[]
+    let fallback: Option<Span>=.None
+    let used=Vec.filled(n*3,false)
+    for k in 0u64..a.channels.len() {
+        let c=a.channels[k]
+        let at="animations[$index].channels[$k]"
+        // A channel without a target node has no effect in core glTF.
+        let .Some(node)=c.target.node else { continue }
+        if node>=order.by_node.len() { fail issue("target",at,"unknown animation node") }
+        if order.bridge[node] { fail issue("ancestor",at,"include the animated ancestor in the skin") }
+        let joint=order.by_node[node]
+        if joint==n { continue }
+        let path=c.target.path
+        if path!="translation" && path!="rotation" && path!="scale" {
+            fail issue("target",at,"expected translation, rotation or scale")
+        }
+        let channel=if path=="translation" {0u64} else if path=="rotation" {1u64} else {2u64}
+        if used[3*joint+channel] { fail issue("duplicate",at,"one channel per joint and property") }
+        used[3*joint+channel]=true
+        if c.sampler>=a.samplers.len() { fail issue("sampler",at,"missing animation sampler") }
+        let s=a.samplers[c.sampler]
+        if s.interpolation!="LINEAR" && s.interpolation!="STEP" {
+            fail issue("interpolation",at,"bake the sampler as LINEAR")
+        }
+        let lanes=if channel==1 {4u64} else {3u64}
+        let offset=if channel==0 {0u64} else if channel==1 {3u64} else {7u64}
+        let times=span(doc,s.input,"SCALAR",1,"time")?
+        let values=span(doc,s.output,if channel==1 {"VEC4"} else {"VEC3"},lanes,path)?
+        if times.count!=values.count { fail issue("count",at,"one transform per key time") }
+        let constant=stationary(bin,values,lanes,offset,s.interpolation=="STEP",at)?
+        if s.interpolation=="STEP" && !constant {
+            fail issue("interpolation",at,"use STEP only for a constant channel")
+        }
+        merge_clock(bin,times,constant,at,mut clip)?
+        if tracks.len()==0 { fallback=.Some(times) }
+        tracks.push(Track { values, offset: joint*10+offset, lanes, constant })
+    }
+    // An entirely static clip keeps the first participating sampler's times.
+    if clip.times.len()==0 && fallback is .Some(times) {
+        for i in 0u64..times.count { clip.times.push(times.number(bin,i,0)) }
+    }
+    let count=clip.times.len()
+    for f in 0u64..count {
+        let start=clip.keys.len()
+        for v in rest { clip.keys.push(v) }
+        for track in tracks {
+            let pair=!track.constant && track.values.count<count
+            if pair && f>0 && f+1<count {
+                let first=clip.times[0].to_f64()
+                let t=(clip.times[f].to_f64()-first)/(clip.times[count-1].to_f64()-first)
+                between(bin,track,t,start+track.offset,mut clip.keys)
+                continue
+            }
+            let row=if track.constant || f==0 {0u64} else if pair {1u64} else {f}
+            for j in 0u64..track.lanes {
+                clip.keys[start+track.offset+j]=track.values.number(bin,row,j)
+            }
+        }
+        for j in 0u64..n {
+            let base=(f*n+j)*10
+            check_key(clip.keys[base..base+10],"animations[$index].frames[$f].joints[$j]")?
+        }
+    }
+    clip
+}
+
+/// Decode a selected skin from an in-memory GLB. This function reads only
+/// the skeletal subset. Materials and other skins stay with the scene loader.
+pub fn read(data: [u8], skin: u64) -> Model fails { Problem } {
+    let (doc,start)=unpack(data)?
+    let bin=data[start..data.len()]
+    let model=Model {}
+    let order=skeleton(doc,bin,skin,mut model)?
+    geometry(doc,bin,skin,order,mut model)?
+    for i in 0u64..doc.animations.len() {
+        let clip=extract_clip(doc,bin,i,order,model.rest)?
+        if clip.times.len()!=0 { model.clips.push(clip) }
+    }
+    model
+}
+
+/// Convert glTF seconds to the caller's integer clock for rig.cursor.
+/// Keep absolute time, rounding to nearest tick. Never coalesce two keys.
+pub fn Clip.ticks(clip: Clip, rate: u64) -> Vec<u64> fails { Problem } {
+    if rate==0 || clip.times.len()==0 {
+        fail issue("ticks","times","provide key times and a positive tick rate")
+    }
+    let result: Vec<u64>=[]
+    for i in 0u64..clip.times.len() {
+        let time=clip.times[i].to_f64()*rate.to_f64()
+        // Above 2^52 an f64 has no fraction. Adding half can change an odd tick.
+        let rounded=if time<4503599627370496.0f64 {time+0.5f64} else {time}
+        if !(time>=0.0f64 && rounded<18446744073709551616.0f64) {
+            fail issue("ticks","times[$i]","choose a clock that fits in u64")
+        }
+        let tick=rounded.to_u64()
+        if i>0 && tick<=result[i-1] {
+            fail issue("ticks","times[$i]","use increasing keys and a finer clock")
+        }
+        result.push(tick)
+    }
+    result
+}

@@ -1,0 +1,17 @@
+namespace particles
+
+priv fn measure(mut b: std.perf.Bencher, n: u32) -> u64 {
+    let src = Source { rate: n, lifetime: 1.0, size: 0.01, y: 10.0, spread: 2.0, drag: 2.0, seed: 42 }
+    let .Ok(s) = src.start() else { return 0 }
+    let frame = Frame {}
+    assert s.step(1.0, mut frame).is_none()
+    while b.step() {
+        assert s.step(1.0 / 60.0, mut frame).is_none()
+        assert frame.ages.len() == n.to_u64()
+        frame.positions[1].black_box()
+    }
+    s.emitted()
+}
+
+pub fn bench_step_10000(mut b: std.perf.Bencher) -> u64 { measure(mut b, 10000) }
+pub fn bench_step_100000(mut b: std.perf.Bencher) -> u64 { measure(mut b, 100000) }

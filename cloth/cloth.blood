@@ -1,0 +1,233 @@
+namespace cloth
+
+pub struct Problem {
+    pub code: str
+    pub at: str
+    pub message: str
+    pub hint: str
+}
+
+/// Горизонтальна викрійка з центром (0, height, 0). Розміри в метрах.
+@derive(Copy)
+pub struct Grid {
+    pub cols: u32
+    pub rows: u32
+    pub width: f32
+    pub length: f32
+    pub height: f32
+}
+
+pub enum Support {
+    Pins(Vec<u32>)
+    Rails { gap: f32, radius: f32, friction: f32 }
+}
+
+@derive(Copy)
+pub struct Motion {
+    pub dt: f32
+    pub steps: u32
+    pub iterations: u32 = 12
+    pub damping: f32 = 5.0
+}
+
+pub struct Sheet {
+    pub positions: Vec<f32> = []
+    pub indices: Vec<u32> = []
+    pub max_speed: f32 = 0.0
+    pub max_strain: f32 = 0.0
+}
+
+const GRAVITY: f64 = 9.81
+
+fn positive(x: f32, at: str) fails { Problem } {
+    if !(x > 0.0 && std.f32.is_finite(x)) {
+        fail Problem { code: "positive", at: at.clone(), message: "Недопустиме значення.", hint: "Задайте скінченне додатне число." }
+    }
+}
+
+fn validate(g: Grid, support: Support, m: Motion) fails { Problem } {
+    let count = g.cols.to_u64() * g.rows.to_u64()
+    if g.cols < 2 || g.rows < 2 || count > 4294967296 {
+        fail Problem { code: "grid", at: "grid", message: "Сітка не утворює поверхню з індексами u32.", hint: "Задайте принаймні 2 × 2 точки і до 2^32 точок загалом." }
+    }
+    positive(g.width, "grid.width")?
+    positive(g.length, "grid.length")?
+    if !std.f32.is_finite(g.height) {
+        fail Problem { code: "height", at: "grid.height", message: "Висота нескінченна або NaN.", hint: "Задайте скінченну висоту в метрах." }
+    }
+    positive(m.dt, "motion.dt")?
+    if m.iterations == 0 || !(std.f32.is_finite(m.damping) && m.damping >= 0.0) {
+        fail Problem { code: "motion", at: "motion", message: "Некоректні параметри кроку.", hint: "Задайте хоча б одну ітерацію і скінченне невід’ємне згасання." }
+    }
+    match support {
+        .Pins(pins) => {
+            for i in 0..pins.len() {
+                if pins[i].to_u64() >= count {
+                    fail Problem { code: "pin", at: "pins[$i]", message: "Закріплення поза полотном.", hint: "Індекси починаються з нуля і мають бути менші за $count." }
+                }
+            }
+        }
+        .Rails { gap, radius, friction } => {
+            positive(radius, "rails.radius")?
+            positive(gap, "rails.gap")?
+            if gap < 2.0 * radius || g.height < radius || !(friction >= 0.0 && std.f32.is_finite(friction)) {
+                fail Problem { code: "rails", at: "rails", message: "Неприпустимі початкові умови.", hint: "Розділіть осі хоча б на діаметр, починайте над опорами, задайте скінченне тертя ≥ 0." }
+            }
+        }
+    }
+}
+
+/// Кінці ребра задаємо відразу зсувами в xyz.
+@derive(Copy)
+priv struct Edge { a: u64, b: u64, rest: f64 }
+
+priv fn distance(p: [f64], a: u64, b: u64) -> f64 {
+    let x = p[b] - p[a]
+    let y = p[b + 1] - p[a + 1]
+    let z = p[b + 2] - p[a + 2]
+    std.f64.sqrt(x * x + y * y + z * z)
+}
+
+priv fn project(mut p: Vec<f64>, w: [f64], e: Edge) {
+    let (a, b) = (e.a, e.b)
+    let (wa, wb) = (w[a / 3], w[b / 3])
+    let d = distance(p, a, b)
+    if d == 0.0 || wa + wb == 0.0 { return }
+    let scale = (1.0 - e.rest / d) / (wa + wb)
+    for k in 0..3 {
+        let delta = (p[b + k] - p[a + k]) * scale
+        p[a + k] += wa * delta
+        p[b + k] -= wb * delta
+    }
+}
+
+/// Найближча до осі точка всього відрізка. Розподіляємо зсув між кінцями
+/// за барицентричними вагами, дотичну складову обмежуємо тертям Кулона.
+priv fn contact(mut p: Vec<f64>, old: [f64], e: Edge, center: f64, r: f64, mu: f64) {
+    let (a, b) = (e.a + 1, e.b + 1)
+    if std.num.min(p[a], p[b]) > r || std.num.max(p[a], p[b]) < -r { return }
+    let dy = p[b] - p[a]
+    let dz = p[b + 1] - p[a + 1]
+    let den = dy * dy + dz * dz
+    let z = p[a + 1] - center
+    let t = if den > 0.0 { std.num.clamp(-(dy * p[a] + dz * z) / den, 0.0, 1.0) } else { 0.5 }
+    let s = 1.0 - t
+    let y0 = p[a] + dy * t
+    let z0 = z + dz * t
+    let d = std.f64.sqrt(y0 * y0 + z0 * z0)
+    if d >= r { return }
+    let ny = if d > 0.0 { y0 / d } else { 1.0 }
+    let nz = if d > 0.0 { z0 / d } else { 0.0 }
+    let uy = (p[a] - old[a]) * s + (p[b] - old[b]) * t
+    let uz = (p[a + 1] - old[a + 1]) * s + (p[b + 1] - old[b + 1]) * t
+    let limit = mu * (r - d)
+    let slide = std.num.clamp(uy * nz - uz * ny, -limit, limit)
+    let cy = ((r - d) * ny - slide * nz) / (s * s + t * t)
+    let cz = ((r - d) * nz + slide * ny) / (s * s + t * t)
+    p[a] += s * cy
+    p[a + 1] += s * cz
+    p[b] += t * cy
+    p[b + 1] += t * cz
+}
+
+/// Старт зі спокою. Для паралельних нескінченних перекладин уздовж X
+/// усі перерізи YZ однакові, тому рух рахуємо один раз на всю ширину.
+pub fn drape(g: Grid, support: Support, m: Motion) -> Sheet fails { Problem } {
+    validate(g, support, m)?
+    let cols = g.cols.to_u64()
+    let rows = g.rows.to_u64()
+    let n = if support is .Pins(_) { cols } else { 1u64 }
+    let dx = g.width.to_f64() / (cols - 1).to_f64()
+    let dz = g.length.to_f64() / (rows - 1).to_f64()
+    let diagonal = std.f64.sqrt(dx * dx + dz * dz)
+    let p: Vec<f64> = []
+    let w: Vec<f64> = []
+    let edges: Vec<Edge> = []
+    for j in 0..rows {
+        for i in 0..n {
+            let a = p.len()
+            p.push(i.to_f64() * dx - g.width.to_f64() * 0.5)
+            p.push(g.height.to_f64())
+            p.push(j.to_f64() * dz - g.length.to_f64() * 0.5)
+            // За сталої густини маси пропорційні площам сусідніх півклітинок.
+            let wx = if i == 0 || i + 1 == n { 2.0 } else { 1.0 }
+            let wz = if j == 0 || j + 1 == rows { 2.0 } else { 1.0 }
+            w.push(wx * wz)
+            let b = a + n * 3
+            if i + 1 < n { edges.push(Edge { a, b: a + 3, rest: dx }) }
+            if j + 1 < rows { edges.push(Edge { a, b, rest: dz }) }
+            if i + 1 < n && j + 1 < rows {
+                edges.push(Edge { a, b: b + 3, rest: diagonal })
+                edges.push(Edge { a: a + 3, b, rest: diagonal })
+            }
+        }
+    }
+    if support is .Pins(pins) { for pin in pins { w[pin.to_u64()] = 0.0 } }
+    let old = p.clone()
+    let dt = m.dt.to_f64()
+    let decay = std.f64.exp(-m.damping.to_f64() * dt)
+    let landed = false
+    for _ in 0..m.steps.to_u64() {
+        for a in 0..p.len() {
+            if w[a / 3] == 0.0 { continue }
+            let x = p[a]
+            p[a] += (x - old[a]) * decay
+            if a % 3 == 1 { p[a] -= GRAVITY * dt * dt }
+            old[a] = x
+        }
+        // До першого контакту вся горизонтальна смуга падає однаково.
+        // За віссю нормаль уже штовхала б її крізь перекладину.
+        if support is .Rails { gap, radius, friction: _ } {
+            if !landed && g.length >= gap && p[1] <= radius.to_f64() {
+                if p[1] <= 0.0 {
+                    fail Problem { code: "step", at: "motion.dt", message: "Крок перестрибнув вісь опори.", hint: "Зменште крок у секундах і збільште кількість кроків." }
+                }
+                landed = true
+            }
+        }
+        for pass in 0..m.iterations.to_u64() {
+            for i in 0..edges.len() {
+                let k = if pass % 2 == 0 { i } else { edges.len() - 1 - i }
+                project(mut p, w, edges[k])
+            }
+            if support is .Rails { gap, radius, friction } {
+                for e in edges {
+                    contact(mut p, old, e, -gap.to_f64() * 0.5, radius.to_f64(), friction.to_f64())
+                    contact(mut p, old, e, gap.to_f64() * 0.5, radius.to_f64(), friction.to_f64())
+                }
+            }
+        }
+    }
+    let out = Sheet {}
+    for e in edges {
+        let strain = std.f64.abs(distance(p, e.a, e.b) / e.rest - 1.0)
+        out.max_strain = std.num.max(out.max_strain, strain.to_f32())
+    }
+    for j in 0..rows {
+        for i in 0..cols {
+            let a = 3 * (j * n + i % n)
+            let x = if n == 1 { dx * i.to_f64() - g.width.to_f64() * 0.5 } else { p[a] }
+            out.positions.push(x.to_f32())
+            out.positions.push(p[a + 1].to_f32())
+            out.positions.push(p[a + 2].to_f32())
+            let sum = 0.0
+            for k in a..(a + 3) {
+                let v = (p[k] - old[k]) / dt
+                sum += v * v
+                if !std.f32.is_finite(p[k].to_f32()) {
+                    fail Problem { code: "range", at: "motion", message: "Результат поза діапазоном f32.", hint: "Зменште крок або масштаб викрійки." }
+                }
+            }
+            out.max_speed = std.num.max(out.max_speed, std.f64.sqrt(sum).to_f32())
+            if i + 1 < cols && j + 1 < rows {
+                let u = (j * cols + i).to_u32()
+                let v = u + g.cols
+                out.indices.append_copy([u, v, u + 1, u + 1, v, v + 1])
+            }
+        }
+    }
+    if !std.f32.is_finite(out.max_strain) || !std.f32.is_finite(out.max_speed) {
+        fail Problem { code: "range", at: "motion", message: "Розтяг або швидкість поза діапазоном f32.", hint: "Перевірте розміри в метрах і зменште крок." }
+    }
+    out
+}

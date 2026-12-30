@@ -1,0 +1,138 @@
+namespace muscle
+
+@derive(Show, std.Json)
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+priv fn problem(code: str, at: str, message: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
+}
+
+@derive(Copy)
+pub struct Rest {
+    pub length_m: f32
+    pub radius_m: f32
+    pub belly_fraction: f32
+    pub shortening: f32
+    pub peak_n: f32
+}
+
+pub struct Mesh {
+    pub xyz: Vec<f32> = []
+    pub triangles: Vec<u32> = []
+    pub forces_n: Vec<f32> = []
+}
+
+priv fn positive(x: f32) -> bool { x > 0.0 && std.f32.is_finite(x) }
+
+priv fn anchor(m: [f32], local: [f32], at: str) -> [f32; 3] fails { Problem } {
+    if m.len() != 12 || local.len() != 3 {
+        fail problem("layout", at, "Supply a row-major 3x4 matrix and one local XYZ point.")
+    }
+    let p = [0.0f32; 3]
+    for i in 0u64..3 {
+        let j = i * 4
+        p[i] = m[j]*local[0] + m[j+1]*local[1] + m[j+2]*local[2] + m[j+3]
+        if !std.f32.is_finite(p[i]) {
+            fail problem("number", at, "Use finite matrix and point values in f32 range.")
+        }
+    }
+    p
+}
+
+priv fn face(mut out: Vec<u32>, i: u32, j: u32, k: u32) {
+    out.push(i)
+    out.push(j)
+    out.push(k)
+}
+
+// In world coordinates f32 rounding can collapse even a positive radius.
+// Recheck the quantized faces against an interior point before returning them.
+priv fn outward(mesh: Mesh) -> bool {
+    let p = mesh.xyz
+    for t in 0u64..48 {
+        let i = 3*mesh.triangles[3*t].to_u64()
+        let j = 3*mesh.triangles[3*t+1].to_u64()
+        let k = 3*mesh.triangles[3*t+2].to_u64()
+        let dot = 0.0f64
+        for axis in 0u64..3 {
+            let u = (axis+1)%3
+            let v = (axis+2)%3
+            let normal = (p[j+u].to_f64()-p[i+u].to_f64()) * (p[k+v].to_f64()-p[i+v].to_f64())
+                       - (p[j+v].to_f64()-p[i+v].to_f64()) * (p[k+u].to_f64()-p[i+u].to_f64())
+            dot += normal * (p[i+axis].to_f64() - 0.5*(p[axis].to_f64()+p[axis+3].to_f64()))
+        }
+        if !(dot > 0.0) { return false }
+    }
+    true
+}
+
+// A and B are the tips. Between them lie two regular 12-gons.
+// Their ordered basis (u,v) satisfies u x v = n, the axis from A to B.
+priv fn surface(a: [f32; 3], b: [f32; 3], rest: Rest, fraction: f32, pull: f32) -> Mesh fails { Problem } {
+    let x = b[0] - a[0]
+    let y = b[1] - a[1]
+    let z = b[2] - a[2]
+    let d = std.f32.sqrt(x*x + y*y + z*z)
+    if !positive(d) {
+        fail problem("distance", "anchors", "Separate the two attachments within f32 range.")
+    }
+    // V = area * (belly + (distance - belly)/3). The polygon factor cancels.
+    let ratio = rest.length_m/d * (1.0 + 2.0*rest.belly_fraction) / (1.0 + 2.0*fraction)
+    let radius = rest.radius_m * std.f32.sqrt(ratio)
+    if !positive(radius) || !positive(fraction*d) {
+        fail problem("range", "rest", "Rescale the shape to keep radius and belly length positive and finite.")
+    }
+    let n = [x/d, y/d, z/d]
+    let h = std.f32.sqrt(n[0]*n[0] + n[1]*n[1])
+    let u = if h > 0.0 { [-n[1]/h, n[0]/h, 0.0f32] } else { [1.0f32, 0.0f32, 0.0f32] }
+    let v = [-n[2]*u[1], n[2]*u[0], n[0]*u[1]-n[1]*u[0]]
+    let mesh = Mesh { xyz: Vec.with_capacity(78), triangles: Vec.with_capacity(144), forces_n: Vec.with_capacity(6) }
+    for p in [a,b] { for c in p { mesh.xyz.push(c) } }
+    for sign in [1.0f32, -1.0f32] { for c in n { mesh.forces_n.push(sign*pull*c) } }
+
+    let inset = d * (1.0 - fraction) * 0.5
+    for i in 0u32..12 {
+        let angle = i.to_f32() * 0.5235987755982988f32
+        let du = radius * std.f32.cos(angle)
+        let dv = radius * std.f32.sin(angle)
+        for end in 0u64..2 {
+            for k in 0u64..3 {
+                let center = if end == 0 { a[k]+inset*n[k] } else { b[k]-inset*n[k] }
+                let c = center + du*u[k] + dv*v[k]
+                if !std.f32.is_finite(c) {
+                    fail problem("range", "xyz", "Move the anchors closer to the origin or reduce the radius.")
+                }
+                mesh.xyz.push(c)
+            }
+        }
+        let lo = 2 + 2*i
+        let next = 2 + 2*((i+1)%12)
+        face(mut mesh.triangles, 0, next, lo)
+        face(mut mesh.triangles, lo, next, lo+1)
+        face(mut mesh.triangles, next, next+1, lo+1)
+        face(mut mesh.triangles, 1, lo+1, next+1)
+    }
+    if !outward(mesh) {
+        fail problem("precision", "xyz", "Recenter the bones or rescale the shape to avoid collapsed faces.")
+    }
+    mesh
+}
+
+/// A quasi-static sample. dt_s belongs to the caller and never accumulates.
+pub fn step(rest: Rest, bone_a: [f32], local_a: [f32], bone_b: [f32], local_b: [f32],
+            activation: f32, dt_s: f32) -> Mesh fails { Problem } {
+    if !positive(dt_s) { fail problem("time", "dt_s", "Supply a positive finite step in seconds.") }
+    if !(activation >= 0.0 && activation <= 1.0) {
+        fail problem("command", "activation", "Supply activation in [0,1].")
+    }
+    if !positive(rest.length_m) || !positive(rest.radius_m) || !positive(rest.peak_n) {
+        fail problem("size", "rest", "Supply positive finite length, radius and peak force.")
+    }
+    if !(rest.belly_fraction > 0.0 && rest.belly_fraction <= 1.0 && rest.shortening > 0.0 && rest.shortening < 1.0) {
+        fail problem("shape", "rest", "Use belly_fraction in (0,1] and shortening in (0,1).")
+    }
+    let a = anchor(bone_a, local_a, "bone_a")?
+    let b = anchor(bone_b, local_b, "bone_b")?
+    let fraction = rest.belly_fraction * (1.0 - activation*rest.shortening)
+    surface(a, b, rest, fraction, activation*rest.peak_n)?
+}

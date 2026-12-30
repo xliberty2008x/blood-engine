@@ -1,0 +1,117 @@
+namespace core
+
+priv fn edge(a: u32, b: u32) -> u64 { (a.to_u64() << 32u64) | b.to_u64() }
+
+// All reference solids here are convex and contain the origin strictly
+// inside. The signed volume of each face pyramid must therefore be positive.
+priv fn measure(m: Mesh, size: [f64; 3], expected: f64) {
+    let p = m.positions
+    let t = m.indices
+    assert p.len()%3 == 0 && t.len()%3 == 0
+    let hi: [f64; 3] = [0.0; 3]
+    let lo = hi
+    for i in 0..p.len() {
+        let a = i%3
+        hi[a] = std.num.max(hi[a], p[i].to_f64())
+        lo[a] = std.num.min(lo[a], p[i].to_f64())
+    }
+    let error = 0.0
+    for a in 0..3 {
+        error = std.num.max(error, std.f64.abs(hi[a]-lo[a]-size[a]))
+    }
+    assert error <= 0.000001
+
+    let seen: Map<u64, bool> = Map.new()
+    let total: f64 = 0.0
+    for i in 0..t.len()/3 {
+        let base = 3*i
+        for j in 0..3 {
+            let key = edge(t[base+j], t[base+(j+1)%3])
+            assert !seen.contains(key)
+            seen.insert(key, true)
+        }
+        let a = 3*t[base].to_u64()
+        let b = 3*t[base+1].to_u64()
+        let c = 3*t[base+2].to_u64()
+        let det: f64 = 0.0
+        for j in 0..3 {
+            let u = (j+1)%3
+            let v = (j+2)%3
+            det += p[a+j].to_f64()*(p[b+u].to_f64()*p[c+v].to_f64() - p[b+v].to_f64()*p[c+u].to_f64())
+        }
+        assert det > 0.0
+        total += det
+    }
+    for i in 0..t.len() {
+        let next = if i%3 == 2 { i-2 } else { i+1 }
+        assert seen.contains(edge(t[next], t[i]))
+    }
+    let volume = total/6.0
+    assert std.f64.abs(volume-expected) <= expected*0.005
+}
+
+test "core: box and chamfer have closed outward faces and analytic volumes" {
+    let size = v3(2.0, 3.0, 4.0)
+    measure(box_mesh(size)?, [2.0,3.0,4.0], 24.0)
+    // Twelve triangular prisms plus eight corner cubes minus retained tetrahedra.
+    let b: f64 = 0.25
+    let removed = 2.0*b*b*(9.0-6.0*b) + 8.0*b*b*b*(1.0-1.0/6.0)
+    measure(beveled_box(size, b.to_f32())?, [2.0,3.0,4.0], 24.0-removed)
+}
+
+test "core: sphere has shared poles and a closed equator" {
+    measure(sphere(1.0, 64, 32)?, [2.0,2.0,2.0], 4.0*std.f64.PI/3.0)
+}
+
+test "core: cylinder and frustum include opposing caps" {
+    measure(cylinder(1.0, 3.0, 96)?, [2.0,3.0,2.0], 3.0*std.f64.PI)
+    measure(revolve([1.0,-1.0, 0.5,1.0], 96)?, [2.0,2.0,2.0], 2.0*std.f64.PI*1.75/3.0)
+}
+
+test "core: repeated sphere has identical f32 bits and triangle order" {
+    let a = sphere(0.4, 7, 5)?
+    let b = sphere(0.4, 7, 5)?
+    assert a.positions.len() == b.positions.len()
+    for i in 0..a.positions.len() { assert a.positions[i].to_bits() == b.positions[i].to_bits() }
+    assert a.indices == b.indices
+}
+
+test "core: rejected shape identifies input and suggests a repair" {
+    for (id, code, at) in [
+        (0u64, "bad_size", "size.y")
+        (1, "bad_size", "height")
+        (2, "bad_size", "radius")
+        (3, "few_segments", "segments")
+        (4, "few_segments", "stacks")
+        (5, "bad_bevel", "bevel")
+        (6, "bad_profile", "profile")
+        (7, "bad_height", "profile[1].y")
+        (8, "bad_size", "profile[1].radius")
+        (9, "too_many_vertices", "segments")
+    ] {
+        let issue = try {
+            let _ = match id {
+                0 => box_mesh(v3(1.0, 0.0, 1.0))?
+                1 => cylinder(1.0, -1.0, 8)?
+                2 => sphere(std.f32.NAN, 12, 6)?
+                3 => cylinder(1.0, 1.0, 2)?
+                4 => sphere(1.0, 12, 1)?
+                5 => beveled_box(v3(1.0, 2.0, 3.0), 0.5)?
+                6 => revolve([1.0,0.0,1.0], 6)?
+                7 => revolve([1.0,0.0,1.0,std.f32.NAN], 6)?
+                8 => revolve([1.0,0.0,0.0,0.5,1.0,1.0], 6)?
+                _ => sphere(1.0, 0x100000000u64, 2)?
+            }
+            assert false
+            return
+        } catch { e => e }
+        assert issue.code == code && issue.at == at
+        assert issue.message != "" && issue.hint != ""
+    }
+}
+
+test "core: explicit flat caps and the minimum number of sectors" {
+    let m = revolve([0.0,-1.0, 1.0,-1.0, 1.0,1.0, 0.0,1.0], 3)?
+    let h = std.f64.sqrt(3.0)
+    measure(m, [1.5,2.0,h], 1.5*h)
+}
