@@ -1,0 +1,191 @@
+namespace balls
+
+priv fn test_cushion() -> Cushion {
+    Cushion { radius: 0.05, height: 0.03, restitution: 0.5, friction: 0.2 }
+}
+
+priv fn cushion_near(value: f64, expected: f64) {
+    assert std.f64.abs(value - expected) <= 1.0e-12 * std.num.max(1.0, std.f64.abs(expected))
+}
+
+priv fn same_cushion_bits(a: [f64], b: [f64]) {
+    for i in 0u64..9 { assert a[i].to_bits() == b[i].to_bits() }
+}
+
+test "cushion: normal restitution, spin braking and unilateral table support" {
+    let s: [f64; 9] = [-0.0, 0.05, 2.0, 0.0, 0.0, -2.0, -40.0, 0.0, 0.0]
+    let n: [f64; 2] = [0.0, 1.0]
+    // For pure roll, the uphill impulse saturates at μ Jn.
+    // 3 = (0.8 + 0.6 μ) Jn, Δωx = 50 μ Jn.
+    let b = test_cushion().bounce(s, n)?
+    assert b[3] == 0.0 && b[4] == 0.0 && b[5] == 1.0
+    cushion_near(b[6], -40.0 + 30.0 / 0.92)
+    assert b[7] == 0.0 && b[8] == 0.0
+    assert b[0].to_bits() == s[0].to_bits() && b[1] == s[1] && b[2] == s[2]
+    // At the lift-off limit Jq = (h/R) Δvn = 0.18 m/s.
+    let low = Cushion { height: 0.003, ..test_cushion() }
+    cushion_near(low.bounce(s, n)?[6], -31.0)
+    let dead = Cushion { restitution: 0.0, ..test_cushion() }
+    assert dead.bounce(s, n)?[5] == 0.0
+}
+
+test "cushion: sticking removes slip without erasing spin about the contact radius" {
+    let s: [f64; 9] = [0.0, 0.05, 0.0, 1.4, 0.0, -2.0, -5.0, 10.0, -4.0]
+    let b = test_cushion().bounce(s, [0.0, 1.0])?
+    // Contact (0, 0.03, -0.04). Slip = 1.12, so Δvx = -0.32.
+    cushion_near(b[3], 1.08)
+    cushion_near(b[6], 0.0)
+    cushion_near(b[7], 22.8)
+    cushion_near(b[8], 5.6)
+    cushion_near(b[3] - 0.04 * b[7] - 0.03 * b[8], 0.0)
+    cushion_near(0.03 * b[7] - 0.04 * b[8], 0.46)
+}
+
+test "cushion: sliding caps the impulse and reversing sidespin mirrors a head-on shot" {
+    let c = Cushion { friction: 0.08, ..test_cushion() }
+    let s: [f64; 9] = [0.0, 0.05, 0.0, 0.0, 0.0, -2.0, 0.0, 60.0, 0.0]
+    for sign in [1.0f64, -1.0] {
+        s[7] = sign * 60.0
+        let b = c.bounce(s, [0.0, 1.0])?
+        // |Δvx| = 0.08 × 3 / 0.8. Torque follows from r × J.
+        cushion_near(b[3], sign * 0.3)
+        cushion_near(b[7], sign * 48.0)
+        cushion_near(b[8], -sign * 9.0)
+    }
+}
+
+test "cushion: equatorial contact at the exact slip threshold" {
+    // At height zero, a change of 1 m/s cancels 3.5 m/s of slip.
+    // μ (1+e) |vn| = 1, so the two regimes agree at the boundary.
+    let c = Cushion { radius: 0.05, height: 0.0, restitution: 1.0, friction: 0.25 }
+    let s: [f64; 9] = [0.0, 0.05, 0.0, 3.5, 0.0, -2.0, 0.0, 0.0, 5.0]
+    let b = c.bounce(s, [0.0, 1.0])?
+    assert b[3] == 2.5 && b[5] == 2.0
+    assert b[6] == 0.0 && b[7] == 50.0 && b[8] == 5.0
+}
+
+test "cushion: combined drag at a rotated rail shares one friction cone" {
+    // Rotate (vt, vn) = (2.8, -2) and ωt = -25 into the XZ plane.
+    let s: [f64; 9] = [0.0, 0.05, 0.0, 1.04, 0.0, -3.28, -20.0, 0.0, 15.0]
+    let b = test_cushion().bounce(s, [3.0, 4.0])?
+    // Recover the impulses from the measured changes of linear and angular momentum.
+    let jt = 0.8 * (b[3] - s[3]) - 0.6 * (b[5] - s[5])
+    let jq = 0.02 * (0.8 * b[6] - 0.6 * b[8] + 25.0)
+    let jn = (3.0 - 0.6 * jq) / 0.8
+    assert jt < 0.0 && jq > 0.0 && 0.6 * jn >= 0.8 * jq
+    cushion_near(std.f64.sqrt(jt * jt + jq * jq), 0.2 * jn)
+    cushion_near(0.6 * b[6] + 0.8 * b[8], -30.0 * jt)
+    cushion_near(b[7], -40.0 * jt)
+}
+
+test "cushion: oblique smooth elastic reflection and non-approaching states" {
+    let c = Cushion { friction: 0.0, restitution: 1.0, ..test_cushion() }
+    let s: [f64; 9] = [1.0, 0.05, -0.0, -7.0, 0.0, -1.0, 1.0, 2.0, -3.0]
+    // Normal projection −5 along (3, 4)/5. Reflection adds (6, 8).
+    let b = c.bounce(s, [3.0, 4.0])?
+    cushion_near(b[3], -1.0)
+    cushion_near(b[5], 7.0)
+    for i in 6u64..9 { assert b[i] == s[i] }
+    same_cushion_bits(b, test_cushion().bounce(b, [3.0, 4.0])?)
+    s[3] = 4.0
+    s[5] = -3.0
+    same_cushion_bits(s, test_cushion().bounce(s, [3.0, 4.0])?)
+    s[5] = -0.0
+    same_cushion_bits(s, test_cushion().bounce(s, [0.0, 1.0])?)
+    s[3] = 0.0
+    same_cushion_bits(s, test_cushion().bounce(s, [0.0, 1.0])?)
+    s[5] = -1.0e-9
+    assert c.bounce(s, [0.0, 2.0])?[5] == 1.0e-9
+}
+
+test "cushion: direct and angled rebounds against independent references" {
+    // Mathavan et al. (2009), Fig. 9, quadratic fit to 31 normal impacts.
+    let snooker = Cushion { radius: 0.026, height: 0.010, restitution: 0.9, friction: 0.14 }
+    let n: [f64; 2] = [0.0, 1.0]
+    let v = 2.0f64
+    let direct = snooker.bounce([0.0, 0.026, 0.0, 0.0, 0.0, -v, -v / 0.026, 0.0, 0.0], n)?
+    let fit = -0.0877 * v * v + 1.131 * v - 0.0953
+    assert std.f64.abs(direct[5] - fit) < 0.016
+    // pooltool 1.0.1, Mathavan 2010. See cushion.md for the frame and assumptions.
+    let c = Cushion { radius: 0.034, height: 0.0085, restitution: 0.8, friction: 0.14 }
+    let straight = c.bounce([0.0, 0.034, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0], n)?
+    assert std.f64.abs(straight[5] - 0.784377) < 0.02
+    let neutral = 0.0f64
+    for (spin, vx, vz, wy) in [
+        (0.0f64, 0.428571f64, 0.783820f64, 12.204779f64),
+        (40.0, 0.804472, 0.784216, 25.442712),
+        (-40.0, 0.341187, 0.796921, -21.573902)
+    ] {
+        let b = c.bounce([0.0, 0.034, 0.0, 0.6, 0.0, -1.0, 0.0, spin, 0.0], n)?
+        assert std.f64.abs(b[3] - vx) < 0.002 && std.f64.abs(b[5] - vz) < 0.02
+        assert std.f64.abs(b[7] - wy) < 0.11
+        let slope = b[3] / b[5]
+        if spin == 0.0 { neutral = slope }
+        if spin > 0.0 { assert slope > neutral }
+        if spin < 0.0 { assert slope < neutral }
+    }
+}
+
+priv fn cushion_energy(s: [f64], r: f64) -> f64 {
+    // Twice the kinetic energy per kg.
+    s[3] * s[3] + s[5] * s[5] + 0.4 * r * r * (s[6] * s[6] + s[7] * s[7] + s[8] * s[8])
+}
+
+priv fn cushion_draw(mut seed: u64) -> f64 {
+    seed = (seed * 48271) % 2147483647
+    (seed % 65536).to_f64() / 65536.0
+}
+
+test "cushion: 10000 seeded approaches preserve energy bounds, separation and every replay bit" {
+    let seed = 1803u64
+    for i in 0u64..10000 {
+        let c = Cushion {
+            radius: 0.034, height: 0.034 * cushion_draw(mut seed),
+            restitution: (i % 11).to_f64() / 10.0, friction: cushion_draw(mut seed)
+        }
+        let x = 2.0 * cushion_draw(mut seed) - 1.0
+        let z = 1.0 - std.f64.abs(x)
+        let n = [x, z]
+        let u = 0.01 + 6.0 * cushion_draw(mut seed)
+        let t = 12.0 * cushion_draw(mut seed) - 6.0
+        let a: [f64; 9] = [-0.0, 0.034, 1.0, -x * u + z * t, 0.0, -z * u - x * t,
+                           400.0 * cushion_draw(mut seed) - 200.0, 400.0 * cushion_draw(mut seed) - 200.0,
+                           400.0 * cushion_draw(mut seed) - 200.0]
+        let b = c.bounce(a, n)?
+        same_cushion_bits(b, c.bounce(a, n)?)
+        let vn = x * b[3] + z * b[5]
+        assert vn >= -1.0e-13 && b[4] == 0.0
+        cushion_near(vn, c.restitution * u * (x * x + z * z))
+        let before = cushion_energy(a, c.radius)
+        assert cushion_energy(b, c.radius) <= before * (1.0 + 1.0e-13)
+    }
+}
+
+priv fn cushion_rejects(c: Cushion, s: [f64], n: [f64; 2], code: str, at: str) {
+    let .Err(e) = try c.bounce(s, n) else { assert false; return }
+    assert e.code == code && e.at == at && e.message.len() > 0
+}
+
+test "cushion: reject invalid state, geometry and coefficients with a diagnostic" {
+    let c = test_cushion()
+    let n: [f64; 2] = [0.0, 1.0]
+    let s: [f64; 9] = [0.0, 0.05, 0.0, 1.0, 0.0, -2.0, 0.0, 0.0, 0.0]
+    cushion_rejects(c, s[0..8], n, "length", "state")
+    cushion_rejects(c, s, [0.0, 0.0], "normal", "inward")
+    cushion_rejects(c, s, [0.0, std.f64.NAN], "normal", "inward")
+    cushion_rejects(Cushion { radius: 0.0, ..c }, s, n, "radius", "radius")
+    for h in [-0.01f64, c.radius, std.f64.INFINITY] {
+        cushion_rejects(Cushion { height: h, ..c }, s, n, "height", "height")
+    }
+    for e in [-0.1f64, 1.01, std.f64.NAN] {
+        cushion_rejects(Cushion { restitution: e, ..c }, s, n, "restitution", "restitution")
+    }
+    for mu in [-0.01f64, std.f64.INFINITY] {
+        cushion_rejects(Cushion { friction: mu, ..c }, s, n, "friction", "friction")
+    }
+    s[4] = 1.0
+    cushion_rejects(c, s, n, "vertical", "state[4]")
+    s[4] = 0.0
+    s[7] = std.f64.NAN
+    cushion_rejects(c, s, n, "finite", "state[7]")
+}
