@@ -47,7 +47,8 @@ pub struct MaterialDoc {
     pub relief: f64 = 1.0
     /// Strength of the colour variation around the mean. 0 leaves one flat colour.
     pub contrast: f64 = 1.0
-    /// Emitted light relative to a white wall in a lit room. 0 is off.
+    /// Light that the surface gives off by itself, as a multiple of its own colour. 1 looks like
+    /// the same surface in full light. 0 is off.
     pub glow: f64 = 0.0
     /// Share of the light that thin cloth or paper passes on, scattered, to its other side. It
     /// means the whole sheet, whether the mesh is one surface or has two sides.
@@ -141,9 +142,10 @@ pub struct RobloxDoc {
     pub studs_per_meter: f64 = 3.571428571
     /// Hard limit of one MeshPart.
     pub mesh_triangles: u64 = 20000
-    /// Budget for the whole scene. 0 keeps every triangle.
+    /// Budget for the whole scene, 0 for none. Over it the export fails, because the budget never
+    /// moves the surface farther than `max_error_mm`.
     pub total_triangles: u64 = 0
-    /// How far simplification may move the surface.
+    /// No point of the surface may move farther than this. 0 keeps every triangle.
     pub max_error_mm: f64 = 1.0
     pub texture_px: u64 = 1024
     /// Let the package set Lighting to Realistic. A game with its own mood says false.

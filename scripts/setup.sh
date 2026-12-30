@@ -55,15 +55,13 @@ linux() {
 
 # Nothing is installed into the system here. Apple's command line tools have to be there already.
 macos() {
-  local probe
+  local probe embeds=0
   probe="$(mktemp -d)"
   printf abc > "$probe/three.bin"
   printf 'const char d[] = {\n#embed "three.bin"\n};\nint main(void) { return sizeof d != 3; }\n' > "$probe/main.c"
-  if ! { clang -std=c23 "$probe/main.c" -o "$probe/main" && "$probe/main"; } 2>/dev/null; then
-    echo "clang with C23 #embed is missing: update Xcode or its command line tools" >&2
-    exit 2
-  fi
+  { clang -std=c23 "$probe/main.c" -o "$probe/main" && "$probe/main"; } 2>/dev/null && embeds=1
   rm -r "$probe"
+  ((embeds)) || { echo "clang with C23 #embed is missing: update Xcode or its command line tools" >&2; exit 2; }
   fetch "$LUAU/luau-macos.zip" 446153455a46a700fd7edecb3b73df98e773735d4fb8fee7bc50c6af308d7091 "$TOOLS/luau"
   fetch "$OIDN/oidn-2.5.1.arm64.macos.tar.gz" 98e0aca8e7ab69e9f4f0191582a500fd8b0d9085d68662f18ab6469e934a6efd "$TOOLS/oidn"
 }

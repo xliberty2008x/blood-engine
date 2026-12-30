@@ -226,14 +226,14 @@ pub fn Spread.share(s: Spread, share: f64) -> f64 {
 
 /// How `b` differs from `a`, seen from points on `a`.
 priv struct Drift {
-    moved_mm: Spread = Spread {}
+    /// The farthest that any point moved, and where.
+    moved_mm: f32 = 0.0
+    moved_at: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
     turned_deg: Spread = Spread {}
     /// Largest channel difference in 8-bit sRGB steps.
     painted_steps: Spread = Spread {}
     /// Points of `a` with no surface of `b` within a hand's width.
     lost: u64 = 0
-    worst_mm: f32 = 0.0
-    worst_at: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
 }
 
 priv fn Surface.drift(a: Surface, b: Surface, points: u64) -> Drift {
@@ -241,8 +241,7 @@ priv fn Surface.drift(a: Surface, b: Surface, points: u64) -> Drift {
     for p in a.spots(points) {
         let hit: Option<Hit> = b.nearest(p.at, p.normal, p.color)
         if hit is .Some(h) && h.distance < 0.1 {
-            d.moved_mm.push(h.distance * 1000.0)
-            if h.distance * 1000.0 > d.worst_mm { d.worst_mm = h.distance * 1000.0; d.worst_at = p.at }
+            if h.distance * 1000.0 > d.moved_mm { d.moved_mm = h.distance * 1000.0; d.moved_at = p.at }
             d.turned_deg.push(std.f32.acos(std.f32.clamp(h.normal.dot(p.normal), -1.0, 1.0)) * (180.0 / std.f32.PI))
             let e = std.num.max(step(h.color.x, p.color.x), std.num.max(step(h.color.y, p.color.y), step(h.color.z, p.color.z)))
             d.painted_steps.push(e)
@@ -251,14 +250,13 @@ priv fn Surface.drift(a: Surface, b: Surface, points: u64) -> Drift {
     d
 }
 
-/// What became of a surface, in five numbers. The exporter steers by them and the audit judges by
+/// What became of a surface, in four numbers. The exporter steers by them and the audit judges by
 /// them, each on its own data.
 @derive(Copy)
 pub struct Change {
-    /// 99 of 100 points moved less than this.
+    /// No point moved farther than this, and where one did.
     pub moved_mm: f64
-    pub worst_mm: f64
-    pub worst_at: bloodshot.V3
+    pub moved_at: bloodshot.V3
     /// Share of points left without a surface, or with one that was not there before.
     pub lost: f64
     /// 95 of 100 points turned less than this.
@@ -273,11 +271,11 @@ pub fn Surface.change(before: Surface, after: Surface) -> Change {
     let there = before.drift(after, points)
     let here = after.drift(before, points)
     Change {
-        moved_mm: std.num.max(there.moved_mm.share(0.99), here.moved_mm.share(0.99))
-        worst_mm: std.num.max(there.worst_mm, here.worst_mm).to_f64()
-        worst_at: if there.worst_mm >= here.worst_mm { there.worst_at } else { here.worst_at }
+        moved_mm: std.num.max(there.moved_mm, here.moved_mm).to_f64()
+        moved_at: if there.moved_mm >= here.moved_mm { there.moved_at } else { here.moved_at }
         lost: std.num.max(there.lost, here.lost).to_f64() / points.to_f64()
-        turned_deg: there.turned_deg.share(0.95), painted_steps: there.painted_steps.share(0.99)
+        turned_deg: std.num.max(there.turned_deg.share(0.95), here.turned_deg.share(0.95))
+        painted_steps: std.num.max(there.painted_steps.share(0.99), here.painted_steps.share(0.99))
     }
 }
 

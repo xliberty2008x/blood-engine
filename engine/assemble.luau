@@ -2,9 +2,11 @@
 -- For agents: serve the package folder on this machine, for example with
 -- `python3 -m http.server 8787 --bind 127.0.0.1`, and run this file through the Studio MCP tool
 -- `execute_luau` (data model: Edit). It returns one JSON object: ok, findings, measures.
--- Textures need asset ids. Put { "oak_color.png": "rbxassetid://1" } in maps.json beside
+-- Nothing in the place changes until the whole scene is built and checked. Then it replaces what
+-- an earlier run made for the same scene, and never what somebody else made.
+-- Textures need asset ids. Put { "maps/oak_color.png": "rbxassetid://1" } in maps.json beside
 -- package.json; the MCP tool `upload_image` returns these ids. Without them the parts still get
--- their shape, colour and base material, and the report says which maps are missing.
+-- their shape, colour and base material, and the report names the missing maps.
 local BASE = "http://127.0.0.1:8787/"
 
 local HttpService = game:GetService("HttpService")
@@ -101,16 +103,11 @@ local function buildMesh(gltf, bytes, bin, node)
 end
 
 local function buildMaterial(row, ids)
-	local old = MaterialService:FindFirstChild(row.variant)
-	if old and old:GetAttribute("BloodEngine") then
-		old:Destroy()
-	end
 	local variant = Instance.new("MaterialVariant")
 	variant.Name = row.variant
 	variant.BaseMaterial = Enum.Material[row.base]
 	variant.StudsPerTile = row.studs_per_tile
-	variant:SetAttribute("BloodEngine", true)
-	local missing = 0
+	local missing = {}
 	local function map(property, file)
 		if file == "" then
 			return
@@ -118,7 +115,7 @@ local function buildMaterial(row, ids)
 		if ids[file] then
 			variant[property] = Content.fromUri(ids[file])
 		else
-			missing += 1
+			table.insert(missing, file)
 		end
 	end
 	map("ColorMapContent", row.color_map)
@@ -127,10 +124,10 @@ local function buildMaterial(row, ids)
 	map("MetalnessMapContent", row.metalness_map)
 	map("EmissiveMaskContent", row.emissive_map)
 	variant.EmissiveStrength = row.emissive_strength
-	if missing > 0 then
-		finding("warning", "maps_missing", row.id, `{missing} maps have no asset id in maps.json`)
+	if #missing > 0 then
+		finding("warning", "maps_missing", row.id, `maps.json has no asset id for {table.concat(missing, ", ")}`)
 	end
-	variant.Parent = MaterialService
+	return variant
 end
 
 local function buildLight(row, parent)
@@ -157,6 +154,17 @@ local function buildLight(row, parent)
 	holder.Parent = parent
 end
 
+-- What earlier runs made for this scene. The name proves nothing, since anybody may use it.
+local function made(parent, scene)
+	local out = {}
+	for _, child in parent:GetChildren() do
+		if child:GetAttribute("BloodEngine") == scene then
+			table.insert(out, child)
+		end
+	end
+	return out
+end
+
 local function run()
 	local doc = HttpService:JSONDecode(fetch("package.json"))
 	assert(doc.format == "blood.roblox/1", "unknown package format " .. tostring(doc.format))
@@ -164,20 +172,23 @@ local function run()
 	local found, text = pcall(fetch, "maps.json")
 	local ids = if found then HttpService:JSONDecode(text) else {}
 
-	-- Replace only what an earlier run of this script made.
-	local old = workspace:FindFirstChild(doc.scene)
-	if old and old:GetAttribute("BloodEngine") then
-		old:Destroy()
-	end
 	local model = Instance.new("Model")
 	model.Name = doc.scene
-	model:SetAttribute("BloodEngine", true)
+	model:SetAttribute("BloodEngine", doc.scene)
 
-	local surfaces = {}
+	local surfaces, variants, names = {}, {}, {}
 	for _, row in doc.materials do
 		surfaces[row.id] = row
 		if row.transparency == 0 then
-			buildMaterial(row, ids)
+			local variant = buildMaterial(row, ids)
+			variant:SetAttribute("BloodEngine", doc.scene)
+			table.insert(variants, variant)
+			names[row.variant] = true
+		end
+	end
+	for _, other in MaterialService:GetChildren() do
+		if names[other.Name] and other:GetAttribute("BloodEngine") ~= doc.scene then
+			finding("error", "name_taken", other.Name, "the place has its own material with this name, and parts find theirs by name")
 		end
 	end
 
@@ -190,19 +201,21 @@ local function run()
 		end
 	end
 
-	local built, triangles, offCenter, offSize = 0, 0, 0, 0
+	local built, triangles, offSize = 0, 0, 0
 	for _, row in doc.pieces do
-		local hit = nodes[row.node]
+		local hit, surface = nodes[row.node], surfaces[row.material]
 		if not hit then
 			finding("error", "missing_node", row.node, "the GLB files do not hold this node")
+			continue
+		elseif not surface then
+			finding("error", "missing_material", row.node, `package.json describes no material {row.material}`)
 			continue
 		end
 		local mesh, faces = buildMesh(hit.file.gltf, hit.file.bytes, hit.file.bin, hit.node)
 		local part = AssetService:CreateMeshPartAsync(Content.fromObject(mesh), {
-			CollisionFidelity = Enum.CollisionFidelity[row.collision],
+			CollisionFidelity = Enum.CollisionFidelity.Default,
 			RenderFidelity = Enum.RenderFidelity.Precise,
 		})
-		local surface = surfaces[row.material]
 		part.Name = row.node
 		part.Anchored = true
 		part.CFrame = CFrame.new(vector(row.center))
@@ -217,11 +230,28 @@ local function run()
 		part.Parent = model
 		built += 1
 		triangles += faces
-		offCenter = math.max(offCenter, (part.Position - vector(row.center)).Magnitude)
 		offSize = math.max(offSize, (part.Size - vector(row.size)).Magnitude)
 	end
 	for _, row in doc.lights do
 		buildLight(row, model)
+	end
+	atMost("missing_pieces", #doc.pieces - built, 0)
+	atMost("missing_triangles", math.abs(doc.triangles - triangles), 0)
+	atMost("size_error_studs", offSize, 0.05)
+	if not report.ok then
+		return
+	end
+
+	-- The new scene is whole. Only now does the old one go.
+	local oldModels, oldVariants = made(workspace, doc.scene), made(MaterialService, doc.scene)
+	for _, variant in variants do
+		variant.Parent = MaterialService
+	end
+	model.Parent = workspace
+	for _, old in { oldModels, oldVariants } do
+		for _, instance in old do
+			instance:Destroy()
+		end
 	end
 	if doc.set_lighting then
 		Lighting.LightingStyle = Enum.LightingStyle.Realistic
@@ -231,12 +261,6 @@ local function run()
 		Lighting.Ambient = Color3.new(doc.ambient[1], doc.ambient[2], doc.ambient[3])
 		Lighting.OutdoorAmbient = Lighting.Ambient
 	end
-	model.Parent = workspace
-
-	atMost("missing_pieces", #doc.pieces - built, 0)
-	atMost("missing_triangles", math.abs(doc.triangles - triangles), 0)
-	atMost("center_error_studs", offCenter, 0.05)
-	atMost("size_error_studs", offSize, 0.05)
 end
 
 -- A new place forbids HTTP. Allow it for this run and put the setting back.

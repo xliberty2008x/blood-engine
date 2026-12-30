@@ -2,45 +2,48 @@
 /// 8-bit gray for the rest, OpenGL normals where byte 127 is zero.
 namespace engine
 
-pub struct MapFile {
-    /// `color`, `normal`, `roughness`, `metalness` or `emissive`.
-    pub kind: str
-    pub px: u64
-    pub png: Vec<u8>
-}
+/// Square 8-bit pixels: one channel for gray, three for colour and normals.
+pub struct Pixels { pub px: u64, pub channels: u64, pub bytes: Vec<u8> }
 
 const FLAT_PX: u64 = 64
 
-/// A constant map needs no detail, and a look without a tile is constant everywhere.
-pub fn Look.maps(l: Look) -> Vec<MapFile> {
-    let out: Vec<MapFile> = []
-    if l.px > 0 {
-        let rgb = Vec.with_capacity<u8>(l.texels.len() * 3)
-        for t in l.texels {
-            rgb.push(srgb8(t.color.x))
-            rgb.push(srgb8(t.color.y))
-            rgb.push(srgb8(t.color.z))
-        }
-        let n = l.px.to_u32()
-        out.push(MapFile { kind: "color", px: l.px, png: bloodshot.measure.encode_png_rgb(n, n, rgb) })
-        out.push(MapFile { kind: "normal", px: l.px, png: bloodshot.measure.encode_png_rgb(n, n, l.normals()) })
-    }
-    out.push(l.gray("roughness", l.roughness, |t| t.roughness))
-    if l.metallic > 0.0 { out.push(l.gray("metalness", l.metallic, |t| t.metallic)) }
-    if l.glow > 0.0 { out.push(MapFile { kind: "emissive", px: FLAT_PX, png: png_gray(FLAT_PX, Vec.filled(FLAT_PX * FLAT_PX, 255u8)) }) }
+/// The maps that a look needs. Glass needs none, because Roblox draws it with its own material.
+pub fn Look.map_kinds(l: Look) -> Vec<str> {
+    let out: Vec<str> = []
+    if l.clear() > 0.0 { return out }
+    if l.px > 0 { out.push("color"); out.push("normal") }
+    out.push("roughness")
+    if l.metallic > 0.0 { out.push("metalness") }
+    if l.glow > 0.0 { out.push("emissive") }
     out
 }
 
-priv fn Look.gray(l: Look, kind: str, flat: f32, pick: |bloodshot.PbrSample3D| -> f32) -> MapFile {
-    let even = true
-    for t in l.texels { if byte(pick(t)) != byte(pick(l.texels[0])) { even = false; break } }
-    if even {
-        let v = byte(if l.px > 0 { pick(l.texels[0]) } else { flat })
-        return MapFile { kind: kind.clone(), px: FLAT_PX, png: png_gray(FLAT_PX, Vec.filled(FLAT_PX * FLAT_PX, v)) }
+pub fn Look.map(l: Look, kind: str) -> Pixels {
+    if kind == "normal" { return Pixels { px: l.px, channels: 3, bytes: l.normals() } }
+    if kind == "roughness" { return l.gray(l.roughness, |t| t.roughness) }
+    if kind == "metalness" { return l.gray(l.metallic, |t| t.metallic) }
+    if kind == "emissive" { return flat(255u8) }
+    let rgb = Vec.with_capacity<u8>(l.texels.len() * 3)
+    for t in l.texels {
+        rgb.push(srgb8(t.color.x))
+        rgb.push(srgb8(t.color.y))
+        rgb.push(srgb8(t.color.z))
     }
+    Pixels { px: l.px, channels: 3, bytes: rgb }
+}
+
+/// A constant map needs no detail, and a look without a tile is constant everywhere.
+pub fn flat(v: u8) -> Pixels { Pixels { px: FLAT_PX, channels: 1, bytes: Vec.filled(FLAT_PX * FLAT_PX, v) } }
+
+priv fn Look.gray(l: Look, whole: f32, pick: |bloodshot.PbrSample3D| -> f32) -> Pixels {
+    if l.px == 0 { return flat(byte(whole)) }
     let gray = Vec.with_capacity<u8>(l.texels.len())
-    for t in l.texels { gray.push(byte(pick(t))) }
-    MapFile { kind: kind.clone(), px: l.px, png: png_gray(l.px, gray) }
+    let even = true
+    for t in l.texels {
+        gray.push(byte(pick(t)))
+        if gray[gray.len() - 1] != gray[0] { even = false }
+    }
+    if even { flat(gray[0]) } else { Pixels { px: l.px, channels: 1, bytes: gray } }
 }
 
 /// Slopes of the relief, wrapped at the edges so that the tile repeats without a seam.
@@ -73,33 +76,90 @@ pub fn srgb(x: f32) -> f32 {
     if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }
 }
 
-/// 8-bit grayscale PNG. Each row stores differences to the row above, which suits smooth maps.
-pub fn png_gray(px: u64, gray: [u8]) -> Vec<u8> {
-    let raw = Vec.with_capacity<u8>(px * (px + 1))
-    for y in 0..px {
-        raw.push(if y == 0 { 0u8 } else { 2u8 })
-        for x in 0..px {
-            let v = gray[y * px + x]
-            raw.push(if y == 0 { v } else { v.wrapping_sub(gray[(y - 1) * px + x]) })
+/// Each row stores its differences to the row above, which suits smooth maps.
+pub fn Pixels.png(p: Pixels) -> Vec<u8> {
+    let row = p.px * p.channels
+    let raw = Vec.with_capacity<u8>(p.px * (row + 1))
+    for y in 0..p.px {
+        raw.push(2u8)
+        for x in 0..row {
+            let v = p.bytes[y * row + x]
+            raw.push(if y == 0 { v } else { v.wrapping_sub(p.bytes[(y - 1) * row + x]) })
         }
     }
     let head: Vec<u8> = []
-    head.push_u32_be(px.to_u32())
-    head.push_u32_be(px.to_u32())
-    for b in [8u8, 0u8, 0u8, 0u8, 0u8] { head.push(b) }
+    head.push_u32_be(p.px.to_u32())
+    head.push_u32_be(p.px.to_u32())
+    for b in [8u8, if p.channels == 3 { 2u8 } else { 0u8 }, 0u8, 0u8, 0u8] { head.push(b) }
     let out: Vec<u8> = []
-    for b in [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8] { out.push(b) }
+    for b in PNG { out.push(b) }
     png_chunk(mut out, "IHDR", head)
     png_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(raw, 6u8))
     png_chunk(mut out, "IEND", [])
     out
 }
 
+const PNG: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+
 priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
     out.push_u32_be(data.len().to_u32())
     let body: Vec<u8> = []
     body.push_str(kind)
-    for b in data { body.push(b) }
+    body.push_bytes(data)
     out.append_copy(body)
     out.push_u32_be(std.hash.crc32(body))
+}
+
+/// The square 8-bit gray or RGB PNG that Roblox asks for, whichever program wrote it. The host's
+/// own reader would do, but on macOS it also corrects gray for the display.
+pub fn read_png(file: [u8]) -> Option<Pixels> {
+    if file.len() < 33 || file[0..8] != PNG { return .None }
+    let px = be32(file, 16)
+    let channels = if file[25] == 2u8 { 3u64 } else { 1u64 }
+    let plain = file[24] == 8u8 && (file[25] == 0u8 || file[25] == 2u8) && file[28] == 0u8
+    if !plain || px == 0 || px > 8192 || px != be32(file, 20) { return .None }
+    let packed: Vec<u8> = []
+    let at = 8u64
+    while at + 12 <= file.len() {
+        let end = at + 8 + be32(file, at)
+        if end + 4 > file.len() { return .None }
+        if file[at + 4] == 'I' && file[at + 5] == 'D' { packed.push_bytes(file[at + 8..end]) }
+        at = end + 4
+    }
+    let row = px * channels
+    let size = std.compress.deflate.Options { max_out: px * (row + 1) }
+    let raw = try { std.compress.deflate.inflate_zlib(packed, size)? } catch { _ => return .None }
+    if raw.len() != px * (row + 1) { return .None }
+    let bytes: Vec<u8> = Vec.with_capacity(px * row)
+    for y in 0..px {
+        let filter = raw[y * (row + 1)]
+        for x in 0..row {
+            let left = if x >= channels { bytes[y * row + x - channels] } else { 0u8 }
+            let up = if y > 0 { bytes[(y - 1) * row + x] } else { 0u8 }
+            let corner = if x >= channels && y > 0 { bytes[(y - 1) * row + x - channels] } else { 0u8 }
+            let guess = match filter {
+                0u8 => 0u8
+                1u8 => left
+                2u8 => up
+                3u8 => ((left.to_u64() + up.to_u64()) / 2).to_u8()
+                4u8 => paeth(left, up, corner)
+                _ => return .None
+            }
+            bytes.push(raw[y * (row + 1) + 1 + x].wrapping_add(guess))
+        }
+    }
+    .Some(Pixels { px, channels, bytes })
+}
+
+/// The neighbour nearest to left + up - corner.
+priv fn paeth(left: u8, up: u8, corner: u8) -> u8 {
+    let (a, b, c) = (left.to_i64(), up.to_i64(), corner.to_i64())
+    let da = std.i64.abs(b - c)
+    let db = std.i64.abs(a - c)
+    let dc = std.i64.abs(a + b - c - c)
+    if da <= db && da <= dc { left } else if db <= dc { up } else { corner }
+}
+
+priv fn be32(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 24u64) | (b[at + 1].to_u64() << 16u64) | (b[at + 2].to_u64() << 8u64) | b[at + 3].to_u64()
 }

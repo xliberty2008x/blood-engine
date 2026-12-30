@@ -8,6 +8,8 @@ pub struct Painted {
     pub color: Vec<bloodshot.V3> = []
 }
 
+const SHRINK: f32 = 0.7
+
 pub fn Painted.triangles(p: Painted) -> u64 { p.mesh.indices.len() / 3 }
 
 pub fn Painted.duplicate(p: Painted) -> Painted {
@@ -110,9 +112,9 @@ pub fn Painted.surface(p: Painted) -> Surface {
     s
 }
 
-/// The coarsest version within `error_m` that still looks like the original. A screw head or a
-/// thin print can lose its shape within the allowed error, so the result is measured, and the
-/// error halves until shading and colour hold.
+/// The coarsest version that moves no point farther than `error_m` and still looks like the
+/// original. The simplifier only estimates its error, and a screw head or a thin print can lose its
+/// shape within it. So the result is measured, and the estimate shrinks until everything holds.
 pub fn Painted.coarse(p: Painted, error_m: f32, crease_deg: f32) -> Painted {
     if !(error_m > 0.0) || p.triangles() < 32 { return p.duplicate() }
     let before = p.surface()
@@ -120,9 +122,10 @@ pub fn Painted.coarse(p: Painted, error_m: f32, crease_deg: f32) -> Painted {
     while e > error_m * 0.05 {
         let out = p.slim(e, crease_deg)
         let c = before.change(out.surface())
-        // A little inside the audit's limits, because the file rounds what is measured here.
-        if c.turned_deg <= TURNED_DEG * 0.8 && c.painted_steps <= PAINTED_STEPS * 0.8 && c.lost <= LOST_SHARE * 0.8 { return out }
-        e *= 0.5
+        // A little inside the audit's limits, because it measures the finished pieces at other points.
+        let shape = c.moved_mm <= error_m.to_f64() * 800.0 && c.lost <= LOST_SHARE * 0.8
+        if shape && c.turned_deg <= TURNED_DEG * 0.8 && c.painted_steps <= PAINTED_STEPS * 0.8 { return out }
+        e *= SHRINK
     }
     p.duplicate()
 }

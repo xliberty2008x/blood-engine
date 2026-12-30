@@ -72,7 +72,7 @@ test "engine: simplifying keeps the shape, the shading and the colour edge" {
     assert out.triangles() * 2 < ball.triangles()
     assert out.color.len() == out.mesh.positions.len()
     let c = ball.surface().change(out.surface())
-    assert c.worst_mm < 2.0
+    assert c.moved_mm < 1.0
     assert c.turned_deg < 12.0
     assert c.painted_steps < 1.6
     assert c.lost == 0.0
@@ -94,6 +94,37 @@ test "engine: a colour too fine for the allowed error is left alone" {
     let c = p.surface().change(p.coarse(0.001, 40.0).surface())
     assert c.painted_steps < 1.6
     assert c.lost == 0.0
+}
+
+test "engine: what was added is seen as well as what is gone" {
+    let one = quad(bloodshot.v3(0.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(0.0, 0.0, 0.0), GREY)
+    let dyed = one.duplicate()
+    dyed.append(quad(one.mesh.positions[0], one.mesh.positions[1], one.mesh.positions[2], one.mesh.positions[3], RED))
+    let bent = one.duplicate()
+    let copy = one.duplicate()
+    for n in mut copy.mesh.normals { n = bloodshot.v3(0.6, 0.8, 0.0) }
+    for c in mut copy.color { c = bloodshot.v3(GREY.x + 0.0001, GREY.y, GREY.z) }
+    bent.append(copy)
+    for (a, b) in [(one.surface(), dyed.surface()), (dyed.surface(), one.surface())] { assert a.change(b).painted_steps > 50.0 }
+    for (a, b) in [(one.surface(), bent.surface()), (bent.surface(), one.surface())] { assert near(a.change(b).turned_deg, 36.87, 0.1) }
+}
+
+priv fn wave(i: u64, j: u64) -> bloodshot.V3 {
+    let (x, z) = (i.to_f32() * 0.002, j.to_f32() * 0.002)
+    bloodshot.v3(x, 0.0012 * std.f32.sin(x * 260.0) * std.f32.sin(z * 260.0), z)
+}
+
+test "engine: no point moves farther than allowed" {
+    // Waves about as high as the largest error, so there is something to lose.
+    let p = Painted {}
+    for i in 0u64..40 {
+        for j in 0u64..40 { p.append(quad(wave(i, j + 1), wave(i + 1, j + 1), wave(i + 1, j), wave(i, j), GREY)) }
+    }
+    for mm in [0.2f32, 0.5, 1.0] {
+        let out = p.coarse(mm * 0.001, 40.0)
+        assert out.triangles() < p.triangles()
+        assert p.surface().change(out.surface()).moved_mm <= mm.to_f64()
+    }
 }
 
 test "engine: cutting keeps every triangle and respects the limit" {

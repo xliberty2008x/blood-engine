@@ -60,7 +60,16 @@ priv fn failed(r: Report, measure: str) -> bool {
     false
 }
 
-priv fn folder(name: str) -> str needs { std.sys.Env } { std.path.join(std.sys.temp_dir(), "blood-engine-$name") }
+/// A finding with this code, or at this place.
+priv fn names(r: Report, what: str) -> bool {
+    for f in r.findings { if f.code == what || f.at == what { return true } }
+    false
+}
+
+/// A folder that no other run of these tests shares.
+priv fn folder(name: str) -> str needs { std.sys.Env, std.sys.Process } {
+    std.path.join(std.sys.temp_dir(), "blood-engine-${std.sys.Process.pid()}-$name")
+}
 
 test "engine: a package holds the scene and repeats byte for byte" {
     provide { bloodshot.FilmHost } {
@@ -95,7 +104,7 @@ test "engine: the audit catches a spoiled part" {
 
         let moved = good.clone()
         for p in mut moved.parts[3].mesh.positions { p = p.add(bloodshot.v3(0.003, 0.0, 0.0)) }
-        assert failed(judged(moved, good, d, dir)?, "surface_mm_p99")
+        assert failed(judged(moved, good, d, dir)?, "surface_mm")
 
         let dyed = good.clone()
         for c in mut dyed.parts[3].color { c = bloodshot.v3(c.x, c.y + 0.05, c.z) }
@@ -113,6 +122,23 @@ test "engine: the audit catches a spoiled part" {
         let faceted = good.clone()
         for n in mut faceted.parts[3].mesh.normals { n = n.add(bloodshot.v3(0.0, 0.7, 0.0)).unit() }
         assert failed(judged(faceted, good, d, dir)?, "normal_deg_p95")
+
+        // A second copy in the same place looks right from one side of the comparison only.
+        let doubled = good.clone()
+        let copy = good.parts[3].clone()
+        for c in mut copy.color { c = bloodshot.v3(0.02, 0.4, 0.02) }
+        let base = doubled.parts[3].mesh.positions.len().to_u32()
+        doubled.parts[3].mesh.positions.append_copy(copy.mesh.positions)
+        doubled.parts[3].mesh.normals.append_copy(copy.mesh.normals)
+        doubled.parts[3].mesh.uvs.append_copy(copy.mesh.uvs)
+        doubled.parts[3].color.append_copy(copy.color)
+        for i in copy.mesh.indices { doubled.parts[3].mesh.indices.push(base + i) }
+        assert failed(judged(doubled, good, d, dir)?, "paint_steps_p99")
+
+        let added = good.clone()
+        added.parts.push(good.parts[3].clone())
+        added.parts[added.parts.len() - 1].id = "ghost"
+        assert judged(added, good, d, dir)?.has("unknown_part")
 
         let restyled = good.clone()
         restyled.parts[3].look = 0
@@ -132,33 +158,106 @@ test "engine: the audit catches a package that contradicts its scene" {
         let coarse = d.clone()
         coarse.roblox.max_error_mm = 5.0
         w.export(coarse, out, mut wrote)?
-        let r = Report.new("audit")
-        w.audit(d, out, mut r)?
-        assert failed(r, "simplified_mm")
-
-        let dark = d.clone()
-        dark.lights[1].at = [0.0, 1.0, 0.4]
-        w.export(dark, out, mut wrote)?
-        let lamps = Report.new("audit")
-        w.audit(d, out, mut lamps)?
-        assert lamps.has("moved_light")
+        let loose = Report.new("audit")
+        w.audit(d, out, mut loose)?
+        assert failed(loose, "surface_mm")
 
         w.export(d, out, mut wrote)?
-        let map = std.path.join(out, "maps/wood_color.png")
-        std.sys.Fs.write(map, png_gray(64, Vec.filled(64 * 64, 128u8)))?
-        let maps = Report.new("audit")
-        w.audit(d, out, mut maps)?
-        assert maps.has("bad_map")
+        let path = std.path.join(out, "package.json")
+        let sound = try { std.json.decode<PackageDoc>(std.sys.Fs.read_text(path)?)? } catch { _ => { assert false; return } }
+        let cases = 20u64
+        for n in 0..cases {
+            let p = sound.clone()
+            let lamp = p.lights[0].clone()
+            let row = p.pieces[0].clone()
+            let expected = match n {
+                0 => { p.materials.clear(); "materials" }
+                1 => { p.materials[0].base = "Slate"; "materials[0].base" }
+                2 => { p.materials[1].studs_per_tile *= 2.0; "materials[1].studs_per_tile" }
+                3 => { p.studs_per_meter *= 2.0; "studs_per_meter" }
+                4 => { p.ambient[0] = 1.0; "ambient[0]" }
+                5 => { p.set_lighting = false; "set_lighting" }
+                6 => { p.cameras[0].fov_deg = 90.0; "cameras[0].fov_deg" }
+                7 => { p.lights[1].brightness = 0.0; "lights[1].brightness" }
+                8 => { p.lights[1].at[1] += 0.01; "lights[1].at[1]" }
+                9 => { p.lights[1].class = "SpotLight"; "lights[1].class" }
+                10 => { p.lights[0].target[0] += 1.0; "lights[0].target[0]" }
+                11 => { p.lights[0].color[1] = 0.0; "lights[0].color[1]" }
+                12 => { p.lights[0].size[1] = 9.0; "lights[0].size[1]" }
+                13 => { p.lights.push(lamp); "lights" }
+                // Studio places a mesh by this row, so the surface moves although the file is right.
+                14 => { p.pieces[0].center[1] += 0.2; "surface_mm" }
+                15 => { p.pieces[0].size[0] += 0.2; "place_error_mm" }
+                16 => { p.pieces[0].center.truncate(2); "bad_vector" }
+                17 => { p.pieces.push(row); "duplicate_node" }
+                18 => { p.triangles += 1; "wrong_count" }
+                _ => { p.pieces[0].node = "gone"; "missing_node" }
+            }
+            std.sys.write_text(path, std.json.encode(p))?
+            let r = Report.new("audit")
+            w.audit(d, out, mut r)?
+            assert !r.ok
+            assert names(r, expected) || failed(r, expected)
+        }
     }
 }
 
-test "engine: a triangle budget is met or reported" {
+test "engine: the audit looks into every map" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("maps")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (d, w) = shelf(dir)?
+        let out = std.path.join(dir, "package")
+        for (file, change, expected) in [
+            ("maps/wood_color.png", w.looks[2].map("color").png(), "map_steps")
+            ("maps/wood_color.png", flat(128u8).png(), "bad_map")
+            ("maps/paint_roughness.png", flat(200u8).png(), "map_steps")
+            ("maps/cloth_normal.png", [1u8, 2u8, 3u8], "bad_map")
+        ] {
+            let wrote = Report.new("export")
+            w.export(d, out, mut wrote)?
+            std.sys.Fs.write(std.path.join(out, file), change)?
+            let r = Report.new("audit")
+            w.audit(d, out, mut r)?
+            assert names(r, file)
+            assert names(r, expected) || failed(r, expected)
+        }
+    }
+}
+
+test "engine: a PNG reads back, whichever program wrote it" {
+    provide { bloodshot.FilmHost } {
+        // Python wrote this one, with another filter in each of its five rows.
+        let file: Vec<u8> = []
+        let _ = file.push_hex_decoded("89504e470d0a1a0a0000000d4948445200000005000000050802000000020db1b2000000284944415478da015000afff00a54dca182530bb1d6d132cded6237b012ed91e1199018ca7524c2b23bf05a802c84eb7c200000033494441546f8316214c125505f8e7960c189f7d034b5142008b53af8c6496617a16ce3504b47b7bc7a8c932041956fef3a19e7282831f098b67f6e80000000049454e44ae426082")?
+        let pixels: Vec<u8> = []
+        let _ = pixels.push_hex_decoded("a54dca182530bb1d6d132cded6237b2ed91e3f721fcb1971174494d6493c9d5c3460be31201e69fedaa0eee8b9997f5c7c2999fdafe593253cd654af4dfad71427a0aeb3fee9232f8af221")?
+        let .Some(five) = read_png(file) else { assert false; return }
+        assert five.px == 5
+        assert five.bytes == pixels
+        assert read_png(file[0..80]).is_none()
+
+        // And the system reads ours.
+        let path = folder("five.png")
+        defer { std.sys.Fs.remove(path) ?? () }
+        std.sys.Fs.write(path, five.png())?
+        assert bloodshot.load_rgb_image(path)?.rgb == pixels
+        let gray = Pixels { px: 2, channels: 1, bytes: [7u8, 250u8, 0u8, 31u8] }
+        let .Some(again) = read_png(gray.png()) else { assert false; return }
+        assert again.channels == 1
+        assert again.bytes == gray.bytes
+    }
+}
+
+test "engine: a triangle budget is a limit, not a licence to spoil the shape" {
     provide { bloodshot.FilmHost } {
         let dir = folder("budget")
         defer { std.sys.Fs.remove_tree(dir) ?? () }
         let (d, w) = shelf(dir)?
         d.roblox.total_triangles = 10
-        assert failed(judged(w, w, d, dir)?, "triangles")
+        let r = judged(w, w, d, dir)?
+        assert failed(r, "triangles")
+        assert !failed(r, "surface_mm")
         d.roblox.total_triangles = 100000
         assert judged(w, w, d, dir)?.ok
     }

@@ -2,13 +2,11 @@
 /// light is simulated, with no step an artist would paint by hand.
 namespace engine
 
-@derive(Copy)
-pub struct Draw { mesh: bloodshot.MeshId, look: u64 }
+pub struct Draw { mesh: bloodshot.MeshId, look: bloodshot.Material3D }
 
 /// One camera on one world, ready for the renderer.
 pub struct Shot {
     draws: Vec<Draw>
-    looks: Vec<bloodshot.Material3D>
     lights: Vec<LightDoc>
     card: bloodshot.MeshId
     camera: bloodshot.Camera3D
@@ -20,7 +18,7 @@ impl bloodshot.Painter for Shot {
         v.stack("scene", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
             stage.scene3d.begin(r.camera, r.trace)
             for d in r.draws {
-                stage.scene3d.instance(d.mesh, bloodshot.Transform3D {}, r.looks[d.look])
+                stage.scene3d.instance(d.mesh, bloodshot.Transform3D {}, d.look)
             }
             for l in r.lights { place_light(mut stage.scene3d, r.card, l) }
         }
@@ -105,19 +103,17 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
             let c = if doubled { two_sides(p.color[i], look.translucency) } else { p.color[i] }
             paint.push(bloodshot.Paint3D { tint: look.paint(c), source: p.mesh.positions[i] })
         }
-        let at = p.look
-        if doubled {
-            at = looks.len()
-            looks.push(bloodshot.Material3D {
-                diffuse_transmission: side_share(mean_paint(p.color), look.translucency), ..looks[p.look].clone()
-            })
-        }
-        draws.push(Draw { mesh: g.painted_mesh(p.mesh.clone(), paint)?, look: at })
+        // Vertex paint reaches neither the glow nor the light that goes through, so they take the
+        // mean colour of the part.
+        let m = looks[p.look].clone()
+        if look.glow > 0.0 { m.emission = look.paint(mean_paint(p.color)).mul(look.glow) }
+        if doubled { m.diffuse_transmission = side_share(mean_paint(p.color), look.translucency) }
+        draws.push(Draw { mesh: g.painted_mesh(p.mesh.clone(), paint)?, look: m })
     }
     let card = g.add(bloodshot.Mesh3D.panel())
     let ambient = (color(d.render.ambient) ?? bloodshot.v3(0.0, 0.0, 0.0)).mul(d.render.ambient_power.to_f32())
     let shot = Shot {
-        draws, looks, lights: d.lights.clone(), card, camera: c.lens()
+        draws, lights: d.lights.clone(), card, camera: c.lens()
         trace: bloodshot.Trace3D {
             spp: opt.samples.to_u32(), bounces: d.render.bounces.to_u32()
             sample_key: .Some(opt.seed), denoise_passes: 4u32

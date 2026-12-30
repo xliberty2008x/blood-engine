@@ -58,51 +58,85 @@ test "engine: a leaning camera is judged by what it really sees" {
     }
 }
 
-/// Mean 8-bit colour of the middle of a frame.
-priv fn middle(path: str) -> bloodshot.V3 needs { std.sys.Fs, bloodshot.Host, ui.WindowHost } fails { bloodshot.Error, std.sys.IoError } {
-    let img = bloodshot.load_rgb_image(path)?
+/// Mean colour in linear light.
+priv fn mean_light(rgb: [u8]) -> bloodshot.V3 {
     let c = bloodshot.v3(0.0, 0.0, 0.0)
-    for y in 24u64..30 {
-        for x in 45u64..51 {
-            let i = (y * 96 + x) * 3
-            c = c.add(bloodshot.v3(img.rgb[i].to_f32(), img.rgb[i + 1].to_f32(), img.rgb[i + 2].to_f32()))
-        }
-    }
-    c.mul(1.0 / 36.0)
+    for i in 0..rgb.len() / 3 { c = c.add(bloodshot.V3.srgb(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2])) }
+    c.mul(3.0 / rgb.len().to_f32())
+}
+
+/// The same for the middle of a frame 96 pixels wide.
+priv fn middle(rgb: [u8]) -> bloodshot.V3 {
+    let part: Vec<u8> = []
+    for y in 24u64..30 { part.push_bytes(rgb[(y * 96 + 45) * 3..(y * 96 + 51) * 3]) }
+    mean_light(part)
 }
 
 test "engine: a traced frame shows the paint, and a bulb does not swallow its own light" {
     provide { bloodshot.FilmHost } {
-        let dir = std.path.join(std.sys.temp_dir(), "blood-engine-frame")
-        defer { std.sys.Fs.remove_tree(dir) ?? () }
-        std.sys.Fs.make_dir_all(dir)?
-        let (d, w, _) = built(corner_scene("[0,0.8,3]", "", LAMP))?
-        let bare = std.path.join(dir, "bare.png")
-        w.render(d, d.cameras[0], FrameOptions { samples: 16 }, bare)?
-        let red = middle(bare)?
-        assert red.x > 60.0
-        assert red.x > red.y * 2.0
-        assert red.x > red.z * 2.0
-
+        let red = middle(Trial { scene: corner_scene("[0,0.8,3]", "", LAMP) }.shoot("bare")?)
+        assert red.x > 0.05
+        assert red.x > red.y * 4.0
+        assert red.x > red.z * 4.0
         let bulb = r##",{"id":"bulb","shape":{"kind":"sphere","radius":0.06},"at":[0.4,2,1.5],"material":"bulb"}"##
-        let (d2, w2, _) = built(corner_scene("[0,0.8,3]", bulb, LAMP))?
-        let lit = std.path.join(dir, "lit.png")
-        w2.render(d2, d2.cameras[0], FrameOptions { samples: 16 }, lit)?
-        assert middle(lit)?.x > red.x * 0.85
+        assert middle(Trial { scene: corner_scene("[0,0.8,3]", bulb, LAMP) }.shoot("lit")?).x > red.x * 0.7
+    }
+}
+
+test "engine: a glow has the colour of its surface" {
+    provide { bloodshot.FilmHost } {
+        // No lamp: whatever is seen shines by itself. The tone curve softens the colour a little.
+        let scene = r##"{"format":"blood.scene/1","name":"sign","materials":[{"id":"sign",LOOK"glow":1}],
+"objects":[{"id":"sign","shape":{"kind":"box","size":[4,4,0.1]},"material":"sign","color":"#c06030"}],
+"cameras":[{"id":"front","eye":[0,0,2],"target":[0,0,0],"fov_deg":40}],
+"render":{"width":96,"height":54,"samples":16,"bounces":1}}"##
+        for look in ["", r##""recipe":"linen_natural","##] {
+            let c = mean_light(Trial { scene: scene.replace("LOOK", look) }.shoot("sign")?)
+            assert c.x > c.y * 2.0
+            assert c.y > c.z * 2.0
+        }
     }
 }
 
 priv struct Trial { scene: str, samples: u64 = 16, seed: u64 = 1 }
 
 /// The pixels of the first camera's frame.
-priv fn Trial.shoot(t: Trial, name: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, bloodshot.Host, ui.WindowHost } fails { bloodshot.Error, std.sys.IoError } {
-    let path = std.path.join(std.sys.temp_dir(), "blood-engine-$name.png")
-    defer { std.sys.Fs.remove(path) ?? () }
+priv fn Trial.shoot(t: Trial, name: str) -> Vec<u8>
+needs { std.sys.Fs, std.sys.Env, std.sys.Process, bloodshot.Host, ui.WindowHost } fails { bloodshot.Error, std.sys.IoError } {
     let (d, w, r) = built(t.scene)?
     assert r.ok
+    w.shoot(d, t, name)?
+}
+
+/// The file's name holds the process, so two runs of these tests do not share it.
+priv fn World.shoot(w: World, d: SceneDoc, t: Trial, name: str) -> Vec<u8>
+needs { std.sys.Fs, std.sys.Env, std.sys.Process, bloodshot.Host, ui.WindowHost } fails { bloodshot.Error, std.sys.IoError } {
+    let path = std.path.join(std.sys.temp_dir(), "blood-engine-${std.sys.Process.pid()}-$name.png")
+    defer { std.sys.Fs.remove(path) ?? () }
     w.render(d, d.cameras[0], FrameOptions { samples: t.samples, seed: t.seed }, path)?
     let img = bloodshot.load_rgb_image(path)?
     img.rgb.clone()
+}
+
+test "engine: the package's lamps give a wall as much light as the traced ones" {
+    provide { bloodshot.FilmHost } {
+        // White light from everywhere, as strong as the package's number, must look the same as the
+        // lamp itself one metre from the wall.
+        let scene = r##"{"format":"blood.scene/1","name":"wall","materials":[{"id":"wall","color":"#cccccc","roughness":1}],
+"objects":[{"id":"wall","shape":{"kind":"box","size":[4,4,0.1]},"at":[0,0,-0.05],"material":"wall"}],
+"lights":[LIGHTS],"cameras":[{"id":"front","eye":[1.5,0,1.5],"target":[0,0,0],"fov_deg":8}],
+"render":{"width":96,"height":54,"samples":64,"bounces":3,"exposure":1.5,"ambient":"#ffffff","ambient_power":POWER}}"##
+        for lamp in [r##""power":20,"kind":{"kind":"point"}"##, r##""power":5,"kind":{"kind":"area","size":[0.1,0.1],"target":[0,0,0]}"##] {
+            let lit = scene.replace("LIGHTS", r##"{"id":"lamp","at":[0,0,1],LAMP}"##.replace("LAMP", lamp)).replace("POWER", "0")
+            let (d, w, _) = built(lit)?
+            let number = w.outline(d).lights[0].brightness / d.render.exposure
+            let even = scene.replace("LIGHTS", "").replace("POWER", "$number")
+            let a = middle(Trial { scene: lit, samples: 64 }.shoot("lamp")?).x
+            let b = middle(Trial { scene: even, samples: 64 }.shoot("even")?).x
+            assert a > 0.1
+            assert std.f32.abs(a / b - 1.0) < 0.05
+        }
+    }
 }
 
 test "engine: a post leans in the frame as far as the camera does" {
@@ -153,9 +187,9 @@ test "engine: a lamp behind thin cloth shows through, and only if the cloth says
 
 test "engine: cloth with two sides is as bright as cloth with one, from both sides" {
     provide { bloodshot.FilmHost } {
-        let dir = std.sys.temp_dir()
         for lamp in ["-1.2", "1.7"] {
-            let (d, w, _) = built(sheet_scene("0.4", lamp))?
+            let t = Trial { scene: sheet_scene("0.4", lamp), samples: 32 }
+            let (d, w, _) = built(t.scene)?
             assert w.parts[0].two_sided()
             let means: Vec<f64> = []
             for sides in [2u64, 1] {
@@ -167,10 +201,7 @@ test "engine: cloth with two sides is as bright as cloth with one, from both sid
                     w.parts[0] = Part { id: "sheet", look: 0, mesh: m, color: Vec.filled(4, paint) }
                     assert !w.parts[0].two_sided()
                 }
-                let path = std.path.join(dir, "blood-engine-sides.png")
-                defer { std.sys.Fs.remove(path) ?? () }
-                w.render(d, d.cameras[0], FrameOptions { samples: 32 }, path)?
-                means.push(frame_stats(bloodshot.load_rgb_image(path)?.rgb).mean)
+                means.push(frame_stats(w.shoot(d, t, "sides")?).mean)
             }
             assert means[0] > 0.2
             assert std.f64.abs(means[0] / means[1] - 1.0) < 0.05
@@ -180,12 +211,14 @@ test "engine: cloth with two sides is as bright as cloth with one, from both sid
 
 test "engine: light that has only bounced is clean after eight rays" {
     provide { bloodshot.FilmHost } {
-        // The lamp faces the ceiling. The tracer's own filter leaves 5.6 steps of grain here, Open
-        // Image Denoise 2.4.
-        let scene = corner_scene("[0,0.8,3]", "", r##"{"id":"lamp","at":[0,1,0.8],"power":120,"kind":{"kind":"area","size":[1,1],"target":[0,3,0.8]}}"##)
+        // The lamp faces the ceiling. The tracer's own filter leaves 6.8 steps of grain here, Open
+        // Image Denoise 3.7.
+        let ceiling = r##",{"id":"ceiling","shape":{"kind":"box","size":[4,0.1,4]},"at":[0,2.5,0],"material":"wall"}"##
+        let scene = corner_scene("[0,0.8,3]", ceiling, r##"{"id":"lamp","at":[0,1,0.8],"power":120,"kind":{"kind":"area","size":[1,1],"target":[0,3,0.8]}}"##)
         let a = Trial { scene: scene.clone(), samples: 8 }.shoot("grain-1")?
         let b = Trial { scene, samples: 8, seed: 2 }.shoot("grain-2")?
-        assert frame_noise(a, b) < 3.5
+        assert frame_stats(a).mean > 0.3
+        assert frame_noise(a, b) < 5.0
     }
 }
 

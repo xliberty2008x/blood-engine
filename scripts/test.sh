@@ -11,6 +11,11 @@ logs="$(mktemp -d)"
 trap 'rm -rf "$logs"' EXIT
 
 blood_test() ( engine_toolchain; "$BLOOD" test "$@" )
+denoiser() {
+  local cc=(clang-19 -std=c23 -Wall -Werror -Wno-unused-function -I "$ROOT/src/linux" -I "$ROOT/src/linux/trace" -I "$ROOT/src/gpu")
+  "${cc[@]}" -DSTUB -shared -fPIC "$REPO/tests/oidn_test.c" -o "$logs/stub.so" &&
+    "${cc[@]}" "$REPO/tests/oidn_test.c" -o "$logs/oidn" -pthread && BLOODSHOT_OIDN_LIB="$logs/stub.so" "$logs/oidn"
+}
 example() {
   local scene="$REPO/examples/workbench/scene.json" out="$logs/workbench"
   "$ENGINE_BIN" check "$scene" && "$ENGINE_BIN" export "$scene" --out "$out" && "$ENGINE_BIN" audit "$scene" --out "$out" &&
@@ -30,6 +35,8 @@ part shape blood_test engine/shape_tests.blood
 part package blood_test engine/package_tests.blood
 part frame blood_test engine/frame_tests.blood
 part patches blood_test src/geometry/io/mesh3d_extract_tests.blood src/geometry/mesh/decimate_tests.blood
+# macOS denoises with Bloodshot's own code.
+[[ "$MACHINE" == Linux* ]] && part denoiser denoiser
 part example-studio example
 
 ((${#names[@]})) || { echo "no part is called $only" >&2; exit 2; }

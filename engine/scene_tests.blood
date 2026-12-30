@@ -45,12 +45,27 @@ test "engine: each mistake has its own code" {
         ("\"materials\":[", "\"materials\":[{\"id\":\"b-1\",\"recipe\":\"plain\"},{\"id\":\"b_1\",\"recipe\":\"plain\"},", "duplicate_id")
         ("\"cameras\"", "\"bind\":[{\"nodes\":\"*\",\"material\":\"a\"}],\"cameras\"", "bind_without_source")
         ("\"cameras\"", "\"render\":{\"width\":641},\"cameras\"", "bad_value")
+        ("\"cameras\"", "\"render\":{\"samples\":1025},\"cameras\"", "out_of_range")
+        ("\"cameras\"", "\"render\":{\"width\":8192,\"height\":4098},\"cameras\"", "out_of_range")
     ]
     for c in cases {
         let (_, r) = parsed(SMALL.replace(c.0, c.1))
         assert !r.ok
         assert r.has(c.2)
     }
+}
+
+test "engine: a frame as large as the tracer takes is accepted" {
+    assert parsed(SMALL.replace("\"cameras\"", "\"render\":{\"width\":8192,\"height\":4096,\"samples\":1024},\"cameras\"")).1.ok
+}
+
+test "engine: a command with a wrong value is refused, not guessed" {
+    let .Some(a) = parse_args(["render", "s.json", "--out", "o", "--samples", "16", "--noise"]) else { assert false; return }
+    assert a.samples == 16
+    assert a.noise
+    for bad in ["abc", "0", "-4", "1025", ""] { assert parse_args(["render", "s.json", "--samples", bad.clone()]).is_none() }
+    assert parse_args(["render", "s.json", "--sample", "16"]).is_none()
+    assert parse_args(["render", "s.json", "--out"]).is_none()
 }
 
 test "engine: a star matches any run of characters" {

@@ -4,7 +4,7 @@ namespace engine
 
 const USAGE: str = "blood-engine <command> SCENE.json [options]
   check  SCENE.json                                validate the description
-  render SCENE.json --out DIR [--camera ID] [--samples N] [--noise]
+  render SCENE.json --out DIR [--camera ID] [--samples 1..1024] [--noise]
   export SCENE.json --out DIR                      write the Roblox package
   audit  SCENE.json --out DIR                      read the package back and compare it with the scene
 "
@@ -18,7 +18,7 @@ struct Args {
     noise: bool = false
 }
 
-priv fn parse_args(argv: [str]) -> Option<Args> {
+fn parse_args(argv: [str]) -> Option<Args> {
     if argv.len() < 2 { return .None }
     let a = Args { command: argv[0].clone(), scene: argv[1].clone() }
     let i = 2u64
@@ -29,7 +29,10 @@ priv fn parse_args(argv: [str]) -> Option<Args> {
         let value = argv[i + 1]
         if name == "--out" { a.out = value.clone() }
         else if name == "--camera" { a.camera = value.clone() }
-        else if name == "--samples" { a.samples = std.num.parse_u64(value) ?? 0 }
+        else if name == "--samples" {
+            a.samples = std.num.parse_u64(value) ?? 0
+            if a.samples == 0 || a.samples > MAX_SAMPLES { return .None }
+        }
         else { return .None }
         i += 2
     }

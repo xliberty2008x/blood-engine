@@ -46,6 +46,10 @@ pub fn World.bounds(w: World) -> Bounds {
     b
 }
 
+/// What the tracer accepts for one frame.
+pub const MAX_SAMPLES: u64 = 1024
+const MAX_PIXELS: f64 = 33554432.0
+
 /// Check the description itself: names, references, colours and numbers. No files are read.
 pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     if d.format != SCENE_FORMAT { r.error("format", "format", "expected $SCENE_FORMAT, found ${d.format}") }
@@ -131,7 +135,8 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     if d.render.width % 2 != 0 || d.render.height % 2 != 0 {
         r.error("bad_value", "render", "width and height must be even")
     }
-    check_range(mut r, "render.samples", d.render.samples.to_f64(), 1.0, 65536.0)
+    check_range(mut r, "render", d.render.width.to_f64() * d.render.height.to_f64(), 256.0, MAX_PIXELS)
+    check_range(mut r, "render.samples", d.render.samples.to_f64(), 1.0, MAX_SAMPLES.to_f64())
     check_range(mut r, "render.bounces", d.render.bounces.to_f64(), 1.0, 32.0)
     check_range(mut r, "render.exposure", d.render.exposure, 0.0001, 1.0e6)
     check_range(mut r, "render.ambient_power", d.render.ambient_power, 0.0, 1.0e6)

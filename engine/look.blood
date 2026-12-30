@@ -170,12 +170,12 @@ pub fn Look.paint(l: Look, color: bloodshot.V3) -> bloodshot.V3 {
     )
 }
 
-/// Bind the look for the path tracer. `metric_uv` reads UVs in metres, otherwise the tile is
-/// projected from the world axes the way Roblox projects a MaterialVariant.
+/// Bind the look for the path tracer, without the glow, which takes the colour of each part.
+/// `metric_uv` reads UVs in metres, otherwise the tile is projected from the world axes the way
+/// Roblox projects a MaterialVariant.
 pub fn Look.trace(l: Look, mut g: bloodshot.Geometry3D, metric_uv: bool) -> bloodshot.Material3D fails { bloodshot.Error } {
-    let white = bloodshot.v3(1.0, 1.0, 1.0)
     let m = bloodshot.Material3D {
-        albedo: white, emission: white.mul(l.glow), diffuse_transmission: l.translucency, ..l.finish.clone()
+        albedo: bloodshot.v3(1.0, 1.0, 1.0), diffuse_transmission: l.translucency, ..l.finish.clone()
     }
     if l.glow > 0.0 { m.shadow_group = BULB }
     if l.px == 0 { return m }
@@ -185,6 +185,7 @@ pub fn Look.trace(l: Look, mut g: bloodshot.Geometry3D, metric_uv: bool) -> bloo
     bound.height_scale = 0.0
     bound.height_map = bloodshot.Map3D {}
     bound.roughness = 1.0
+    if l.glow > 0.0 { bound.emissive_map = bound.albedo_map }
     if sw.metallic.index != 0u32 { bound.metallic = 1.0 }
     if sw.coat_roughness.index != 0u32 { bound.coat_roughness = 1.0 }
     if metric_uv { bound.uv_scale = 1.0 / l.tile_m } else { bound.triplanar_scale = 1.0 / l.tile_m }

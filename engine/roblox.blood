@@ -11,8 +11,6 @@ const FILE_BYTES: u64 = 18000000
 /// Edges sharper than this stay sharp after simplification.
 const CREASE_DEG: f32 = 40.0
 const LIGHT_RANGE: f64 = 120.0
-/// A triangle budget may make the surface this many times coarser than the scene asked for.
-const COARSEST: f64 = 8.0
 
 @derive(std.Json)
 pub struct PackageDoc {
@@ -20,8 +18,6 @@ pub struct PackageDoc {
     pub scene: str
     pub studs_per_meter: f64
     pub triangles: u64
-    /// How far simplification was allowed to move the surface.
-    pub simplified_mm: f64
     pub files: Vec<str>
     pub pieces: Vec<PieceDoc>
     pub materials: Vec<SurfaceDoc>
@@ -37,12 +33,11 @@ pub struct PieceDoc {
     pub node: str
     /// The source node or object. A large one becomes several pieces.
     pub part: str
-    pub file: u64
     pub material: str
     pub triangles: u64
+    /// Middle and size of the mesh's bounding box. Studio puts a MeshPart by this middle.
     pub center: Vec<f32>
     pub size: Vec<f32>
-    pub collision: str = "Default"
 }
 
 /// One MaterialVariant. An empty map name means that Roblox needs no texture there.
@@ -80,28 +75,38 @@ pub struct ViewDoc { pub id: str, pub eye: Vec<f64>, pub target: Vec<f64>, pub f
 /// A finished mesh for one MeshPart, still in world metres.
 struct Piece { node: str, part: str, look: u64, shape: Painted }
 
-pub fn World.export(w: World, d: SceneDoc, dir: str, mut r: Report)
-needs { std.sys.Fs } fails { std.sys.IoError } {
-    let maps_dir = std.path.join(dir, "maps")
-    std.sys.Fs.make_dir_all(maps_dir)?
+/// Everything in the description that follows from the scene without its meshes. The exporter
+/// writes it, and the audit expects to find it.
+pub fn World.outline(w: World, d: SceneDoc) -> PackageDoc {
     let k = d.roblox.studs_per_meter
-    let (slim, error_mm) = w.simplified(d.roblox)
-    let pieces = w.cut(slim, d.roblox.mesh_triangles)
     let doc = PackageDoc {
-        format: PACKAGE_FORMAT, scene: d.name.clone(), studs_per_meter: k, triangles: 0, simplified_mm: error_mm
+        format: PACKAGE_FORMAT, scene: d.name.clone(), studs_per_meter: k, triangles: 0
         files: [], pieces: [], materials: [], lights: [], cameras: [], set_lighting: d.roblox.set_lighting
         ambient: ambient(d.render)
     }
+    for l in w.looks { doc.materials.push(l.surface(d)) }
+    for l in d.lights { doc.lights.push(lamp(l, d.render.exposure, k)) }
+    for c in d.cameras {
+        doc.cameras.push(ViewDoc { id: c.id.clone(), eye: scaled(c.eye, k), target: scaled(c.target, k), fov_deg: c.fov_deg })
+    }
+    doc
+}
 
+pub fn World.export(w: World, d: SceneDoc, dir: str, mut r: Report)
+needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(dir, "maps"))?
+    let doc = w.outline(d)
     let materials: Vec<GlbMaterial> = []
     for l in w.looks {
         materials.push(GlbMaterial { name: l.id.clone(), roughness: l.roughness, metallic: l.metallic })
-        doc.materials.push(l.surface(d.name, k, maps_dir, mut r)?)
+        for kind in l.map_kinds() { r.write(std.path.join(dir, l.map_file(kind)), l.map(kind).png())? }
+        let lost = l.lost_in_roblox()
+        if lost.len() > 0 { r.warn("roblox_lossy", l.id, "Roblox materials have no ${std.text.join(lost, ", ")}") }
     }
     let batch: Vec<GlbPart> = []
     let weight = 0u64
-    for p in pieces {
-        let part = p.studs(w.looks[p.look], k.to_f32())
+    for p in w.pieces(d.roblox) {
+        let part = p.studs(w.looks[p.look], d.roblox.studs_per_meter.to_f32())
         if batch.len() > 0 && weight + part.weight() > FILE_BYTES {
             flush(mut batch, materials, mut doc, dir, mut r)?
             weight = 0
@@ -110,18 +115,15 @@ needs { std.sys.Fs } fails { std.sys.IoError } {
         let size = Bounds.of(part.mesh.positions).size()
         doc.triangles += p.shape.triangles()
         doc.pieces.push(PieceDoc {
-            node: p.node.clone(), part: p.part.clone(), file: doc.files.len(), material: w.looks[p.look].id.clone()
+            node: p.node.clone(), part: p.part.clone(), material: w.looks[p.look].id.clone()
             triangles: p.shape.triangles()
             center: [part.center.x, part.center.y, part.center.z], size: [size.x, size.y, size.z]
         })
         batch.push(part)
     }
     flush(mut batch, materials, mut doc, dir, mut r)?
+    d.roblox.check_budget(doc.triangles, mut r)
 
-    for l in d.lights { doc.lights.push(lamp(l, d.render.exposure, k)) }
-    for c in d.cameras {
-        doc.cameras.push(ViewDoc { id: c.id.clone(), eye: scaled(c.eye, k), target: scaled(c.target, k), fov_deg: c.fov_deg })
-    }
     let text: Vec<u8> = []
     text.push_str(std.json.encode(doc))
     text.push('\n')
@@ -131,29 +133,10 @@ needs { std.sys.Fs } fails { std.sys.IoError } {
     r.write(std.path.join(dir, "assemble.luau"), script)?
 }
 
-/// Simplify every part. When the scene has a triangle budget, the allowed error grows until it is
-/// met, but never past `COARSEST` times what the scene asked for.
-priv fn World.simplified(w: World, spec: RobloxDoc) -> (Vec<Painted>, f64) {
-    let mm = spec.max_error_mm
-    let shapes = w.slim_all(mm)
-    if spec.total_triangles == 0 { return (shapes, mm) }
-    while total(shapes) > spec.total_triangles && mm > 0.0 && mm * 1.5 <= spec.max_error_mm * COARSEST {
-        mm *= 1.5
-        shapes = w.slim_all(mm)
-    }
-    (shapes, mm)
-}
-
-priv fn total(shapes: [Painted]) -> u64 {
-    let n = 0u64
-    for s in shapes { n += s.triangles() }
-    n
-}
-
-priv fn World.slim_all(w: World, mm: f64) -> Vec<Painted> {
-    let out: Vec<Painted> = []
-    for p in w.parts { out.push(p.shape().coarse((mm * 0.001).to_f32(), CREASE_DEG)) }
-    out
+/// The budget never makes the surface coarser than the scene allows. The agent decides what gives.
+pub fn RobloxDoc.check_budget(spec: RobloxDoc, triangles: u64, mut r: Report) {
+    if spec.total_triangles > 0 { r.at_most("triangles", triangles.to_f64(), spec.total_triangles.to_f64()) }
+    else { r.note("triangles", triangles.to_f64()) }
 }
 
 pub fn Part.shape(p: Part) -> Painted {
@@ -165,13 +148,15 @@ pub fn Part.shape(p: Part) -> Painted {
     Painted { mesh: m, color: p.color.clone() }
 }
 
-priv fn World.cut(w: World, shapes: [Painted], limit: u64) -> Vec<Piece> {
+/// Every part, simplified and cut to the size of one MeshPart.
+priv fn World.pieces(w: World, spec: RobloxDoc) -> Vec<Piece> {
     let out: Vec<Piece> = []
-    for i in 0..shapes.len() {
-        if shapes[i].triangles() == 0 { continue }
-        for shape in shapes[i].split(limit) {
-            let node = "BE${digits(out.len() + 1, 5)}_${plain_name(w.parts[i].id)}"
-            out.push(Piece { node, part: w.parts[i].id.clone(), look: w.parts[i].look, shape: Painted { mesh: move shape.mesh, color: move shape.color } })
+    for part in w.parts {
+        let slim = part.shape().coarse((spec.max_error_mm * 0.001).to_f32(), CREASE_DEG)
+        if slim.triangles() == 0 { continue }
+        for shape in slim.split(spec.mesh_triangles) {
+            let node = "BE${digits(out.len() + 1, 5)}_${plain_name(part.id)}"
+            out.push(Piece { node, part: part.id.clone(), look: part.look, shape: Painted { mesh: move shape.mesh, color: move shape.color } })
         }
     }
     out
@@ -236,30 +221,33 @@ needs { std.sys.Fs } fails { std.sys.IoError } {
     batch.clear()
 }
 
-/// Write the look's maps and describe its MaterialVariant. What Roblox cannot show is reported.
-priv fn Look.surface(l: Look, scene: str, k: f64, maps_dir: str, mut r: Report) -> SurfaceDoc
-needs { std.sys.Fs } fails { std.sys.IoError } {
-    let clear = l.clear() > 0.0
-    let s = SurfaceDoc {
-        id: l.id.clone(), variant: "${plain_name(scene)}_${plain_name(l.id)}", base: base_material(l)
-        studs_per_tile: l.tile_m.to_f64() * k, emissive_strength: l.glow.to_f64()
-        transparency: if clear { std.f64.round(l.clear().to_f64() * 80.0) / 100.0 } else { 0.0 }
-    }
+/// What Roblox cannot show of this look.
+priv fn Look.lost_in_roblox(l: Look) -> Vec<str> {
     let lost: Vec<str> = []
     if l.finish.clearcoat > 0.0 { lost.push("clear coat") }
     if l.finish.fuzz_weight > 0.0 { lost.push("cloth fuzz") }
-    if clear { lost.push("refraction") }
+    if l.clear() > 0.0 { lost.push("refraction") }
     if l.translucency > 0.0 { lost.push("light through thin cloth") }
-    if lost.len() > 0 { r.warn("roblox_lossy", l.id, "Roblox materials have no ${std.text.join(lost, ", ")}") }
-    if clear { return s }
-    for m in l.maps() {
-        let name = "${plain_name(l.id)}_${m.kind}.png"
-        r.write(std.path.join(maps_dir, name), m.png.clone())?
-        let file = "maps/$name"
-        if m.kind == "color" { s.color_map = file }
-        else if m.kind == "normal" { s.normal_map = file }
-        else if m.kind == "roughness" { s.roughness_map = file }
-        else if m.kind == "metalness" { s.metalness_map = file }
+    lost
+}
+
+/// Where the package keeps this map.
+pub fn Look.map_file(l: Look, kind: str) -> str { "maps/${plain_name(l.id)}_$kind.png" }
+
+priv fn Look.surface(l: Look, d: SceneDoc) -> SurfaceDoc {
+    let s = SurfaceDoc {
+        id: l.id.clone(), variant: "${plain_name(d.name)}_${plain_name(l.id)}", base: base_material(l)
+        studs_per_tile: l.tile_m.to_f64() * d.roblox.studs_per_meter
+        // Roblox has no exposure, so its lights and its glow carry the scene's.
+        emissive_strength: l.glow.to_f64() * d.render.exposure
+        transparency: std.f64.round(l.clear().to_f64() * 80.0) / 100.0
+    }
+    for kind in l.map_kinds() {
+        let file = l.map_file(kind)
+        if kind == "color" { s.color_map = file }
+        else if kind == "normal" { s.normal_map = file }
+        else if kind == "roughness" { s.roughness_map = file }
+        else if kind == "metalness" { s.metalness_map = file }
         else { s.emissive_map = file }
     }
     s
@@ -285,7 +273,8 @@ priv fn ambient(o: RenderDoc) -> Vec<f64> {
 }
 
 /// Roblox does not document its light units. This keeps the balance between lights and gives a
-/// white wall one metre away the same value as in the traced frame; Studio must confirm it.
+/// white wall one metre away as much light as the tracer does, before the tone curve of either.
+/// Studio must confirm it.
 priv fn lamp(l: LightDoc, exposure: f64, k: f64) -> LampDoc {
     let c = color(l.color) ?? bloodshot.v3(1.0, 1.0, 1.0)
     let tint: Vec<f64> = [srgb(c.x).to_f64(), srgb(c.y).to_f64(), srgb(c.z).to_f64()]

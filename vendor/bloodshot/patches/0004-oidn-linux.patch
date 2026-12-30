@@ -89,10 +89,10 @@ index 421b4b2..d51edda 100644
    if ((aov.mask&(PtAovMedia|PtAovMatte|PtAovLightGroups)) && (error=pt_aov_write(&aov,PtAovMedia|PtAovMatte|PtAovLightGroups,&e,tick))) goto done;
 diff --git a/src/linux/trace/oidn.c b/src/linux/trace/oidn.c
 new file mode 100644
-index 0000000..1e396da
+index 0000000..42fa109
 --- /dev/null
 +++ b/src/linux/trace/oidn.c
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,162 @@
 +// Open Image Denoise 2.x on the processor, chosen by BLOODSHOT_DENOISE=oidn as on macOS. It takes
 +// the place of pt_filter: one learned filter over the whole frame, guided by pigment and normals.
 +// Loaded with dlopen, so it adds no header and no link-time dependency. Enum values match
@@ -120,6 +120,7 @@ index 0000000..1e396da
 +typedef struct OIDNFilterImpl *OidnFilter;
 +enum { OidnCpu=1, OidnFloat3=3, OidnFast=4, OidnBalanced=5, OidnHigh=6 };
 +static struct {
++  void *lib;
 +  OidnDevice device;
 +  OidnDevice (*create)(int);
 +  void (*commit)(OidnDevice);
@@ -134,7 +135,8 @@ index 0000000..1e396da
 +  void (*drop)(OidnFilter);
 +} oidn;
 +static pthread_mutex_t oidn_lock=PTHREAD_MUTEX_INITIALIZER;
-+static char oidn_text[640];
++// The caller reads this after the lock is gone, while another frame may already fail.
++static _Thread_local char oidn_text[640];
 +
 +static const char *oidn_fail(const char *what,const char *why) {
 +  snprintf(oidn_text,sizeof oidn_text,"BLOODSHOT_DENOISE=oidn: %s: %s",what,why ? why : "unknown error");
@@ -154,11 +156,12 @@ index 0000000..1e396da
 +  }
 +  return dlopen("libOpenImageDenoise.so.2",RTLD_NOW|RTLD_LOCAL);
 +}
-+// The library and its device stay for the life of the process, like the other backends.
++// The library and its device stay for the life of the process, like the other backends. A library
++// that opened but gave no device stays too: it may have started threads, so closing it is not safe.
 +static const char *oidn_start(void) {
 +  if (oidn.device) return NULL;
-+  void *lib=oidn_open();
-+  if (!lib) return oidn_fail("cannot load libOpenImageDenoise.so.2, set BLOODSHOT_OIDN_LIB",dlerror());
++  if (!oidn.lib) oidn.lib=oidn_open();
++  if (!oidn.lib) return oidn_fail("cannot load libOpenImageDenoise.so.2, set BLOODSHOT_OIDN_LIB",dlerror());
 +  const struct { void *to; const char *name; } calls[]={
 +    {&oidn.create,"oidnNewDevice"}, {&oidn.commit,"oidnCommitDevice"},
 +    {&oidn.error,"oidnGetDeviceError"}, {&oidn.release,"oidnReleaseDevice"},
@@ -168,8 +171,8 @@ index 0000000..1e396da
 +    {&oidn.drop,"oidnReleaseFilter"},
 +  };
 +  for (size_t i=0;i<sizeof calls/sizeof calls[0];i++) {
-+    void *call=dlsym(lib,calls[i].name);
-+    if (!call) { dlclose(lib); return oidn_fail("the library is not version 2, it lacks",calls[i].name); }
++    void *call=dlsym(oidn.lib,calls[i].name);
++    if (!call) { dlclose(oidn.lib); oidn.lib=NULL; return oidn_fail("the library is not version 2, it lacks",calls[i].name); }
 +    memcpy(calls[i].to,&call,sizeof call);
 +  }
 +  oidn.device=oidn.create(OidnCpu);
