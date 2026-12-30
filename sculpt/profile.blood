@@ -102,4 +102,6 @@ test "profile widens before subtracting opposite coordinates" {
     let samples=[0.0f32;2]
     assert profile(tri,[0.0f32,0.0f32],mut samples)==1
     assert samples[0]==1.0f32 && samples[1]==6.0f32
+    assert profile(tri,[m,-m],mut samples)==1
+    assert samples[0]==1.0f32 && samples[1]==5.0f32
 }
