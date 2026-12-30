@@ -5,23 +5,33 @@ namespace rings
 pub fn ring_contact(nx: f32, ny: f32, nz: f32, offset: f32, band: f32, stride: u64, mut p: [f32]) -> i32 {
     if stride<3 || p.len()%stride!=0 { return -2 }
     let n=[nx.to_f64(),ny.to_f64(),nz.to_f64()]
-    let length=std.f64.sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2])
+    let squared=n[0]*n[0]+n[1]*n[1]+n[2]*n[2]
+    let length=std.f64.sqrt(squared)
     if !(length>0.0 && std.f64.is_finite(length) && std.f32.is_finite(offset)
             && band>0.0f32 && std.f32.is_finite(band)) { return -3 }
-    for i in 0u64..3u64 { n[i]/=length }
     for k in 0u64..(p.len()/stride) {
         let base=k*stride
         let dot=0.0
         for i in 0u64..3u64 { dot+=p[base+i].to_f64()*n[i] }
         if !std.f64.is_finite(dot) { return -3 }
-        let d=dot-offset.to_f64()
+        let d=dot/length-offset.to_f64()
         if d<band.to_f64() {
             // Cubic Hermite: constant at contact, identity at the top.
             let u=if d>0.0 { d/band.to_f64() } else { 0.0 }
             let target=offset.to_f64()+d*u*(2.0-u)
+            // n x (p x n) / dot(n,n) avoids subtracting two large,
+            // almost equal projections. Keep n unscaled for the first cross.
+            let cross=[0.0f64;3]
             for i in 0u64..3u64 {
-                let tangent=p[base+i].to_f64()-dot*n[i]
-                let updated=(tangent+target*n[i]).to_f32()
+                let a=(i+1)%3
+                let b=(i+2)%3
+                cross[i]=p[base+a].to_f64()*n[b]-p[base+b].to_f64()*n[a]
+            }
+            for i in 0u64..3u64 {
+                let a=(i+1)%3
+                let b=(i+2)%3
+                let tangent=(n[a]*cross[b]-n[b]*cross[a])/squared
+                let updated=(tangent+target*n[i]/length).to_f32()
                 if !std.f32.is_finite(updated) { return -5 }
                 p[base+i]=updated
             }

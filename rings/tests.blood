@@ -135,3 +135,10 @@ test "two nearby pole positions cannot masquerade as a closed fan" {
         }
     }
 }
+
+test "a deep point parallel to the normal retains a small contact offset" {
+    let p=[-1.0e20f32,-1.0e20f32,3.0f32]
+    assert ring_contact(1.0f32,1.0f32,0.0f32,2.0f32,1.0f32,3,mut p)==1
+    assert std.f32.abs(p[0]-std.f32.sqrt(2.0f32))<0.000001f32
+    assert p[0]==p[1] && p[2]==3.0f32
+}
