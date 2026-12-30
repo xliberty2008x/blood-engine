@@ -1,27 +1,35 @@
 namespace rigglb
 
-// A clip has one clock, which may have uneven steps. Different samplers may
-// refer to distinct accessors for the same times. A missing channel retains
-// the node's rest transform, including the bind rotation.
-priv fn merge_clock(b: [u8], times: Span, rest: [f32], at: str, mut clip: Clip) fails { Problem } {
-    let first=clip.times.len()==0
-    if !first && clip.times.len()!=times.count {
-        fail issue("clock",at,"resample joint channels on one timeline")
+// Keep validated spans until the first moving channel has set the clock.
+// A constant channel can appear anywhere, including before that channel.
+priv struct Track { values: Span, offset: u64, lanes: u64, constant: bool }
+
+priv fn identical(b: [u8], values: Span, lanes: u64) -> bool {
+    for i in 1u64..values.count {
+        for j in 0u64..lanes {
+            if values.number(b,i,j)!=values.number(b,0,j) { return false }
+        }
     }
+    true
+}
+
+priv fn merge_clock(b: [u8], times: Span, constant: bool, at: str, mut clip: Clip) fails { Problem } {
+    let first=clip.times.len()==0
+    if !constant && !first && clip.times.len()!=times.count {
+        fail issue("clock",at,"resample moving joint channels on one timeline")
+    }
+    let previous=-1.0f32
     for i in 0u64..times.count {
         let t=times.number(b,i,0)
-        if !std.f32.is_finite(t) || t<0.0f32 || (i>0 && t<=clip.times[i-1]) {
+        if !std.f32.is_finite(t) || t<0.0f32 || t<=previous {
             fail issue("time","$at.input[$i]","expected finite, strictly increasing seconds")
         }
+        previous=t
+        if constant { continue }
         if first {
             clip.times.push(t)
         } else if t!=clip.times[i] {
-            fail issue("clock","$at.input[$i]","resample joint channels on one timeline")
-        }
-    }
-    if first {
-        for i in 0u64..times.count {
-            for v in rest { clip.keys.push(v) }
+            fail issue("clock","$at.input[$i]","resample moving joint channels on one timeline")
         }
     }
 }
@@ -30,6 +38,8 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
     let a=doc.animations[index]
     let clip=Clip { name: a.name.clone() }
     let n=order.slot.len()
+    let tracks: Vec<Track>=[]
+    let fallback: Option<Span>=.None
     let used=Vec.filled(n*3,false)
     for k in 0u64..a.channels.len() {
         let c=a.channels[k]
@@ -55,13 +65,24 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
         let times=span(doc,s.input,"SCALAR",1,"time")?
         let values=span(doc,s.output,if channel==1 {"VEC4"} else {"VEC3"},lanes,path)?
         if times.count!=values.count { fail issue("count",at,"one transform per key time") }
-        merge_clock(bin,times,rest,at,mut clip)?
-        for f in 0u64..times.count {
-            let dest=(f*n+joint)*10+offset
-            for j in 0u64..lanes { clip.keys[dest+j]=values.number(bin,f,j) }
-        }
+        let constant=identical(bin,values,lanes)
+        merge_clock(bin,times,constant,at,mut clip)?
+        if tracks.len()==0 { fallback=.Some(times) }
+        tracks.push(Track { values, offset: joint*10+offset, lanes, constant })
+    }
+    // An entirely static clip keeps the first participating sampler's times.
+    if clip.times.len()==0 && fallback is .Some(times) {
+        for i in 0u64..times.count { clip.times.push(times.number(bin,i,0)) }
     }
     for f in 0u64..clip.times.len() {
+        let start=clip.keys.len()
+        for v in rest { clip.keys.push(v) }
+        for track in tracks {
+            let row=if track.constant {0u64} else {f}
+            for j in 0u64..track.lanes {
+                clip.keys[start+track.offset+j]=track.values.number(bin,row,j)
+            }
+        }
         for j in 0u64..n {
             let base=(f*n+j)*10
             check_key(clip.keys[base..base+10],"animations[$index].frames[$f].joints[$j]")?
