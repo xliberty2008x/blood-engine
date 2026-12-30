@@ -14,7 +14,7 @@ pub fn params(span: f32, distance: f32, focus: f32, radius: f32, height: f32, mu
     result[3]=height/span
     for f in result { if !std.f32.is_finite(f) {return -1} }
     // The packed parameters must also be usable after rounding to f32.
-    if result[0]<=0.0f32 || result[3]<=0.0f32 || focus.to_f64()>=1.0/result[0].to_f64() {return -1}
+    if result[0]<=0.0f32 || result[3]<=0.0f32 || focus>=(1.0/result[0].to_f64()).to_f32() {return -1}
     if radius>0.0f32 && result[2]==0.0f32 {return -1}
     1
 }
@@ -70,4 +70,9 @@ test "invalid dimensions, camera plane and malformed buffers" {
     assert blur_radius(p,9.0f32,mut r)==-1
     assert blur_radius(p,std.f32.sqrt(-1.0f32),mut r)==-1
     assert blur_radius(r,0.0f32,mut p)==-1
+}
+
+test "reject a focus rounded onto the reconstructed camera plane" {
+    let p=[0.0f32;4]
+    assert params(1.0f32,7.0f32,6.999999523162842f32,0.0f32,1.0f32,mut p)==-1
 }
