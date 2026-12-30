@@ -98,22 +98,6 @@ pub fn camera(seconds: f32, mut rows: [f32]) fails { Problem } {
 }
 
 // The C host maps a zero return to a diagnostic at the call site.
-@export("live_sizes")
-pub fn sizes(mut counts: [u32]) -> u32 {
-    if counts.len() != 5 { return 0 }
-    let lengths = [VERTICES*3, VERTICES*3, INSTANCES*12, INSTANCES*3, INDICES]
-    for i in 0..5 { counts[i] = lengths[i].to_u32() }
-    1
-}
-
-@export("live_geometry")
-pub fn write_geometry(mut points: [f32], mut normals: [f32], mut transforms: [f32],
-                      mut colors: [f32], mut indices: [u32]) -> u32 {
-    try { geometry(mut points, mut normals, mut indices, mut transforms, mut colors)? }
-    catch { Problem { .. } => return 0 }
-    1
-}
-
 @export("live_camera")
 pub fn write_camera(seconds: f32, mut rows: [f32]) -> u32 {
     try { camera(seconds, mut rows)? } catch { Problem { .. } => return 0 }

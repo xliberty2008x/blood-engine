@@ -7,9 +7,6 @@ fi
 cd "$(dirname "$0")"
 out="$PWD/../.work/live"
 mkdir -p "$out"
-awk '/^```wgsl$/ { code=1; next } /^```$/ { code=0 } code' shader.md > "$out/frame.wgsl"
-test -s "$out/frame.wgsl"
-if [[ $# == 1 && "$1" == --shader ]]; then exit 0; fi
 case "$(uname -sm)" in
     "Linux x86_64")
         platform=linux-x86_64
@@ -38,7 +35,7 @@ fi
 unzip -qo "$archive" -d "$out/wgpu"
 "${BLOOD:-blood}" build live --emit staticlib -o "$out/liblive.a" --emit-header "$out/live.h"
 "$cc" -std=c23 -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
-    --embed-dir="$out" -I"$out/wgpu/include" -I"$out" "${flags[@]}" frame.c -x none "$out/liblive.a" \
+    -I"$out/wgpu/include" -I"$out" "${flags[@]}" frame.c -x none "$out/liblive.a" \
     -L"$out/wgpu/lib" "-Wl,-rpath,$out/wgpu/lib" -lwgpu_native -lm -o "$out/live"
 cd "$out"
 exec ./live "$@"
