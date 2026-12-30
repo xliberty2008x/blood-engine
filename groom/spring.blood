@@ -32,7 +32,9 @@ pub fn spring(base: [f32], stride: u64, dt: f32, hz: f32, damping: f32, periodic
             for i in 0u64..n {
                 let r=i*stride+j
                 let prev=if i==0 {base[(n-1)*stride+j]} else {base[r-stride]}
-                v-=((base[r+stride]-base[r])-(base[r]-prev))/dt
+                // A tolerated closing sample represents the first key exactly.
+                let next=if i+1==n {base[j]} else {base[r+stride]}
+                v-=((next-base[r])-(base[r]-prev))/dt
                 let y=a*x+s*v
                 v=k*x+b*v
                 x=y
@@ -52,7 +54,8 @@ pub fn spring(base: [f32], stride: u64, dt: f32, hz: f32, damping: f32, periodic
             if !std.f32.is_finite(x) {return -4}
             out[r]=x
             let prev=if i>0 {base[r-stride]} else {if periodic!=0 {base[(n-1)*stride+j]} else {base[j]}}
-            v-=((base[r+stride]-base[r])-(base[r]-prev))/dt
+            let next=if periodic!=0 && i+1==n {base[j]} else {base[r+stride]}
+            v-=((next-base[r])-(base[r]-prev))/dt
             let y=a*x+s*v
             v=k*x+b*v
             x=y
@@ -110,7 +113,7 @@ pub fn offsets(weights: [f32], roots: [f32], fast: [f32], slow: [f32], mut out: 
                     let p=12*joint+4*k
                     let a=x*fast[p]+y*fast[p+1]+z*fast[p+2]+fast[p+3]
                     let b=x*slow[p]+y*slow[p+1]+z*slow[p+2]+slow[p+3]
-                    out[3*i+k]+=w*(a+(b-a)*mix)
+                    out[3*i+k]+=w*((1.0f32-mix)*a+mix*b)
                 }
                 total+=w
             }
@@ -154,4 +157,24 @@ pub fn ffi_spring(base: [f32], stride: u64, dt: f32, hz: f32, damping: f32, peri
 @export("groom_offsets")
 pub fn ffi_offsets(weights: [f32], roots: [f32], fast: [f32], slow: [f32], mut out: [f32]) -> i32 {
     offsets(weights, roots, fast, slow, mut out)
+}
+
+test "a tolerated loop seam cannot give a stationary root momentum" {
+    let x=[0.0f32,0.0f32,0.0001f32]
+    let out=[0.0f32;3]
+    assert spring(x,1,1.0f32/60.0f32,0.1f32,0.4f32,1,mut out)==1
+    for v in out { assert v==0.0f32 }
+}
+
+test "the softer endpoint is exact regardless of the other displacement" {
+    let f=[0.0f32;12]
+    let s=[0.0f32;12]
+    f[3]=1.0e8f32
+    s[3]=1.0f32
+    let w=[0.0f32;8]
+    w[0]=1.0f32
+    let p=[0.0f32,0.0f32,0.0f32,1.0f32]
+    let out=[0.0f32;3]
+    assert offsets(w,p,f,s,mut out)==1
+    assert out[0]==1.0f32
 }
