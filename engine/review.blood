@@ -120,7 +120,7 @@ priv fn Motion.review_seams(m: Motion, actor: u64, cue: u64, at: str, mut r: Rep
         let long = b.length(q.clip)
         let again = b.sample(q.clip, 0.0)
         if q.keep { b.carry(mut again, b.drift(q.clip, long)) }
-        let leap = farthest(b.skin(b.sample(q.clip, long)), b.skin(again)) * a.scale
+        let leap = farthest(b.skin(b.sample(q.clip, long), b.weights(q.clip, long)), b.skin(again, b.weights(q.clip, 0.0))) * a.scale
         if leap > seen { r.warn("leap", "$at[$cue]", "${a.id} leaps by ${round(leap * 1000.0, 1.0)} mm each time $name begins again; it does not end where it begins, so take loop: false") }
     }
 }

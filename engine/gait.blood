@@ -70,7 +70,7 @@ priv fn Body.low(b: Body, clip: u64) -> Vec<u64> {
     let low: Vec<f32> = Vec.filled(n, 1.0e30)
     let long = b.length(clip)
     for k in 0u64..=16 {
-        let now = b.skin(b.sample(clip, long * k.to_f64() / 16.0))
+        let now = b.skin(b.sample(clip, long * k.to_f64() / 16.0), [])
         let ground = 1.0e30f32
         for i in 0..n { ground = std.num.min(ground, now[6 * i + 1]) }
         for i in 0..n { low[i] = std.num.min(low[i], now[6 * i + 1] - ground) }

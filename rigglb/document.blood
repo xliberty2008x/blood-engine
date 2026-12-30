@@ -15,6 +15,23 @@ pub struct Clip {
     pub name: str
     pub times: Vec<f32> = []
     pub keys: Vec<f32> = []
+    /// How much of each of `Model.shapes` the skin has: one number per shape for each key time.
+    pub weights: Vec<f32> = []
+}
+
+/// A form that the skin takes on besides what the joints do to it: a tensed muscle, a closed eye.
+/// glTF calls it a morph target.
+@derive(std.Json)
+pub struct Shape {
+    /// The node with the mesh and the target's own name, or its place there: `body/blink`, `body/0`.
+    pub name: str
+    /// Its weight where no clip says otherwise. Any number will do, below 0 and above 1 too.
+    pub rest: f32 = 0.0
+    /// The vertices that change, in rising order. The others stay as they are.
+    pub vertices: Vec<u32> = []
+    /// What to add to each of them at weight 1: xyz of the place, then xyz of the normal. It goes in
+    /// before the skeleton moves the skin.
+    pub moves: Vec<f32> = []
 }
 
 /// One primitive of the file: which node and material it belongs to, and its run of vertices and of
@@ -50,6 +67,8 @@ pub struct Model {
     /// Linear red, green and blue per vertex.
     pub colors: Vec<f32> = []
     pub surfaces: Vec<Surface> = []
+    /// Shapes in the order of their nodes in the file.
+    pub shapes: Vec<Shape> = []
     /// Nodes with a mesh that neither this skin nor its joints move. Their meshes are not read.
     pub apart: Vec<str> = []
     pub clips: Vec<Clip> = []
@@ -69,8 +88,15 @@ struct BufferView {
     @std.Json(rename: "byteLength") size: u64
     @std.Json(rename: "byteStride") stride: Option<u64>
 }
+/// Where a sparse accessor keeps the numbers of its rows, or the rows themselves.
 @derive(std.Json)
-struct Sparse { count: u64 }
+struct Rows {
+    @std.Json(rename: "bufferView") view_id: u64
+    @std.Json(rename: "byteOffset") offset: u64 = 0
+    @std.Json(rename: "componentType") component: u64 = 5126
+}
+@derive(std.Json)
+struct Sparse { count: u64, indices: Rows, values: Rows }
 @derive(std.Json)
 struct Accessor {
     @std.Json(rename: "bufferView") view_id: Option<u64>
@@ -97,6 +123,7 @@ struct Node {
     matrix: Option<Vec<f32>>
     mesh: Option<u64>
     skin: Option<u64>
+    weights: Vec<f32> = []
 }
 @derive(std.Json)
 struct Attributes {
@@ -112,6 +139,7 @@ struct Attributes {
 @derive(std.Json)
 struct MorphTarget {
     @std.Json(rename: "POSITION") position: Option<u64>
+    @std.Json(rename: "NORMAL") normal: Option<u64>
 }
 @derive(std.Json)
 struct Primitive {
@@ -124,7 +152,12 @@ struct Primitive {
 @derive(std.Json)
 struct Material { name: str = "" }
 @derive(std.Json)
-struct Mesh { primitives: Vec<Primitive> }
+struct Mesh {
+    primitives: Vec<Primitive>
+    weights: Vec<f32> = []
+    /// Tools write anything here. Names of the targets stand in `targetNames`.
+    extras: std.json.Value = .Null
+}
 @derive(std.Json)
 struct Target { node: Option<u64>, path: str }
 @derive(std.Json)

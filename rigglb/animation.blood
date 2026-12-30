@@ -112,11 +112,12 @@ priv fn strays(doc: Document, bin: [u8], node: Node, a: Animation, c: Channel, a
     false
 }
 
-fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32]) -> Clip fails { Problem } {
+fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, model: Model) -> Clip fails { Problem } {
     let a=doc.animations[index]
     let clip=Clip { name: a.name.clone() }
     let n=order.slot.len()
     let tracks: Vec<Track>=[]
+    let given: Vec<Tension>=[]
     let fallback: Option<Span>=.None
     let used=Vec.filled(n*3,false)
     for k in 0u64..a.channels.len() {
@@ -125,6 +126,14 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
         // A channel without a target node has no effect in core glTF.
         let .Some(node)=c.target.node else { continue }
         if node>=order.by_node.len() { fail issue("target",at,"unknown animation node") }
+        if c.target.path=="weights" {
+            let .Some(w)=tension(doc,bin,a,c,order,at)? else { continue }
+            for g in given { if g.first==w.first { fail issue("duplicate",at,"one channel of weights per node") } }
+            merge_clock(bin,w.times,w.constant,at,mut clip)?
+            if fallback.is_none() { fallback=.Some(w.times) }
+            given.push(w)
+            continue
+        }
         if order.bridge[node] { fail issue("ancestor",at,"include the animated ancestor in the skin") }
         let joint=order.by_node[node]
         if joint==n {
@@ -155,7 +164,7 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
             fail issue("interpolation",at,"use STEP only for a constant channel")
         }
         merge_clock(bin,times,constant,at,mut clip)?
-        if tracks.len()==0 { fallback=.Some(times) }
+        if fallback.is_none() { fallback=.Some(times) }
         tracks.push(Track { values, offset: joint*10+offset, lanes, constant })
     }
     // An entirely static clip keeps the first participating sampler's times.
@@ -165,7 +174,7 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
     let count=clip.times.len()
     for f in 0u64..count {
         let start=clip.keys.len()
-        for v in rest { clip.keys.push(v) }
+        for v in model.rest { clip.keys.push(v) }
         for track in tracks {
             let pair=!track.constant && track.values.count<count
             if pair && f>0 && f+1<count {
@@ -184,6 +193,7 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
             check_key(clip.keys[base..base+10],"animations[$index].frames[$f].joints[$j]")?
         }
     }
+    clip.tense(bin,given,model)
     clip
 }
 
@@ -211,7 +221,7 @@ pub fn read(data: [u8], skin: u64) -> Model fails { Problem } {
     let order=skeleton(doc,bin,skin,mut model)?
     geometry(doc,bin,skin,mut order,mut model)?
     for i in 0u64..doc.animations.len() {
-        let clip=extract_clip(doc,bin,i,order,model.rest)?
+        let clip=extract_clip(doc,bin,i,order,model)?
         if clip.times.len()!=0 { model.clips.push(clip) }
     }
     model
