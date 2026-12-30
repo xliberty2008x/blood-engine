@@ -32,7 +32,7 @@ linux() {
     zlib1g-dev libvulkan-dev mesa-vulkan-drivers fonts-noto-core fonts-dejavu fonts-liberation)
   local missing=() p
   for p in "${packages[@]}"; do
-    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" || missing+=("$p")
+    [[ "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" == *"ok installed" ]] || missing+=("$p")
   done
   if ((${#missing[@]})); then
     if [[ "${1:-}" != "--install" ]]; then
@@ -67,6 +67,11 @@ macos() {
   fetch "$LUAU/luau-macos.zip" 446153455a46a700fd7edecb3b73df98e773735d4fb8fee7bc50c6af308d7091 "$TOOLS/luau"
   fetch "$OIDN/oidn-2.5.1.arm64.macos.tar.gz" 98e0aca8e7ab69e9f4f0191582a500fd8b0d9085d68662f18ab6469e934a6efd "$TOOLS/oidn"
 }
+
+# Look at every commit before it is pushed. This writes into the clone's own settings only.
+if git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
+  git -C "$REPO" config core.hooksPath >/dev/null || git -C "$REPO" config core.hooksPath scripts/hooks
+fi
 
 mkdir -p "$TOOLS"
 case "$MACHINE" in

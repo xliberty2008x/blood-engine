@@ -24,6 +24,7 @@ part() { # name command...
   ( "${@:2}" ) > "$logs/$1.log" 2>&1 &
   pids+=($!)
 }
+part guard sh -c 'python3 "$0/scripts/guard.py" && python3 "$0/tests/guard_test.py"' "$REPO"
 part scene blood_test engine/scene_tests.blood
 part shape blood_test engine/shape_tests.blood
 part package blood_test engine/package_tests.blood

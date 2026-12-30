@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034
 # Paths and settings shared by the other scripts. Source it, do not run it.
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="${BLOOD_ENGINE_WORK:-$REPO/.work}"
@@ -23,7 +23,7 @@ export FONTCONFIG_FILE="${FONTCONFIG_FILE:-$ROOT/scripts/fonts-linux.conf}"
 # Compiler for `blood`. Call it only when something has to be compiled.
 engine_toolchain() {
   export ROOT WINDOWS=0 BIN_SUFFIX=""
-  cd "$ROOT"
+  cd "$ROOT" || exit
   if [[ "$MACHINE" == Linux* ]]; then
     export WGPU_HOME="$TOOLS/wgpu" BLOOD_CC="$TOOLS/cc"
     # shellcheck disable=SC1091
