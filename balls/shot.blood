@@ -1,0 +1,373 @@
+namespace balls
+
+@derive(Copy)
+pub struct ShotLine { pub point: [f64; 2], pub normal: [f64; 2] }
+
+/// Origin and dimensions of the rail noses in XZ. SI throughout.
+pub struct Shot {
+    pub origin: [f64; 2]
+    pub size: [f64; 2]
+    pub pair: Pair
+    pub cushion: Cushion
+    pub gravity: f64
+    pub sliding: f64
+    pub rolling: f64
+    pub spin_decay: f64
+    pub line: Option<ShotLine>
+}
+
+@derive(Copy, Eq)
+pub enum ShotKind { Hit(u64), Rail(u64), Cross(i32), Stop }
+
+/// For impacts, state is the incoming xyz, velocity and angular velocity of id.
+pub struct ShotEvent {
+    pub time: f64
+    pub id: u64
+    pub kind: ShotKind
+    pub state: [f64; 9]
+}
+
+pub struct Track {
+    pub times: Vec<f64>
+    pub positions: Vec<f64>
+    pub events: Vec<ShotEvent>
+}
+
+// Line crossings are discovered in ball order. Keep equal timestamps in
+// encounter order, including the causal chain in a rack of touching balls.
+priv fn record(mut events: Vec<ShotEvent>, move event: ShotEvent) {
+    let i = events.len()
+    events.push(event)
+    while i > 0 && events[i-1].time > events[i].time {
+        events.swap(i, i-1)
+        i -= 1
+    }
+}
+
+// One constant-acceleration segment, ending at roll, rest or spin-down.
+// Inter-ball roots require f64 coefficients even for spans shorter than a frame.
+priv struct Flight {
+    state: [f64; 9]
+    acc: [f64; 3]
+    span: f64
+    sliding: bool
+}
+
+priv fn moving(b: [f64; 9]) -> bool {
+    b[3] != 0.0 || b[5] != 0.0 || b[6] != 0.0 || b[7] != 0.0 || b[8] != 0.0
+}
+
+priv fn flight(s: Shot, b: [f64; 9]) -> Flight {
+    let r = s.pair.radius
+    let ux = b[3] + r * b[8]
+    let uz = b[5] - r * b[6]
+    let slip = pair_length(ux, uz)
+    let speed = pair_length(b[3], b[5])
+    let f = Flight { state: b, acc: [0.0, 0.0, 0.0], span: std.f64.INFINITY, sliding: false }
+    // Allow roundoff in the rolling identity v = (−Rωz, Rωx).
+    if slip > 4.0 * std.f64.EPSILON * speed {
+        f.sliding = true
+        f.span = slip / (3.5 * s.sliding * s.gravity)
+        f.acc = [-ux / (3.5 * f.span), 0.0, -uz / (3.5 * f.span)]
+    } else if speed > 0.0 {
+        f.span = speed / (s.rolling * s.gravity)
+        f.acc = [-b[3] / f.span, 0.0, -b[5] / f.span]
+    } else if moving(b) {
+        f.span = std.f64.abs(b[7]) / s.spin_decay
+    }
+    f
+}
+
+priv fn coord(f: Flight, axis: u64, t: f64) -> f64 {
+    f.state[axis] + (f.state[axis+3] + 0.5 * f.acc[axis] * t) * t
+}
+
+priv fn advance(s: Shot, f: Flight, t: f64) -> [f64; 9] {
+    let b = f.state
+    if t == 0.0 || !moving(b) { return b }
+    let r = s.pair.radius
+    for k in [0u64, 2] {
+        b[k] = coord(f, k, t)
+        b[k+3] = if !f.sliding && t >= f.span { 0.0 } else { b[k+3] + f.acc[k] * t }
+    }
+    if f.sliding && t < f.span {
+        b[6] -= 2.5 * f.acc[2] * t / r
+        b[8] += 2.5 * f.acc[0] * t / r
+    } else {
+        b[6] = b[5] / r
+        b[8] = -b[3] / r
+    }
+    if t >= std.f64.abs(b[7]) / s.spin_decay { b[7] = 0.0 }
+    else if b[7] < 0.0 { b[7] += s.spin_decay * t }
+    else { b[7] -= s.spin_decay * t }
+    b
+}
+
+// Root of d + vt + at²/2 with strictly negative derivative. Rationalise
+// when v < 0 to avoid cancellation. Negate all inputs for a positive crossing.
+priv fn descending(d: f64, v: f64, a: f64) -> f64 {
+    let disc = v * v - 2.0 * a * d
+    if disc <= 0.0 { return std.f64.INFINITY }
+    let speed = std.f64.sqrt(disc)
+    if v < 0.0 { return 2.0 * d / (speed - v) }
+    if a == 0.0 { return std.f64.INFINITY }
+    (-v - speed) / a
+}
+
+// Round the projection only within the error of its input coordinates.
+// A root shared by two segments belongs to the earlier one.
+priv fn projection(line: ShotLine, x: f64, z: f64) -> f64 {
+    let nx = line.normal[0]
+    let nz = line.normal[1]
+    let d = (x - line.point[0]) * nx + (z - line.point[1]) * nz
+    let scale = (std.f64.abs(x) + std.f64.abs(line.point[0])) * std.f64.abs(nx)
+              + (std.f64.abs(z) + std.f64.abs(line.point[1])) * std.f64.abs(nz)
+    if std.f64.abs(d) <= 4.0 * std.f64.EPSILON * scale { 0.0 } else { d }
+}
+
+priv fn crossings(s: Shot, line: ShotLine, f: Flight, out: [f64; 9], id: u64,
+                  time: f64, dt: f64, mut events: Vec<ShotEvent>) {
+    if dt == 0.0 || !moving(f.state) { return }
+    let nx = line.normal[0]
+    let nz = line.normal[1]
+    let d = projection(line, f.state[0], f.state[2])
+    let v = f.state[3] * nx + f.state[5] * nz
+    let a = f.acc[0] * nx + f.acc[2] * nz
+    let on_line = projection(line, out[0], out[2]) == 0.0
+    for sign in [-1i32, 1] {
+        let k = -sign.to_f64()
+        let t = descending(d * k, v * k, a * k)
+        // A reversal or stop on the line is a touch, not a crossing.
+        if on_line && (d != 0.0 || t > 0.0) && (v + a * dt) * k < 0.0 {
+            if (out[3]*nx + out[5]*nz) * k >= 0.0 { continue }
+            t = dt
+        }
+        if t > 0.0 && t <= dt {
+            record(mut events, ShotEvent { time: time + t, id, kind: .Cross(sign), state: advance(s, f, t) })
+        }
+    }
+}
+
+priv fn limits(s: Shot, centers: [f64], cue_id: u64, step: f64) -> [f64; 4] fails { Problem } {
+    if centers.len() % 3 != 0 || cue_id >= centers.len() / 3 {
+        fail Problem { code: "centers", at: "centers", message: "Передай трійки xyz та індекс битка від нуля до кількості куль мінус один." }
+    }
+    if step <= 0.0 || !std.f64.is_finite(step) {
+        fail Problem { code: "step", at: "step", message: "Задай скінченний додатний інтервал між кадрами в секундах." }
+    }
+    for (name, value) in [("gravity", s.gravity), ("sliding", s.sliding), ("rolling", s.rolling), ("spin_decay", s.spin_decay)] {
+        if value <= 0.0 || !std.f64.is_finite(value) {
+            fail Problem { code: "rate", at: name.clone(), message: "Для зупинки потрібне скінченне додатне значення." }
+        }
+    }
+    if s.line is .Some(l) {
+        let n = pair_length(l.normal[0], l.normal[1])
+        if n == 0.0 || !std.f64.is_finite(n) || !std.f64.is_finite(l.point[0]) || !std.f64.is_finite(l.point[1]) {
+            fail Problem { code: "line", at: "line", message: "Передай скінченну точку й нормаль зі скінченною ненульовою довжиною в XZ." }
+        }
+    }
+    let zero: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    check_cushion(s.cushion, zero)?
+    let r = s.pair.radius
+    if r != s.cushion.radius {
+        fail Problem { code: "radius", at: "pair.radius", message: "Задай той самий радіус для пари й борту." }
+    }
+    let h = s.cushion.height
+    let reach = std.f64.sqrt((r - h) * (r + h))
+    let bounds: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0u64..2 {
+        let lo = s.origin[i] + reach
+        let hi = s.origin[i] + s.size[i] - reach
+        if !std.f64.is_finite(lo) || !std.f64.is_finite(hi) || hi <= lo {
+            fail Problem { code: "table", at: "size[$i]", message: "Задай скінченні межі столу, між якими центр кулі може рухатися." }
+        }
+        bounds[2*i] = lo
+        bounds[2*i+1] = hi
+    }
+    bounds
+}
+
+@derive(Copy)
+priv struct Boundary { dt: f64, id: u64, impact: Option<ShotKind> }
+
+// Repeated inelastic hits can have a maximum separation smaller than an
+// ulp of the centres. If they would close again without a representable
+// sign change, bracket recontact half a tolerance inside the contact band.
+priv fn contact(s: Shot, a: Flight, b: Flight, dt: f64) -> Option<f64> fails { Problem } {
+    // Bound relative travel per axis over the entire candidate interval.
+    let d = 2.0 * s.pair.radius
+    for k in [0u64, 2] {
+        let v = std.f64.abs(b.state[k+3]-a.state[k+3])
+        let acc = std.f64.abs(b.acc[k]-a.acc[k])
+        if std.f64.abs(b.state[k]-a.state[k]) > d + CONTACT_GAP + (v + 0.5*acc*dt)*dt { return .None }
+    }
+    let result = try s.pair.contact_time(a.state, b.state, a.acc, b.acc, dt)
+    if result is .Ok(.Some(t)) { return .Some(t) }
+    if result is .Err(problem) && problem.code != "sustained" { fail problem.clone() }
+    let x = b.state[0]-a.state[0]
+    let z = b.state[2]-a.state[2]
+    if pair_length(x, z) - d > CONTACT_GAP { return .None }
+    let threshold = d - 0.5*CONTACT_GAP
+    let end_x = coord(b, 0, dt) - coord(a, 0, dt)
+    let end_z = coord(b, 2, dt) - coord(a, 2, dt)
+    if pair_length(x, z) > threshold && pair_length(end_x, end_z) < threshold {
+        let lo = 0.0f64
+        let hi = dt
+        for _ in 0u64..80 {
+            let t = lo + (hi-lo)*0.5
+            if t == lo || t == hi { break }
+            let dx = coord(b, 0, t) - coord(a, 0, t)
+            let dz = coord(b, 2, t) - coord(a, 2, t)
+            if pair_length(dx, dz) < threshold { hi = t } else { lo = t }
+        }
+        return .Some(lo)
+    }
+    if result is .Err(problem) { fail problem.clone() }
+    .None
+}
+
+priv fn next_boundary(s: Shot, fs: [Flight], bounds: [f64; 4]) -> Boundary fails { Problem } {
+    let next = Boundary { dt: std.f64.INFINITY, id: 0, impact: .None }
+    for i in 0..fs.len() {
+        let f = fs[i]
+        if !moving(f.state) { continue }
+        if !(f.span > 0.0 && std.f64.is_finite(f.span)) { fail pair_range("duration") }
+        next.dt = std.num.min(next.dt, f.span)
+    }
+    if next.dt == std.f64.INFINITY { return next }
+    for i in 0..fs.len() {
+        let f = fs[i]
+        if !moving(f.state) { continue }
+        for rail in 0u64..4 {
+            let axis = rail / 2 * 2
+            let sign = if rail % 2 == 0 { 1.0f64 } else { -1.0 }
+            let d = (f.state[axis] - bounds[rail]) * sign
+            let v = f.state[axis+3] * sign
+            let a = f.acc[axis] * sign
+            if d < -CONTACT_GAP {
+                fail Problem { code: "bounds", at: "centers[$i]", message: "Перевір відстань центра до борту." }
+            }
+            if d <= 0.0 && v == 0.0 && a < 0.0 {
+                fail Problem { code: "sustained", at: "rail[$rail]", message: "Обертання притискає кулю до борту. Зміни обертання або розв’яжи тривалий контакт окремо." }
+            }
+            let t = descending(std.num.max(d, 0.0), v, a)
+            if t >= 0.0 && (t < next.dt || (t == next.dt && next.impact is .None)) {
+                next = Boundary { dt: t, id: i, impact: .Some(.Rail(rail)) }
+            }
+        }
+    }
+    for i in 0..fs.len() {
+        let a = fs[i]
+        for j in i+1..fs.len() {
+            let b = fs[j]
+            if !moving(a.state) && !moving(b.state) { continue }
+            if contact(s, a, b, next.dt)? is .Some(t) {
+                if t < next.dt || (t == next.dt && next.impact is .None) {
+                    next = Boundary { dt: t, id: i, impact: .Some(.Hit(j)) }
+                }
+                if t == 0.0 { return next }
+            }
+        }
+    }
+    next
+}
+
+priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundary,
+                mut states: Vec<[f64; 9]>, mut events: Vec<ShotEvent>) fails { Problem } {
+    let i = edge.id
+    if edge.impact is .Some(.Hit(j)) {
+        let hit = s.pair.impact(states[i], states[j])?
+        if hit.normal_impulse > 0.0 {
+            let id = if j == cue_id { j } else { i }
+            let other = if j == cue_id { i } else { j }
+            record(mut events, ShotEvent { time, id, kind: .Hit(other), state: states[id] })
+            states[i] = hit.a
+            states[j] = hit.b
+            // Undo only contact-band penetration, sharing the positional
+            // correction equally. Linear and angular velocities are untouched.
+            let distance = pair_length(hit.b[0]-hit.a[0], hit.b[2]-hit.a[2])
+            let overlap = 2.0*s.pair.radius - distance
+            if overlap > 0.25*CONTACT_GAP {
+                for k in [0u64, 2] {
+                    let correction = (hit.b[k]-hit.a[k]) * (0.5*overlap / distance)
+                    states[i][k] -= correction
+                    states[j][k] += correction
+                }
+            }
+        }
+    } else if edge.impact is .Some(.Rail(rail)) {
+        let inward: [f64; 2] = [0.0, 0.0]
+        inward[rail/2] = if rail % 2 == 0 { 1.0 } else { -1.0 }
+        states[i][rail/2*2] = bounds[rail]
+        record(mut events, ShotEvent { time, id: i, kind: .Rail(rail), state: states[i] })
+        let out = s.cushion.bounce(states[i], inward)?
+        states[i] = out
+    }
+}
+
+priv fn frame(fs: [Flight], time: f64, dt: f64, max_positions: u64, mut track: Track) fails { Problem } {
+    if track.positions.len() + 3 * fs.len() > max_positions {
+        fail Problem { code: "frames", at: "max_positions", message: "Збільш ліміт координат або інтервал між кадрами." }
+    }
+    track.times.push(time)
+    for f in fs {
+        for k in 0u64..3 { track.positions.push(coord(f, k, dt)) }
+    }
+}
+
+/// At rest except for one cue strike. Position k of ball i in frame n
+/// is positions[n * centers.len() + 3*i + k]. Step affects only the frames.
+pub fn Shot.play(s: Shot, centers: [f64], cue_id: u64, cue: Cue, step: f64,
+                 max_positions: u64 = 12000000, max_events: u64 = 100000) -> Track fails { Problem } {
+    let bounds = limits(s, centers, cue_id, step)?
+    let states: Vec<[f64; 9]> = []
+    for i in 0..centers.len()/3 {
+        let c = [centers[3*i], centers[3*i+1], centers[3*i+2]]
+        let b: [f64; 9] = [c[0], c[1], c[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        if i == cue_id { b = cue.strike(c, s.pair.radius)? }
+        for axis in [0u64, 2] {
+            if !(b[axis] >= bounds[axis] - CONTACT_GAP && b[axis] <= bounds[axis+1] + CONTACT_GAP) {
+                fail Problem { code: "bounds", at: "centers[$i]", message: "Постав центр у межах столу з урахуванням висоти борту." }
+            }
+        }
+        for j in 0..i { let _ = pair_validate(s.pair, states[j], b)? }
+        states.push(b)
+    }
+    let track = Track { times: [], positions: [], events: [] }
+    let time = 0.0f64
+    let tick = 0.0f64
+    while true {
+        let fs: Vec<Flight> = []
+        for b in states { fs.push(flight(s, b)) }
+        let edge = next_boundary(s, fs, bounds)?
+        if edge.dt == std.f64.INFINITY {
+            if track.times.len() == 0 || track.times[track.times.len()-1] < time {
+                frame(fs, tick, 0.0, max_positions, mut track)?
+            }
+            break
+        }
+        let end = time + edge.dt
+        if !std.f64.is_finite(end) {
+            fail Problem { code: "duration", at: "events", message: "Перевір скупчення контактів і швидкість згасання руху." }
+        }
+        while tick <= end {
+            frame(fs, tick, tick - time, max_positions, mut track)?
+            tick = track.times.len().to_f64() * step
+        }
+        for i in 0..fs.len() {
+            states[i] = advance(s, fs[i], edge.dt)
+        }
+        resolve(s, bounds, cue_id, end, edge, mut states, mut track.events)?
+        for i in 0..fs.len() {
+            if s.line is .Some(line) { crossings(s, line, fs[i], states[i], i, time, edge.dt, mut track.events) }
+            if moving(fs[i].state) && !moving(states[i]) {
+                record(mut track.events, ShotEvent { time: end, id: i, kind: .Stop, state: states[i] })
+            }
+        }
+        if track.events.len() > max_events {
+            fail Problem { code: "events", at: "max_events", message: "Збільш ліміт подій або перевір скупчення контактів." }
+        }
+        time = end
+    }
+    track
+}
