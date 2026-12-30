@@ -108,7 +108,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
         match l.kind {
             .Area { size, target } => {
                 check_vec(mut r, "$at.kind.target", target)
-                if !apart(l.at, target) { r.error("bad_vector", "$at.kind.target", "the light has to face a point at least a millimetre away") }
+                check_aim(mut r, "$at.kind.target", l.at, target)
                 if size.len() != 2 || !(size[0] > 0.0) || !(size[1] > 0.0) {
                     r.error("bad_size", "$at.kind.size", "expected [width, height] above zero")
                 }
@@ -122,7 +122,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
         if !ids.insert(c.id.clone()) { r.error("duplicate_id", "$at.id", "${c.id} is already used") }
         check_vec(mut r, "$at.eye", c.eye)
         check_vec(mut r, "$at.target", c.target)
-        if !apart(c.eye, c.target) { r.error("bad_vector", "$at.target", "the camera has to look at a point at least a millimetre away") }
+        check_aim(mut r, "$at.target", c.eye, c.target)
         if c.up.len() > 0 && c.roll_deg().is_none() {
             r.error("bad_vector", "$at.up", "expected three finite numbers that do not point along the view")
         }
@@ -144,7 +144,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     check_range(mut r, "render.exposure", d.render.exposure, 0.0001, 1.0e6)
     check_range(mut r, "render.ambient_power", d.render.ambient_power, 0.0, 1.0e6)
     check_color(mut r, "render.ambient", .Some(d.render.ambient.clone()))
-    check_range(mut r, "roblox.studs_per_meter", d.roblox.studs_per_meter, 0.01, 1000.0)
+    check_range(mut r, "roblox.studs_per_meter", d.roblox.studs_per_meter, MIN_STUDS, 1000.0)
     check_range(mut r, "roblox.mesh_triangles", d.roblox.mesh_triangles.to_f64(), 100.0, 20000.0)
     check_range(mut r, "roblox.max_error_mm", d.roblox.max_error_mm, 0.0, 1000.0)
     let px = d.roblox.texture_px
@@ -159,12 +159,19 @@ priv fn check_color(mut r: Report, at: str, c: Option<str>) {
 priv fn check_vec(mut r: Report, at: str, v: [f64]) {
     if vec3(v).is_none() { r.error("bad_vector", at, "expected three finite numbers") }
 }
-/// Are two points at least a millimetre from each other? Closer ones leave the direction to rounding.
-/// Broken ones are named already.
-priv fn apart(a: [f64], b: [f64]) -> bool {
-    let .Some(p) = vec3(a) else { return true }
-    let .Some(q) = vec3(b) else { return true }
-    p.sub(q).length() >= 0.001
+/// A lamp or a camera and the point that it faces. The tracer and Roblox keep seven digits of a
+/// coordinate. Points closer than a thousandth of the largest one would leave the direction to
+/// rounding. Broken points are named already.
+priv fn check_aim(mut r: Report, at: str, from: [f64], to: [f64]) {
+    if vec3(from).is_none() || vec3(to).is_none() { return }
+    let (sum, largest) = (0.0f64, 1.0f64)
+    for i in 0u64..3 {
+        sum += (to[i] - from[i]) * (to[i] - from[i])
+        largest = std.num.max(largest, std.num.max(std.f64.abs(from[i]), std.f64.abs(to[i])))
+    }
+    let need = largest * 0.001
+    // Written with decimals, a millimetre comes out a little short.
+    if !(std.f64.sqrt(sum) >= need * 0.999) { r.error("bad_vector", at, "this point has to be at least $need m from the lamp or camera that faces it") }
 }
 priv fn check_range(mut r: Report, at: str, x: f64, lo: f64, hi: f64) {
     if !(x >= lo && x <= hi) { r.error("out_of_range", at, "$x is outside $lo to $hi") }

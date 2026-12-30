@@ -105,7 +105,7 @@ priv fn Painted.pick(p: Painted, tris: [u32], mut met: Met) -> Painted {
 }
 
 /// The same triangles in groups that shine alike, each with its mean colour. The channels of one
-/// group differ by 3 % at most, however strong the glow is, and black stays black. A triangle that
+/// group differ by a 32nd at most, however strong the glow is, and black stays black. A triangle that
 /// blends colours counts by its middle.
 pub fn Painted.by_color(p: Painted) -> Vec<(bloodshot.V3, Painted)> {
     let slots: Map<u64, u64> = Map.new()

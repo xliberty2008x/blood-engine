@@ -11,6 +11,8 @@ const FILE_BYTES: u64 = 18000000
 /// Edges sharper than this stay sharp after simplification.
 const CREASE_DEG: f32 = 40.0
 const LIGHT_RANGE: f64 = 120.0
+/// The smallest scale that a scene may ask for, in studs per metre.
+const MIN_STUDS: f64 = 0.01
 
 @derive(std.Json)
 pub struct PackageDoc {

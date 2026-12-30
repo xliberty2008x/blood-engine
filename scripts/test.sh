@@ -11,12 +11,9 @@ logs="$(mktemp -d)"
 trap 'rm -rf "$logs"' EXIT
 
 blood_test() ( engine_toolchain; "$BLOOD" test "$@" )
-# Given a source file, Blood picks every test that reaches it and refuses half of Bloodshot on the
-# way. Given the names of the tests, it runs those.
-tests_in() {
+tests_in() { # file
   local names=() name
-  while IFS= read -r name; do names+=("$name"); done < <(
-    awk '/^namespace / { space = $2 } /^test "/ { sub(/^test "/, ""); sub(/" *\{ *$/, ""); print space "." $0 }' "$1")
+  while IFS= read -r name; do names+=("$name"); done < <(awk -F'\t' -v file="$1" '$1 == file { print $2 }' "$logs/tests")
   blood_test "${names[@]}"
 }
 denoiser() {
@@ -34,18 +31,26 @@ names=() pids=()
 part() { # name command...
   [[ "$1" == *"$only"* ]] || return
   names+=("$1")
-  ( "${@:2}" ) > "$logs/$1.log" 2>&1 &
+  ( "${@:2}" ) > "$logs/${#names[@]}.log" 2>&1 &
   pids+=($!)
 }
+# Each file with tests is a part, in every package of this repository. The compiler lists the tests,
+# and they run by name: given a file, it would take whatever reaches that file, and refuse half of
+# Bloodshot on the way.
+# shellcheck disable=SC2046
+( engine_toolchain; "$BLOOD" map $(cat .engine-packages) --kind test --names --all --json ) |
+  python3 -c 'import json, sys; [print(t["file"], t["name"], sep="\t") for t in json.load(sys.stdin)]' > "$logs/tests" || exit 1
+while read -r name; do
+  grep -q "^$name/" "$logs/tests" || { echo "the package $name has no tests" >&2; exit 1; }
+done < "$ROOT/.engine-packages"
 # On an empty cache several test runs at once race to create its folder, and the loser does not
 # start. This one matches no test and creates it first.
 blood_test engine/scene_tests.blood -k "no test has this name" > /dev/null 2>&1
 
 part guard sh -c 'python3 "$0/scripts/guard.py" && python3 "$0/tests/guard_test.py"' "$REPO"
-for file in "$REPO"/*/*.blood; do
-  grep -q '^test "' "$file" || continue
-  name="${file#"$REPO"/}" name="${name%.blood}" name="${name%_tests}" name="${name#engine/}"
-  part "${name//\//-}" tests_in "$file"
+part packages python3 "$REPO/tests/packages_test.py"
+for file in $(cut -f1 "$logs/tests" | sort -u); do
+  part "${file%.blood}" tests_in "$file"
 done
 part patches blood_test src/geometry/io/mesh3d_extract_tests.blood src/geometry/mesh/decimate_tests.blood
 # macOS denoises with Bloodshot's own code.
@@ -55,12 +60,13 @@ part example-studio example
 ((${#names[@]})) || { echo "no part is called $only" >&2; exit 2; }
 failed=0
 for i in "${!names[@]}"; do
+  log="$logs/$((i + 1)).log"
   if wait "${pids[$i]}"; then
-    echo "ok    ${names[$i]}  $(tail -n 1 "$logs/${names[$i]}.log" | cut -c1-100)"
+    echo "ok    ${names[$i]}  $(tail -n 1 "$log" | cut -c1-100)"
   else
     failed=1
     echo "FAIL  ${names[$i]}"
-    tail -n 60 "$logs/${names[$i]}.log"
+    tail -n 60 "$log"
   fi
 done
 exit $failed

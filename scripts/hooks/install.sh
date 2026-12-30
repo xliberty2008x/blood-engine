@@ -5,14 +5,15 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 path="$(git config core.hooksPath || true)"
 [[ "$path" == scripts/hooks ]] && exit 0
-folder="$(git rev-parse --git-path hooks)"
-used=""
-for hook in "$folder"/*; do
-  [[ -f "$hook" && -x "$hook" && "$hook" != *.sample ]] && used+=" ${hook##*/}"
+used="$path"
+for hook in "$(git rev-parse --git-path hooks)"/*; do
+  [[ -f "$hook" && -x "$hook" && "$hook" != *.sample ]] && used=yes
 done
-if [[ -z "$path$used" ]]; then
+if [[ -z "$used" ]]; then
   git config core.hooksPath scripts/hooks
   exit 0
 fi
-echo "warning: git takes its hooks from $folder, so nothing checks your commits before a push.${used:+ In use:$used.}" >&2
-echo "  Call scripts/hooks/pre-push from there, or run: git config core.hooksPath scripts/hooks" >&2
+# Where they are is not printed: the path names a person's own folders, and logs get shared.
+echo "warning: this clone has git hooks of its own, so nothing checks your commits before a push." >&2
+echo "  Call scripts/hooks/pre-push from yours (git rev-parse --git-path hooks tells where they are)," >&2
+echo "  or run: git config core.hooksPath scripts/hooks" >&2

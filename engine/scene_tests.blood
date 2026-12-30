@@ -59,6 +59,24 @@ test "engine: each mistake has its own code" {
     }
 }
 
+test "engine: a camera may stand close to what it faces, unless rounding could turn it" {
+    // Seven digits of a coordinate are kept, so far from the origin the two have to be farther apart.
+    for (eye, target, fine) in [
+        ("0.5", "0.501", true)
+        ("1", "1.001", true)
+        ("1", "1.0009", false)
+        ("2", "2.001", false)
+        ("2", "2.003", true)
+        ("2000", "2000.001", false)
+        ("-2000", "-2000.001", false)
+        ("-2000", "-2003", true)
+    ] {
+        let r = parsed(SMALL.replace("[0,0,3],\"target\":[0,0,0]", "[0,0,$eye],\"target\":[0,0,$target]")).1
+        assert r.ok == fine
+        assert r.has("bad_vector") != fine
+    }
+}
+
 test "engine: a frame as large as the tracer takes is accepted" {
     assert parsed(SMALL.replace("\"cameras\"", "\"render\":{\"width\":8192,\"height\":4096,\"samples\":1024},\"cameras\"")).1.ok
 }

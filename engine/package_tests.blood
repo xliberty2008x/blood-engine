@@ -159,29 +159,6 @@ test "engine: the audit catches a spoiled part" {
     }
 }
 
-test "engine: the audit catches a lamp that faces the other way" {
-    provide { bloodshot.FilmHost } {
-        let dir = folder("turned")
-        defer { std.sys.Fs.remove_tree(dir) ?? () }
-        let (d, w) = shelf(dir)?
-        // So far out that a millimetre is less than the rounding a coordinate is allowed.
-        d.roblox.studs_per_meter = 1.0
-        d.lights[0].at = [2000.0, 2.0, 1.0]
-        d.lights[0].kind = .Area { size: [1.0, 1.0], target: [2000.001, 2.0, 1.0] }
-        assert judged(w, w, d, dir)?.ok
-        let path = std.path.join(std.path.join(dir, "package"), "package.json")
-        let p = try { std.json.decode<PackageDoc>(std.sys.Fs.read_text(path)?)? } catch { _ => { assert false; return } }
-        for x in [1999.9995f64, 2000.0] {
-            p.lights[0].target[0] = x
-            std.sys.write_text(path, std.json.encode(p))?
-            let r = Report.new("audit")
-            w.audit(d, std.path.join(dir, "package"), mut r)?
-            assert failed(r, "aim_deg")
-            assert names(r, "lights[0].target")
-        }
-    }
-}
-
 test "engine: the audit catches a package that contradicts its scene" {
     provide { bloodshot.FilmHost } {
         let dir = folder("contradicts")
@@ -244,6 +221,22 @@ test "engine: the audit catches a package that contradicts its scene" {
         let r = Report.new("audit")
         w.audit(strict, out, mut r)?
         assert failed(r, "mesh_triangles")
+    }
+}
+
+test "engine: rounding may change a last digit, but never turn a lamp or light one" {
+    // A lamp and what it faces, a millimetre apart in the smallest scale, then a large and a zero number.
+    let want = std.json.Doc.parse("[0.01,0.01001,2000,0]")?
+    for (text, same) in [
+        ("[0.01,0.010010000000001,2000.001,0]", true)
+        ("[0.01,0.0100105,2000,0]", false)
+        ("[0.01,0.01001,2000.01,0]", false)
+        ("[0.01,0.01001,2000,0.0000000001]", false)
+    ] {
+        let have = std.json.Doc.parse(text)?
+        let apart: Vec<(str, str)> = []
+        differ(want.root(), have.root(), "", mut apart)
+        assert (apart.len() == 0) == same
     }
 }
 

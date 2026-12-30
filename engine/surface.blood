@@ -27,7 +27,8 @@ pub struct Spot { pub at: bloodshot.V3, pub normal: bloodshot.V3, pub color: blo
 pub fn Surface.triangles(s: Surface) -> u64 { s.corners.len() / 3 }
 
 /// Add a mesh, moved by `offset` and scaled by `scale`. Rounding decides which way a triangle
-/// thinner than a thousandth of a millimetre faces, so only its place counts.
+/// thinner than a thousandth of a millimetre faces, so only its place counts. The same goes for one
+/// ten million times longer than it is high.
 pub fn Surface.add(mut s: Surface, m: bloodshot.Mesh3D, color: [bloodshot.V3], offset: bloodshot.V3, scale: f32) {
     for t in 0..m.indices.len() / 3 {
         let i = [m.indices[t * 3].to_u64(), m.indices[t * 3 + 1].to_u64(), m.indices[t * 3 + 2].to_u64()]
@@ -35,7 +36,7 @@ pub fn Surface.add(mut s: Surface, m: bloodshot.Mesh3D, color: [bloodshot.V3], o
         let b = m.positions[i[1]].add(offset).mul(scale)
         let c = m.positions[i[2]].add(offset).mul(scale)
         let longest = std.num.max(b.sub(a).length(), std.num.max(c.sub(b).length(), a.sub(c).length()))
-        s.thin.push(!(b.sub(a).cross(c.sub(a)).length() > longest * 0.000001))
+        s.thin.push(!(b.sub(a).cross(c.sub(a)).length() > longest * std.num.max(0.000001, longest * 0.0000001)))
         s.corners.push(a)
         s.corners.push(b)
         s.corners.push(c)
@@ -134,7 +135,7 @@ pub fn Surface.nearest(s: Surface, p: bloodshot.V3, normal: bloodshot.V3, color:
             let c = s.corners[t + 2]
             if s.thin[t / 3] { if color.is_some() { continue } }
             else if !answers(b.sub(a).cross(c.sub(a)), normal) { continue }
-            let w = closest_on_triangle(p, a, b, c)
+            let w = s.closest(p, t)
             let q = a.mul(w.x).add(b.mul(w.y)).add(c.mul(w.z))
             let d = q.sub(p).length()
             let far = if color is .Some(own) { d + s.blend(s.colors, t, w).sub(own).length() * COLOR_REACH } else { d }
@@ -160,7 +161,7 @@ priv fn Surface.within(s: Surface, p: bloodshot.V3, normal: bloodshot.V3, reach:
             let b = s.corners[t + 1]
             let c = s.corners[t + 2]
             if !s.thin[t / 3] && !answers(b.sub(a).cross(c.sub(a)), normal) { continue }
-            let w = closest_on_triangle(p, a, b, c)
+            let w = s.closest(p, t)
             if a.mul(w.x).add(b.mul(w.y)).add(c.mul(w.z)).sub(p).length() <= reach { return true }
         }
     }
@@ -179,7 +180,29 @@ priv fn dot64(a: bloodshot.V3, b: bloodshot.V3) -> f64 {
 
 priv fn weights(a: f64, b: f64, c: f64) -> bloodshot.V3 { bloodshot.v3(a.to_f32(), b.to_f32(), c.to_f32()) }
 
-/// Weights of the corners at the point nearest to `p` (Ericson, Real-Time Collision Detection, 5.1.5).
+/// Weights of the corners at the point nearest to `p`. A thin triangle is as good as its sides.
+priv fn Surface.closest(s: Surface, p: bloodshot.V3, t: u64) -> bloodshot.V3 {
+    let corners = [s.corners[t], s.corners[t + 1], s.corners[t + 2]]
+    if !s.thin[t / 3] { return closest_on_triangle(p, corners[0], corners[1], corners[2]) }
+    let best = [1.0f32, 0.0f32, 0.0f32]
+    let least = p.sub(corners[0]).length()
+    for i in 0u64..3 {
+        let from = corners[i]
+        let along = corners[(i + 1) % 3].sub(from)
+        let whole = dot64(along, along)
+        if !(whole > 0.0) { continue }
+        let share = std.f64.clamp(dot64(p.sub(from), along) / whole, 0.0, 1.0).to_f32()
+        let d = p.sub(from.add(along.mul(share))).length()
+        if d >= least { continue }
+        least = d
+        best = [0.0f32, 0.0f32, 0.0f32]
+        best[i] = 1.0 - share
+        best[(i + 1) % 3] = share
+    }
+    bloodshot.v3(best[0], best[1], best[2])
+}
+
+/// The same for a triangle with an area (Ericson, Real-Time Collision Detection, 5.1.5).
 priv fn closest_on_triangle(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3) -> bloodshot.V3 {
     let ab = b.sub(a)
     let ac = c.sub(a)
@@ -245,7 +268,7 @@ pub fn Surface.spots(s: Surface, n: u64) -> Vec<Spot> {
     out
 }
 
-priv fn frac(x: f64) -> f64 { x - std.f64.floor(x) }
+fn frac(x: f64) -> f64 { x - std.f64.floor(x) }
 
 /// Measured differences, asked for by share: 0.99 gives the value that 99 of 100 stay under.
 pub struct Spread { values: Vec<f32> = [] }
@@ -283,36 +306,46 @@ priv fn Farthest.see(mut f: Farthest, b: Surface, p: bloodshot.V3, face: bloodsh
 /// How far a surface may be left unmeasured: a centimetre, and less on a small thing.
 const GAP_M: f32 = 0.01
 
-/// Look at every corner and the middle of every triangle, and at rows of points across those longer
-/// than a gap. A share of the points would miss a small thing beside a large one.
+/// The corners of a triangle, its middle, and as many points on it as it takes to have one within a
+/// `gap` of every place. The rows start on the longest side, so there is one straight below any place.
+fn cover(p: [bloodshot.V3], gap: f32, mut out: Vec<bloodshot.V3>) {
+    out.push(p[0].add(p[1]).add(p[2]).mul(1.0 / 3.0))
+    let side = 0u64
+    for i in 0u64..3 {
+        out.push(p[i])
+        if p[(i + 1) % 3].sub(p[i]).length() > p[(side + 1) % 3].sub(p[side]).length() { side = i }
+    }
+    let from = p[side]
+    let along = p[(side + 1) % 3].sub(from)
+    let up = p[(side + 2) % 3].sub(from)
+    let long = along.length()
+    if long <= gap { return }
+    // One step up and half a step aside are a gap together.
+    let step = gap * 0.89
+    let rows = std.num.max(1, std.f32.ceil(along.cross(up).length() / long / step).to_u64())
+    for i in 0..rows {
+        let v = i.to_f32() / rows.to_f32()
+        let points = std.num.max(1, std.f32.ceil(long * (1.0 - v) / step).to_u64())
+        for j in 0..points + 1 {
+            let u = j.to_f32() / points.to_f32() * (1.0 - v)
+            out.push(from.add(along.mul(u)).add(up.mul(v)))
+        }
+    }
+}
+
+/// Look at every triangle from all over it. A share of the points would miss a small thing beside a
+/// large one.
 priv fn Surface.farthest_from(a: Surface, b: Surface) -> Farthest {
     let f = Farthest {}
     if a.nodes.len() == 0 { return f }
     let gap = std.num.min(GAP_M, a.nodes[0].hi.sub(a.nodes[0].lo).length() / 32.0)
+    let points: Vec<bloodshot.V3> = []
     for t in 0..a.triangles() {
         let p = [a.corners[t * 3], a.corners[t * 3 + 1], a.corners[t * 3 + 2]]
-        let twice = p[1].sub(p[0]).cross(p[2].sub(p[0]))
-        let face = if a.thin[t] { bloodshot.v3(0.0, 0.0, 0.0) } else { twice.unit() }
-        f.see(b, p[0].add(p[1]).add(p[2]).mul(1.0 / 3.0), face)
-        // The rows run along the longest side.
-        let side = 0u64
-        for i in 0u64..3 {
-            f.see(b, p[i], face)
-            if p[(i + 1) % 3].sub(p[i]).length() > p[(side + 1) % 3].sub(p[side]).length() { side = i }
-        }
-        let from = p[side]
-        let along = p[(side + 1) % 3].sub(from)
-        let up = p[(side + 2) % 3].sub(from)
-        if along.length() <= gap { continue }
-        let rows = std.num.max(1, std.f32.ceil(twice.length() / along.length() / gap).to_u64())
-        for i in 0..rows {
-            let v = (i.to_f32() + 0.5) / rows.to_f32()
-            let points = std.f32.ceil(along.length() * (1.0 - v) / gap).to_u64()
-            for j in 0..points {
-                let u = (j.to_f32() + 0.5) / points.to_f32() * (1.0 - v)
-                f.see(b, from.add(along.mul(u)).add(up.mul(v)), face)
-            }
-        }
+        let face = if a.thin[t] { bloodshot.v3(0.0, 0.0, 0.0) } else { p[1].sub(p[0]).cross(p[2].sub(p[0])).unit() }
+        points.clear()
+        cover(p, gap, mut points)
+        for q in points { f.see(b, q, face) }
     }
     f
 }
@@ -321,11 +354,14 @@ priv fn Surface.drift(a: Surface, b: Surface, points: u64) -> Drift {
     let d = Drift { farthest: a.farthest_from(b) }
     for p in a.spots(points) {
         let hit: Option<Hit> = b.nearest(p.at, p.normal, .Some(p.color))
+        // When nothing there has a shade or a colour any more, both are as wrong as can be.
+        let (turned, painted) = (180.0f32, 255.0f32)
         if hit is .Some(h) {
-            d.turned_deg.push(std.f32.acos(std.f32.clamp(h.normal.dot(p.normal), -1.0, 1.0)) * (180.0 / std.f32.PI))
-            let e = std.num.max(step(h.color.x, p.color.x), std.num.max(step(h.color.y, p.color.y), step(h.color.z, p.color.z)))
-            d.painted_steps.push(e)
+            turned = std.f32.acos(std.f32.clamp(h.normal.dot(p.normal), -1.0, 1.0)) * (180.0 / std.f32.PI)
+            painted = std.num.max(step(h.color.x, p.color.x), std.num.max(step(h.color.y, p.color.y), step(h.color.z, p.color.z)))
         }
+        d.turned_deg.push(turned)
+        d.painted_steps.push(painted)
     }
     d
 }

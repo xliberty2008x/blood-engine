@@ -112,7 +112,7 @@ def hooks():
                 assert done.returncode == 0, done.stderr
                 if own or path:
                     assert now == path and "nothing checks your commits" in done.stderr, (now, done.stderr)
-                    assert ("pre-commit" in done.stderr) == own, done.stderr
+                    assert not any(x in done.stderr for x in (tmp, "pre-commit", "elsewhere")), done.stderr
                 else:
                     assert now == "scripts/hooks" and not done.stderr, (now, done.stderr)
 
