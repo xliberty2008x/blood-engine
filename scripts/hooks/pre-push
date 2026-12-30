@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# What reached GitHub stays public even after it is deleted, so the guard looks before the push.
+# scripts/setup.sh switches this on for the clone.
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+while read -r _ sha _ _; do
+  # Deleting a remote branch sends a zero hash.
+  [[ "$sha" =~ ^0+$ ]] || python3 "$root/scripts/guard.py" origin/staging "$sha"
+done

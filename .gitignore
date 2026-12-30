@@ -1,0 +1,5 @@
+# Pinned Bloodshot, tools and builds, made by scripts/setup.sh
+/.work/
+# Private scenes stay out of this public repository
+/private/
+__pycache__/

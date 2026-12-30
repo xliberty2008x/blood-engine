@@ -1,0 +1,193 @@
+/// Looks: one physical recipe per material, baked once. The path tracer and the Roblox package
+/// read the same texels, so a surface cannot look right in one and be forgotten in the other.
+///
+/// A baked tile is neutral: it holds variation around white, and the surface's own colour comes
+/// from vertex paint. One oak tile then serves every wooden object, whatever its stain.
+namespace engine
+
+pub struct Look {
+    pub id: str
+    /// Edge of the square tile in metres.
+    pub tile_m: f32
+    pub px: u64
+    /// `px * px` texels, rows from the top. Empty for a flat look.
+    pub texels: Vec<bloodshot.PbrSample3D>
+    /// Colour for a surface that brings none of its own.
+    pub tint: bloodshot.V3
+    /// Paint is multiplied by this, because a neutral tile averages below white.
+    pub gain: bloodshot.V3
+    pub roughness: f32
+    pub metallic: f32
+    /// Everything the tile does not carry: coat, fuzz, glass, glow.
+    pub finish: bloodshot.Material3D
+    pub family: str
+    pub glow: f32
+    /// Share of light a thin sheet passes on.
+    pub translucency: f32 = 0.0
+}
+
+const FLAT_COLOR: bloodshot.V3 = bloodshot.V3 { x: 0.5, y: 0.5, z: 0.5 }
+/// Lights shine through surfaces with this tag, so a lamp may sit inside its own glowing bulb.
+pub const BULB: u8 = 1u8
+/// No surface returns all light. Snow is about 0.9.
+const WHITEST: f32 = 0.92
+
+/// Texels for a tile of `tile_m`: a power of two, about 1.2 mm each, never above `limit`.
+pub fn tile_pixels(tile_m: f32, limit: u64) -> u64 {
+    let px = 128u64
+    while px < limit && tile_m / px.to_f32() > 0.0012 { px *= 2 }
+    std.num.min(px, limit)
+}
+
+pub fn Look.new(doc: MaterialDoc, px_limit: u64, seed: u32) -> Option<Look> {
+    let .Some(l) = Look.bake(doc, px_limit, seed) else { return .None }
+    l.translucency = doc.translucency.to_f32()
+    if l.translucency > 0.0 {
+        // Light goes through the sheet, not around inside it.
+        l.finish.subsurface = 0.0
+        l.finish.subsurface_radius = bloodshot.v3(0.0, 0.0, 0.0)
+    }
+    .Some(l)
+}
+
+priv fn Look.bake(doc: MaterialDoc, px_limit: u64, seed: u32) -> Option<Look> {
+    let color: Option<bloodshot.V3> = if doc.color is .Some(c) { color(c) } else { .None }
+    if doc.recipe == "plain" {
+        let rough = (doc.roughness ?? 0.55).to_f32()
+        let metal = (doc.metallic ?? 0.0).to_f32()
+        return .Some(Look {
+            id: doc.id.clone(), tile_m: 1.0, px: 0, texels: []
+            tint: color ?? FLAT_COLOR, gain: bloodshot.v3(1.0, 1.0, 1.0)
+            roughness: rough, metallic: metal
+            finish: bloodshot.Material3D { roughness: rough, metallic: metal }
+            family: "plain", glow: doc.glow.to_f32()
+        })
+    }
+    let .Some(spec) = materials.find(doc.recipe) else { return .None }
+    let finish = bloodshot.materials.to_material3d(spec, 1.0)
+    // Threads are in the baked relief. The renderer's own weave would count them twice.
+    finish.grain = .Standard
+    finish.texture_strength = 0.0
+    let natural = std.num.max(spec.tile_x_m, spec.tile_y_m)
+    let tile_m = natural * doc.scale.to_f32()
+    let own = bloodshot.v3(spec.albedo.r, spec.albedo.g, spec.albedo.b)
+    if spec.recipe is .Flat {
+        let rough = (doc.roughness ?? spec.roughness.to_f64()).to_f32()
+        finish.roughness = rough
+        return .Some(Look {
+            id: doc.id.clone(), tile_m, px: 0, texels: []
+            tint: color ?? own, gain: bloodshot.v3(1.0, 1.0, 1.0)
+            roughness: rough, metallic: spec.metallic, finish, family: spec.family.clone(), glow: doc.glow.to_f32()
+        })
+    }
+    let px = tile_pixels(tile_m, px_limit)
+    let nx = std.num.max(1.0, std.f32.round(natural / spec.tile_x_m))
+    let ny = std.num.max(1.0, std.f32.round(natural / spec.tile_y_m))
+    let texels = Vec.with_capacity<bloodshot.PbrSample3D>(px * px)
+    let relief = doc.relief.to_f32() * doc.scale.to_f32()
+    for j in 0..px {
+        let y = (j.to_f32() + 0.5) / px.to_f32() * ny * spec.tile_y_m
+        for i in 0..px {
+            let x = (i.to_f32() + 0.5) / px.to_f32() * nx * spec.tile_x_m
+            let s = materials.eval_recipe(spec.recipe, x, y, seed)
+            texels.push(bloodshot.PbrSample3D {
+                color: bloodshot.v3(s.color.r, s.color.g, s.color.b)
+                height_m: s.height_m * relief
+                roughness: s.roughness, metallic: s.metallic, ao: s.ao
+                coat_roughness: if spec.coat_weight > 0.0 { s.coat_roughness } else { 1.0 }
+                coat_height_m: if spec.coat_weight > 0.0 { s.coat_height_m * relief } else { 0.0 }
+            })
+        }
+    }
+    let mean = neutralize(mut texels, doc.contrast.to_f32())
+    if doc.metallic is .Some(m) { for t in mut texels { t.metallic = m.to_f32() } }
+    let rough = level_roughness(mut texels, doc.roughness)
+    if spec.fuzz_weight > 0.0 {
+        // Fuzz catches the light in the cloth's own colour, halfway to white.
+        let base = color ?? bloodshot.v3(0.5, 0.5, 0.5)
+        finish.fuzz_color = base.add(bloodshot.v3(1.0, 1.0, 1.0)).mul(0.5)
+    }
+    let gain = neutral_gain(texels)
+    .Some(Look {
+        id: doc.id.clone(), tile_m, px, texels
+        tint: color ?? mean, gain
+        roughness: rough, metallic: (doc.metallic ?? spec.metallic.to_f64()).to_f32()
+        finish, family: spec.family.clone(), glow: doc.glow.to_f32()
+    })
+}
+
+/// Divide out the mean colour and fit the variation under white. Returns the mean.
+priv fn neutralize(mut texels: Vec<bloodshot.PbrSample3D>, contrast: f32) -> bloodshot.V3 {
+    let mean = mean_color(texels)
+    let peak = 0.0f32
+    for t in mut texels {
+        let c = bloodshot.v3(ratio(t.color.x, mean.x), ratio(t.color.y, mean.y), ratio(t.color.z, mean.z))
+        t.color = bloodshot.v3(spread(c.x, contrast), spread(c.y, contrast), spread(c.z, contrast))
+        peak = std.num.max(peak, std.num.max(t.color.x, std.num.max(t.color.y, t.color.z)))
+    }
+    if peak > 0.0 { for t in mut texels { t.color = t.color.mul(1.0 / peak) } }
+    mean
+}
+
+priv fn ratio(x: f32, mean: f32) -> f32 { if mean > 0.0001 { std.num.min(x / mean, 4.0) } else { 1.0 } }
+priv fn spread(x: f32, contrast: f32) -> f32 { std.num.max(0.0, 1.0 + (x - 1.0) * contrast) }
+
+priv fn mean_color(texels: [bloodshot.PbrSample3D]) -> bloodshot.V3 {
+    let r = 0.0f64
+    let g = 0.0f64
+    let b = 0.0f64
+    for t in texels { r += t.color.x.to_f64(); g += t.color.y.to_f64(); b += t.color.z.to_f64() }
+    let n = std.num.max(texels.len(), 1).to_f64()
+    bloodshot.v3((r / n).to_f32(), (g / n).to_f32(), (b / n).to_f32())
+}
+
+priv fn neutral_gain(texels: [bloodshot.PbrSample3D]) -> bloodshot.V3 {
+    let m = mean_color(texels)
+    bloodshot.v3(1.0 / std.num.max(m.x, 0.05), 1.0 / std.num.max(m.y, 0.05), 1.0 / std.num.max(m.z, 0.05))
+}
+
+/// Shift the roughness map so that it averages the requested value. Returns the average.
+priv fn level_roughness(mut texels: Vec<bloodshot.PbrSample3D>, want: Option<f64>) -> f32 {
+    let sum = 0.0f64
+    for t in texels { sum += t.roughness.to_f64() }
+    let mean = (sum / std.num.max(texels.len(), 1).to_f64()).to_f32()
+    let .Some(w) = want else { return mean }
+    let shift = w.to_f32() - mean
+    for t in mut texels { t.roughness = std.f32.clamp(t.roughness + shift, 0.03, 1.0) }
+    w.to_f32()
+}
+
+/// How much light passes through, 0 for an opaque look.
+pub fn Look.clear(l: Look) -> f32 { if l.finish.ior > 0.0 { l.finish.transmission } else { 0.0 } }
+
+/// Paint for one vertex: the surface's colour, corrected for the tile, kept physical.
+pub fn Look.paint(l: Look, color: bloodshot.V3) -> bloodshot.V3 {
+    let c = bloodshot.v3(std.num.min(color.x, WHITEST), std.num.min(color.y, WHITEST), std.num.min(color.z, WHITEST))
+    bloodshot.v3(
+        std.f32.clamp(c.x * l.gain.x, 0.0, 1.0)
+        std.f32.clamp(c.y * l.gain.y, 0.0, 1.0)
+        std.f32.clamp(c.z * l.gain.z, 0.0, 1.0)
+    )
+}
+
+/// Bind the look for the path tracer, without the glow, which takes the colour of each part.
+/// `metric_uv` reads UVs in metres, otherwise the tile is projected from the world axes the way
+/// Roblox projects a MaterialVariant.
+pub fn Look.trace(l: Look, mut g: bloodshot.Geometry3D, metric_uv: bool) -> bloodshot.Material3D fails { bloodshot.Error } {
+    let m = bloodshot.Material3D {
+        albedo: bloodshot.v3(1.0, 1.0, 1.0), diffuse_transmission: l.translucency, ..l.finish.clone()
+    }
+    if l.glow > 0.0 { m.shadow_group = BULB }
+    if l.px == 0 { return m }
+    let n = l.px.to_u32()
+    let sw = g.bake_pbr16(l.texels, n, n, l.tile_m, l.tile_m)?
+    let bound = sw.apply(m, 1.0)
+    bound.height_scale = 0.0
+    bound.height_map = bloodshot.Map3D {}
+    bound.roughness = 1.0
+    if l.glow > 0.0 { bound.emissive_map = bound.albedo_map }
+    if sw.metallic.index != 0u32 { bound.metallic = 1.0 }
+    if sw.coat_roughness.index != 0u32 { bound.coat_roughness = 1.0 }
+    if metric_uv { bound.uv_scale = 1.0 / l.tile_m } else { bound.triplanar_scale = 1.0 / l.tile_m }
+    bound
+}

@@ -1,0 +1,54 @@
+namespace rig
+
+// Validate once at import. Timestamps and the query share one integer clock.
+pub fn ordered(pts: [u64]) -> bool {
+    if pts.len()==0 { return false }
+    for j in 1u64..pts.len() { if pts[j] <= pts[j-1] { return false } }
+    true
+}
+
+// Binary search keeps a seek independent of playback history. Clamp before
+// and after the clip. Subtract in ticks before conversion for long timecodes.
+pub fn cursor(pts: [u64], tick: u64, mut indices: [u64], mut fraction: [f32]) -> i32 {
+    let n = pts.len()
+    if n == 0 || indices.len()!=2 || fraction.len()!=1 { return -1 }
+    let lo = 0u64
+    let hi = n
+    while hi-lo>1 {
+        let mid = lo+(hi-lo)/2
+        if pts[mid] <= tick { lo=mid } else { hi=mid }
+    }
+    indices[0] = lo
+    indices[1] = lo
+    fraction[0] = 0.0f32
+    if hi < n && tick > pts[lo] {
+        indices[1] = hi
+        fraction[0] = ((tick-pts[lo]).to_f64()/(pts[hi]-pts[lo]).to_f64()).to_f32()
+    }
+    1
+}
+
+// Blood callers can import the plain function. External callers keep the C ABI.
+@export("rig_cursor")
+pub fn ffi_cursor(pts: [u64], tick: u64, mut indices: [u64], mut fraction: [f32]) -> i32 {
+    cursor(pts,tick,mut indices,mut fraction)
+}
+
+test "seek over uneven timestamps, boundaries and duplicate rejection" {
+    let pts = [100000000000u64,100000000002u64,100000000010u64]
+    let pair = [0u64;2]
+    let mix = [0.0f32;1]
+    assert ordered(pts)
+    assert cursor(pts,100000000004,mut pair,mut mix)==1
+    assert pair[0]==1 && pair[1]==2 && mix[0]==0.25f32
+    assert cursor(pts,100000000002,mut pair,mut mix)==1
+    assert pair[0]==1 && pair[1]==1 && mix[0]==0.0f32
+    assert cursor(pts,0,mut pair,mut mix)==1
+    assert pair[0]==0 && pair[1]==0
+    assert cursor(pts,100000000011,mut pair,mut mix)==1
+    assert pair[0]==2 && pair[1]==2
+    assert ffi_cursor(pts,100000000004,mut pair,mut mix)==1
+    assert pair[0]==1 && pair[1]==2 && mix[0]==0.25f32
+    pts[1]=pts[0]
+    assert !ordered(pts)
+}

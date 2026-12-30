@@ -1,0 +1,110 @@
+/// The scene contract: what an agent may write, and what it hears when it is wrong.
+namespace engine
+
+priv fn parsed(text: str) -> (Option<SceneDoc>, Report) {
+    let r = Report.new("check")
+    let d = SceneDoc.parse(text, mut r)
+    if d is .Some(s) { s.check(mut r) }
+    (d, r)
+}
+
+priv const SMALL: str = r##"{"format":"blood.scene/1","name":"small",
+"materials":[{"id":"a","recipe":"plain","color":"#808080"}],
+"objects":[{"id":"cube","shape":{"kind":"box","size":[1,1,1]},"material":"a"}],
+"lights":[{"id":"sun","at":[0,3,0],"power":10,"kind":{"kind":"point"}}],
+"cameras":[{"id":"front","eye":[0,0,3],"target":[0,0,0]}]}"##
+
+test "engine: a small scene is accepted with its defaults" {
+    let (d, r) = parsed(SMALL)
+    assert r.ok
+    assert r.findings.len() == 0
+    let .Some(s) = d else { assert false; return }
+    assert s.roblox.mesh_triangles == 20000
+    assert s.render.width == 1280
+}
+
+test "engine: a field that nobody reads is refused" {
+    let (d, r) = parsed(SMALL.replace("\"name\"", "\"nmae\":\"x\",\"name\""))
+    assert d.is_none()
+    assert r.has("json")
+}
+
+test "engine: each mistake has its own code" {
+    let cases = [
+        ("blood.scene/1", "blood.scene/9", "format")
+        ("\"material\":\"a\"", "\"material\":\"b\"", "unknown_material")
+        ("\"recipe\":\"plain\"", "\"recipe\":\"plane\"", "unknown_recipe")
+        ("#808080", "grey", "bad_color")
+        ("[1,1,1]", "[1,0,1]", "bad_size")
+        ("[0,0,3]", "[0,0]", "bad_vector")
+        ("\"power\":10", "\"power\":-1", "out_of_range")
+        ("\"kind\":\"point\"", "\"kind\":\"area\",\"size\":[1,1],\"target\":[0,3,0]", "bad_vector")
+        ("\"target\":[0,0,0]", "\"target\":[0,0,2.9995]", "bad_vector")
+        ("\"target\":[0,0,0]", "\"target\":[0,0,0],\"focus_m\":0", "out_of_range")
+        ("\"target\":[0,0,0]", "\"target\":[0,0,0],\"focus_m\":-1", "out_of_range")
+        ("\"target\":[0,0,0]", "\"target\":[0,0,0],\"up\":[0,0,-5]", "bad_vector")
+        ("\"color\":\"#808080\"", "\"metallic\":1,\"translucency\":0.3", "bad_value")
+        ("\"recipe\":\"plain\"", "\"recipe\":\"glass_clear\",\"translucency\":0.3", "bad_value")
+        ("\"id\":\"front\"", "\"id\":\"sun\"", "duplicate_id")
+        ("\"materials\":[", "\"materials\":[{\"id\":\"b-1\",\"recipe\":\"plain\"},{\"id\":\"b_1\",\"recipe\":\"plain\"},", "duplicate_id")
+        ("\"cameras\"", "\"bind\":[{\"nodes\":\"*\",\"material\":\"a\"}],\"cameras\"", "bind_without_source")
+        ("\"cameras\"", "\"render\":{\"width\":641},\"cameras\"", "bad_value")
+        ("\"cameras\"", "\"render\":{\"samples\":1025},\"cameras\"", "out_of_range")
+        ("\"cameras\"", "\"render\":{\"width\":8192,\"height\":4098},\"cameras\"", "out_of_range")
+    ]
+    for c in cases {
+        let (_, r) = parsed(SMALL.replace(c.0, c.1))
+        assert !r.ok
+        assert r.has(c.2)
+    }
+}
+
+test "engine: a camera may stand close to what it faces, unless rounding could turn it" {
+    // Seven digits of a coordinate are kept, so far from the origin the two have to be farther apart.
+    for (eye, target, fine) in [
+        ("0.812", "0.813", true)
+        ("0.75", "0.7490000005", false)
+        ("1", "1.0011", true)
+        ("1", "1.0009", false)
+        ("2", "2.001", false)
+        ("2", "2.003", true)
+        ("2000", "2000.001", false)
+        ("-2000", "-2000.001", false)
+        ("-2000", "-2003", true)
+    ] {
+        let r = parsed(SMALL.replace("[0,0,3],\"target\":[0,0,0]", "[0,0,$eye],\"target\":[0,0,$target]")).1
+        assert r.ok == fine
+        assert r.has("bad_vector") != fine
+    }
+}
+
+test "engine: a frame as large as the tracer takes is accepted" {
+    assert parsed(SMALL.replace("\"cameras\"", "\"render\":{\"width\":8192,\"height\":4096,\"samples\":1024},\"cameras\"")).1.ok
+}
+
+test "engine: a command with a wrong value is refused, not guessed" {
+    let .Some(a) = parse_args(["render", "s.json", "--out", "o", "--samples", "16", "--noise"]) else { assert false; return }
+    assert a.samples == 16
+    assert a.noise
+    for bad in ["abc", "0", "-4", "1025", ""] { assert parse_args(["render", "s.json", "--samples", bad.clone()]).is_none() }
+    assert parse_args(["render", "s.json", "--sample", "16"]).is_none()
+    assert parse_args(["render", "s.json", "--out"]).is_none()
+}
+
+test "engine: a star matches any run of characters" {
+    assert glob("*", "")
+    assert glob("*__w", "desk__w")
+    assert glob("d_*__w", "d_a__w__w")
+    assert !glob("*__w", "desk__ww")
+    assert !glob("a", "")
+    assert glob("lamp", "lamp")
+}
+
+test "engine: colours are read as sRGB" {
+    let c = color("#ff8000") ?? bloodshot.v3(0.0, 0.0, 0.0)
+    assert c.x == 1.0
+    assert std.f32.abs(c.y - 0.2158605) < 0.0001
+    assert c.z == 0.0
+    assert color("#ff80").is_none()
+    assert color("#gg8000").is_none()
+}

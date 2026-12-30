@@ -1,0 +1,237 @@
+/// A small binary glTF writer for static painted meshes: positions, normals, one UV set, colour
+/// and indices. Bloodshot's own exporter is built for its renderer; this one is built for Studio.
+namespace engine
+
+/// One node with one mesh and one material. Coordinates are in the file's own unit.
+pub struct GlbPart {
+    pub name: str
+    pub mesh: bloodshot.Mesh3D
+    /// Linear colour per vertex.
+    pub paint: Vec<bloodshot.V3>
+    /// Where the node stands. The mesh is written relative to it.
+    pub center: bloodshot.V3
+    pub material: u64
+}
+
+pub struct GlbMaterial {
+    pub name: str
+    pub roughness: f32
+    pub metallic: f32
+}
+
+// Exactly the fields that `assemble.luau` reads or may ignore. The audit reads a file back into
+// them, so a field that would change the meaning, such as a node's scale, is refused.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Gltf {
+    asset: GltfAsset = GltfAsset {}
+    scene: u64 = 0
+    scenes: Vec<GltfScene>
+    nodes: Vec<GltfNode>
+    meshes: Vec<GltfMesh>
+    materials: Vec<GltfMaterial>
+    accessors: Vec<GltfAccessor>
+    @std.Json(rename: "bufferViews") views: Vec<GltfView>
+    buffers: Vec<GltfBuffer>
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct GltfAsset { version: str = "2.0", generator: str = "blood-engine" }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct GltfScene { nodes: Vec<u64> }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct GltfNode { name: str, mesh: u64, translation: Vec<f32> }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct GltfMesh { name: str, primitives: Vec<GltfPrimitive> }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct GltfPrimitive { attributes: GltfAttributes, indices: u64, material: u64 }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct GltfAttributes {
+    @std.Json(rename: "POSITION") position: u64
+    @std.Json(rename: "NORMAL") normal: u64
+    @std.Json(rename: "TEXCOORD_0") uv: u64
+    @std.Json(rename: "COLOR_0") color: u64
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct GltfMaterial {
+    name: str
+    @std.Json(rename: "pbrMetallicRoughness") pbr: GltfPbr
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct GltfPbr {
+    @std.Json(rename: "metallicFactor") metallic: f32
+    @std.Json(rename: "roughnessFactor") roughness: f32
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct GltfAccessor {
+    @std.Json(rename: "bufferView") view: u64
+    @std.Json(rename: "componentType") component: u64
+    @std.Json(omit_empty) normalized: Option<bool>
+    count: u64
+    @std.Json(rename: "type") shape: str
+    @std.Json(omit_empty) min: Vec<f32> = []
+    @std.Json(omit_empty) max: Vec<f32> = []
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct GltfView {
+    buffer: u64 = 0
+    @std.Json(rename: "byteOffset") offset: u64
+    @std.Json(rename: "byteLength") bytes: u64
+    target: u64
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct GltfBuffer { @std.Json(rename: "byteLength") bytes: u64 }
+
+const GLB_MAGIC: u64 = 0x46546C67
+const JSON_CHUNK: u64 = 0x4E4F534A
+const BIN_CHUNK: u64 = 0x004E4942
+const VERTEX_BUFFER: u64 = 34962
+const INDEX_BUFFER: u64 = 34963
+const FLOAT: u64 = 5126
+const USHORT: u64 = 5123
+const UINT: u64 = 5125
+
+/// Why the Studio script would misread this file, if it would. The script expects one scene that
+/// holds every node once, one primitive in each mesh, and every array there, packed and complete.
+pub fn glb_fault(data: [u8]) -> Option<str> {
+    if data.len() < 28 || le32(data, 0) != GLB_MAGIC || le32(data, 8) != data.len() { return .Some("the header is wrong") }
+    let json = le32(data, 12)
+    if 28 + json > data.len() || le32(data, 16) != JSON_CHUNK || le32(data, 24 + json) != BIN_CHUNK { return .Some("the chunks are wrong") }
+    let g = try { std.json.decode<Gltf>(std.text.from_utf8_slice(data[20..20 + json])?)? } catch { _ => return .Some("a field is missing or unknown") }
+    let bin = data.len() - 28 - json
+    if le32(data, 20 + json) != bin || g.buffers.len() != 1 || g.buffers[0].bytes > bin { return .Some("the binary part is cut") }
+    if g.scenes.len() != 1 || g.scene != 0 || g.scenes[0].nodes.len() != g.nodes.len() { return .Some("some nodes are outside the scene") }
+    let once: Vec<bool> = Vec.filled(g.nodes.len(), false)
+    for i in g.scenes[0].nodes {
+        if i >= g.nodes.len() || once[i] { return .Some("the scene lists a node twice or one that is not there") }
+        once[i] = true
+    }
+    for n in g.nodes {
+        if n.mesh >= g.meshes.len() || g.meshes[n.mesh].primitives.len() != 1 { return .Some("${n.name} needs one mesh with one primitive") }
+        let p = g.meshes[n.mesh].primitives[0]
+        let a = p.attributes
+        if a.position >= g.accessors.len() || p.indices >= g.accessors.len() { return .Some("${n.name} has no positions or no triangles") }
+        let count = g.accessors[a.position].count
+        let corners = g.accessors[p.indices].count
+        let arrays = g.holds(a.position, FLOAT, "VEC3", 12, count) && g.holds(a.normal, FLOAT, "VEC3", 12, count) &&
+            g.holds(a.uv, FLOAT, "VEC2", 8, count) && g.holds(a.color, USHORT, "VEC4", 8, count)
+        let drawn = g.holds(p.indices, USHORT, "SCALAR", 2, corners) || g.holds(p.indices, UINT, "SCALAR", 4, corners)
+        if !arrays || !drawn || corners % 3 != 0 { return .Some("an array of ${n.name} is too short or has another form") }
+    }
+    .None
+}
+
+priv fn Gltf.holds(g: Gltf, accessor: u64, component: u64, shape: str, width: u64, count: u64) -> bool {
+    if accessor >= g.accessors.len() { return false }
+    let a = g.accessors[accessor]
+    if a.view >= g.views.len() { return false }
+    let v = g.views[a.view]
+    a.component == component && a.shape == shape && a.count == count && count * width <= v.bytes &&
+        v.buffer == 0 && v.offset + v.bytes <= g.buffers[0].bytes
+}
+
+priv fn le32(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1].to_u64() << 8u64) | (b[at + 2].to_u64() << 16u64) | (b[at + 3].to_u64() << 24u64)
+}
+
+/// Bytes that a part adds to the file, close enough to decide where one file ends.
+pub fn GlbPart.weight(p: GlbPart) -> u64 { p.mesh.positions.len() * 40 + p.mesh.indices.len() * 2 + 1200 }
+
+priv fn put_f32(mut bin: Vec<u8>, x: f32) { bin.push_u32_le(x.to_bits()) }
+
+priv fn Gltf.view(mut g: Gltf, bin: [u8], start: u64, target: u64) -> u64 {
+    g.views.push(GltfView { offset: start, bytes: bin.len() - start, target })
+    g.views.len() - 1
+}
+
+priv fn Gltf.accessor(mut g: Gltf, move a: GltfAccessor) -> u64 {
+    g.accessors.push(a)
+    g.accessors.len() - 1
+}
+
+pub fn write_glb(parts: [GlbPart], materials: [GlbMaterial]) -> Vec<u8> {
+    let g = Gltf { scenes: [], nodes: [], meshes: [], materials: [], accessors: [], views: [], buffers: [] }
+    let bin: Vec<u8> = []
+    let roots: Vec<u64> = []
+    for m in materials {
+        g.materials.push(GltfMaterial { name: m.name.clone(), pbr: GltfPbr { metallic: m.metallic, roughness: m.roughness } })
+    }
+    for i in 0..parts.len() {
+        let p = parts[i]
+        let n = p.mesh.positions.len()
+        let box = Bounds {}
+        let at = bin.len()
+        for v in p.mesh.positions {
+            let q = v.sub(p.center)
+            box = box.join(Bounds { lo: q, hi: q })
+            put_f32(mut bin, q.x); put_f32(mut bin, q.y); put_f32(mut bin, q.z)
+        }
+        let v0 = g.view(bin, at, VERTEX_BUFFER)
+        let position = g.accessor(GltfAccessor {
+            view: v0, component: FLOAT, count: n, shape: "VEC3", normalized: .None
+            min: [box.lo.x, box.lo.y, box.lo.z], max: [box.hi.x, box.hi.y, box.hi.z]
+        })
+        at = bin.len()
+        for v in p.mesh.normals {
+            let q = v.unit()
+            put_f32(mut bin, q.x); put_f32(mut bin, q.y); put_f32(mut bin, q.z)
+        }
+        let v1 = g.view(bin, at, VERTEX_BUFFER)
+        let normal = g.accessor(GltfAccessor { view: v1, component: FLOAT, count: n, shape: "VEC3", normalized: .None })
+        at = bin.len()
+        for uv in p.mesh.uvs { put_f32(mut bin, uv.u); put_f32(mut bin, uv.v) }
+        let v2 = g.view(bin, at, VERTEX_BUFFER)
+        let uv = g.accessor(GltfAccessor { view: v2, component: FLOAT, count: n, shape: "VEC2", normalized: .None })
+        at = bin.len()
+        // glTF colours are linear. Eight bits would band in the dark, so each channel gets sixteen.
+        for c in p.paint {
+            bin.push_u16_le(unit16(c.x).to_u16())
+            bin.push_u16_le(unit16(c.y).to_u16())
+            bin.push_u16_le(unit16(c.z).to_u16())
+            bin.push_u16_le(0xFFFFu16)
+        }
+        let v3 = g.view(bin, at, VERTEX_BUFFER)
+        let color = g.accessor(GltfAccessor { view: v3, component: USHORT, count: n, shape: "VEC4", normalized: .Some(true) })
+        at = bin.len()
+        let short = n <= 65535
+        for k in p.mesh.indices { if short { bin.push_u16_le(k.to_u16()) } else { bin.push_u32_le(k) } }
+        let v4 = g.view(bin, at, INDEX_BUFFER)
+        while bin.len() % 4 != 0 { bin.push(0u8) }
+        let indices = g.accessor(GltfAccessor {
+            view: v4, component: if short { USHORT } else { UINT }
+            count: p.mesh.indices.len(), shape: "SCALAR", normalized: .None
+        })
+        g.meshes.push(GltfMesh {
+            name: p.name.clone()
+            primitives: [GltfPrimitive { attributes: GltfAttributes { position, normal, uv, color }, indices, material: p.material }]
+        })
+        g.nodes.push(GltfNode { name: p.name.clone(), mesh: i, translation: [p.center.x, p.center.y, p.center.z] })
+        roots.push(i)
+    }
+    g.scenes.push(GltfScene { nodes: roots })
+    g.buffers.push(GltfBuffer { bytes: bin.len() })
+    let json: Vec<u8> = []
+    json.push_str(std.json.encode(g))
+    while json.len() % 4 != 0 { json.push(' ') }
+    let out = Vec.with_capacity<u8>(28 + json.len() + bin.len())
+    out.push_u32_le(GLB_MAGIC.to_u32())
+    out.push_u32_le(2u32)
+    out.push_u32_le((28 + json.len() + bin.len()).to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_u32_le(JSON_CHUNK.to_u32())
+    out.append_copy(json)
+    out.push_u32_le(bin.len().to_u32())
+    out.push_u32_le(BIN_CHUNK.to_u32())
+    out.append_copy(bin)
+    out
+}

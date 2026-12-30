@@ -1,0 +1,276 @@
+namespace rig
+
+// Coordinate system: glTF, Y up. Matrices are row-major affine 3x4.
+// A key holds local translation (3), quaternion xyzw (4) and scale (3).
+priv fn interpolate(a: f32, b: f32, t: f32) -> f32 {
+    // Keep the exact endpoint even when b is too small to affect b-a.
+    if t==0.0f32 { return a }
+    if t==1.0f32 { return b }
+    // Opposite signs can overflow b-a for finite input translations.
+    if (a<0.0f32)!=(b<0.0f32) { return a*(1.0f32-t)+b*t }
+    a+(b-a)*t
+}
+
+priv fn local_transform(keys: [f32], a: u64, b: u64, t: f32, mut m: [f32]) {
+    // Both ends may be slightly off the unit sphere after quantization.
+    // Normalize before choosing the arc as well as when forming the blend.
+    let aa = 0.0f32
+    let bb = 0.0f32
+    for i in 3u64..7u64 {
+        aa += keys[a+i]*keys[a+i]
+        bb += keys[b+i]*keys[b+i]
+    }
+    let sa = 1.0f32/std.f32.sqrt(aa)
+    let sb = 1.0f32/std.f32.sqrt(bb)
+    let ca = 0.0f32
+    for i in 3u64..7u64 { ca += (keys[a+i]*sa)*(keys[b+i]*sb) }
+    let flip = if ca < 0.0f32 { -1.0f32 } else { 1.0f32 }
+    ca *= flip
+    let u = 1.0f32-t
+    let v = t
+    // Shortest arc spherical interpolation, including quaternion sign flips.
+    if ca < 0.9995f32 {
+        let theta = std.f32.acos(ca)
+        let sine = std.f32.sin(theta)
+        u = std.f32.sin(u*theta)/sine
+        v = std.f32.sin(v*theta)/sine
+    }
+    u *= sa
+    v *= flip*sb
+    let x = keys[a+3]*u+keys[b+3]*v
+    let y = keys[a+4]*u+keys[b+4]*v
+    let z = keys[a+5]*u+keys[b+5]*v
+    let w = keys[a+6]*u+keys[b+6]*v
+    let s = 2.0f32/(x*x+y*y+z*z+w*w)
+    let sx = interpolate(keys[a+7],keys[b+7],t)
+    let sy = interpolate(keys[a+8],keys[b+8],t)
+    let sz = interpolate(keys[a+9],keys[b+9],t)
+    m[0] = (1.0f32-s*(y*y+z*z))*sx
+    m[1] = s*(x*y-w*z)*sy
+    m[2] = s*(x*z+w*y)*sz
+    m[4] = s*(x*y+w*z)*sx
+    m[5] = (1.0f32-s*(x*x+z*z))*sy
+    m[6] = s*(y*z-w*x)*sz
+    m[8] = s*(x*z-w*y)*sx
+    m[9] = s*(y*z+w*x)*sy
+    m[10] = (1.0f32-s*(x*x+y*y))*sz
+    for r in 0u64..3u64 { m[4*r+3] = interpolate(keys[a+r],keys[b+r],t) }
+}
+
+priv fn compose(a: [f32], p: u64, b: [f32], q: u64, mut out: [f32], k: u64) {
+    for row in 0u64..3u64 {
+        let j = p+row*4
+        for col in 0u64..4u64 {
+            let i = q+col
+            let d = if col == 3 { a[j+3] } else { 0.0f32 }
+            out[k+row*4+col] = a[j]*b[i]+a[j+1]*b[i+4]+a[j+2]*b[i+8]+d
+        }
+    }
+}
+
+// The time cursor addresses adjacent poses, even across clips. Inverse binds
+// are applied only after the forward hierarchy has been composed.
+pub fn pose(parents: [i32], bind_inv: [f32], keys: [f32], a: u64, b: u64, t: f32,
+            mut world: [f32], mut palette: [f32]) -> i32 {
+    let n = parents.len()
+    if n == 0 || bind_inv.len() != 12*n || world.len() != 12*n || palette.len() != 12*n { return -1 }
+    if keys.len()%(10*n)!=0 { return -1 }
+    if a >= keys.len()/(10*n) || b >= keys.len()/(10*n) || !(t >= 0.0f32 && t <= 1.0f32) { return -2 }
+    let loc = [0.0f32; 12]
+    let tmp = [0.0f32; 12]
+    for j in 0u64..n {
+        for frame in [a,b] {
+            let k = (frame*n+j)*10
+            let norm = 0.0f32
+            for i in 3u64..7u64 { norm += keys[k+i]*keys[k+i] }
+            if !(std.f32.abs(norm-1.0f32) <= 0.01f32) { return -4 }
+            // Normals use the same rotation as positions. Only rigid joints.
+            for i in 0u64..3u64 {
+                if !std.f32.is_finite(keys[k+i]) || !std.f32.is_finite(keys[k+i+7]) { return -4 }
+                if std.f32.abs(keys[k+i+7]-1.0f32) >= 0.00001f32 { return -5 }
+            }
+        }
+        local_transform(keys,(a*n+j)*10,(b*n+j)*10,t,mut loc)
+        let p = parents[j]
+        if p < -1 { return -3 }
+        if p == -1 {
+            for i in 0u64..12u64 { world[12*j+i] = loc[i] }
+        } else {
+            if p.to_u64() >= j { return -3 }
+            compose(world,p.to_u64()*12,loc,0,mut tmp,0)
+            for i in 0u64..12u64 { world[12*j+i] = tmp[i] }
+        }
+        compose(world,12*j,bind_inv,12*j,mut palette,12*j)
+        for k in 0u64..12u64 {
+            if !std.f32.is_finite(palette[12*j+k]) { return -4 }
+        }
+    }
+    1
+}
+
+// Shared CPU skinning. Bind data has xyz, normal, four weights, four joint indices.
+// The result contains xyz and a normalized normal per vertex.
+pub fn skin(src: [f32], palette: [f32], mut dst: [f32]) -> i32 {
+    let count = src.len()/14
+    if src.len() != count*14 || dst.len() != count*6 || palette.len()%12 != 0 { return -1 }
+    for i in 0u64..count {
+        let s = 14*i
+        let d = 6*i
+        let x = src[s]
+        let y = src[s+1]
+        let z = src[s+2]
+        let nx = src[s+3]
+        let ny = src[s+4]
+        let nz = src[s+5]
+        for r in 0u64..6u64 { dst[d+r] = 0.0f32 }
+        let sum = 0.0f32
+        for slot in 0u64..4u64 {
+            let wt = src[s+6+slot]
+            if !(wt >= 0.0f32 && wt <= 1.0f32) { return -4 }
+            sum += wt
+            if wt > 0.0f32 {
+                let id = src[s+10+slot]
+                if !(id >= 0.0f32 && id.to_f64() < (palette.len()/12).to_f64() && std.f32.floor(id)==id) { return -2 }
+                let joint = id.to_u64()
+                if joint >= palette.len()/12 { return -2 }
+                for row in 0u64..3u64 {
+                    let j = joint*12+row*4
+                    let u = palette[j]*wt
+                    let v = palette[j+1]*wt
+                    let w = palette[j+2]*wt
+                    dst[d+row] += u*x+v*y+w*z+wt*palette[j+3]
+                    dst[d+3+row] += u*nx+v*ny+w*nz
+                }
+            }
+        }
+        if std.f32.abs(sum-1.0f32) > 0.00001f32 { return -4 }
+        for r in 0u64..3u64 { if !std.f32.is_finite(dst[d+r]) { return -4 } }
+        let length = 0.0f32
+        for r in 3u64..6u64 { length += dst[d+r]*dst[d+r] }
+        if !std.f32.is_finite(length) || length < 0.0000001f32 { return -3 }
+        let inv = 1.0f32/std.f32.sqrt(length)
+        for r in 3u64..6u64 { dst[d+r] *= inv }
+    }
+    1
+}
+
+// Export thin adapters so the same kernels are callable from other Blood packages.
+@export("rig_pose")
+pub fn ffi_pose(parents: [i32], bind_inv: [f32], keys: [f32], a: u64, b: u64, t: f32,
+                mut world: [f32], mut palette: [f32]) -> i32 {
+    pose(parents,bind_inv,keys,a,b,t,mut world,mut palette)
+}
+
+@export("rig_skin")
+pub fn ffi_skin(src: [f32], palette: [f32], mut dst: [f32]) -> i32 {
+    skin(src,palette,mut dst)
+}
+
+test "opposite quaternions do not collapse at half time" {
+    let q = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 2.0f32, 3.0f32, 0.0f32, 0.0f32, 0.0f32, -1.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let mat = [0.0f32; 12]
+    local_transform(q,0,10,0.5f32,mut mat)
+    assert mat[0] == 1.0f32
+    assert mat[11] == 1.5f32
+}
+
+test "two joints: pivot, halfway turn, bind cancellation and weighted skin" {
+    // Bind: root at x=0, child at x=2. Translate the root by 2 and turn
+    // the child 180 degrees around Z. At t=.5 the point x=3 is at (3,1).
+    let parents = [-1i32,0i32]
+    let inv = [0.0f32;24]
+    let keys = [0.0f32;40]
+    for i in 0u64..2u64 {
+        for j in 0u64..3u64 { inv[12*i+5*j] = 1.0f32 }
+    }
+    inv[15] = -2.0f32
+    for i in 0u64..4u64 {
+        for j in 6u64..10u64 { keys[10*i+j] = 1.0f32 }
+    }
+    keys[10] = 2.0f32
+    keys[20] = 2.0f32
+    keys[30] = 2.0f32
+    keys[35] = 1.0f32
+    keys[36] = 0.0f32
+    let world = [0.0f32;24]
+    let pal = [0.0f32;24]
+    let src = [0.0f32;14]
+    src[0] = 3.0f32
+    src[3] = 1.0f32
+    src[6] = 0.25f32
+    src[7] = 0.75f32
+    src[11] = 1.0f32
+    let dst = [0.0f32;6]
+    assert pose(parents,inv,keys,0,1,0.0f32,mut world,mut pal) == 1
+    assert skin(src,pal,mut dst) == 1
+    assert dst[0] == 3.0f32 && dst[1] == 0.0f32
+    assert pose(parents,inv,keys,0,1,0.5f32,mut world,mut pal) == 1
+    assert skin(src,pal,mut dst) == 1
+    assert std.f32.abs(dst[0]-3.25f32) < 0.00001f32
+    assert std.f32.abs(dst[1]-0.75f32) < 0.00001f32
+    assert std.f32.abs(dst[3]-0.31622777f32) < 0.00001f32
+    assert std.f32.abs(dst[4]-0.94868330f32) < 0.00001f32
+    assert pose(parents,inv,keys,0,1,1.0f32,mut world,mut pal) == 1
+    assert skin(src,pal,mut dst) == 1
+    assert dst[0] == 3.5f32 && dst[1] == 0.0f32
+    assert ffi_pose(parents,inv,keys,0,1,0.5f32,mut world,mut pal) == 1
+    assert ffi_skin(src,pal,mut dst) == 1
+    assert std.f32.abs(dst[0]-3.25f32) < 0.00001f32
+    assert std.f32.abs(dst[1]-0.75f32) < 0.00001f32
+    src[11] = 0.25f32
+    assert skin(src,pal,mut dst) == -2
+    src[11] = -1.0f32
+    assert skin(src,pal,mut dst) == -2
+    src[7] = 0.0f32
+    assert skin(src,pal,mut dst) == -4
+    parents[1] = 1
+    assert pose(parents,inv,keys,0,1,0.0f32,mut world,mut pal) == -3
+    parents[1] = 0
+    keys[6] = 0.0f32
+    assert pose(parents,inv,keys,0,1,0.0f32,mut world,mut pal) == -4
+    assert pose(parents,inv,keys,0,2,0.0f32,mut world,mut pal) == -2
+    let partial = [0.0f32;19]
+    assert pose(parents,inv,partial,0,0,0.0f32,mut world,mut pal) == -1
+}
+
+test "normalized input and two differently rounded endpoints give the same arc" {
+    let parents = [-1i32]
+    let inv = [0.0f32;12]
+    for i in 0u64..3u64 { inv[5*i] = 1.0f32 }
+    let q = [0.0f32;20]
+    for i in 7u64..10u64 { q[i] = 1.0f32; q[i+10] = 1.0f32 }
+    q[6] = 1.0f32
+    q[15] = 0.8660254f32
+    q[16] = 0.5f32
+    let world = [0.0f32;12]
+    let unit = [0.0f32;12]
+    let test_pose = [0.0f32;12]
+    // One quarter of 120 degrees is 30 degrees.
+    assert pose(parents,inv,q,0,1,0.25f32,mut world,mut unit)==1
+    assert std.f32.abs(unit[0]-0.8660254f32)<0.000001f32
+    assert std.f32.abs(unit[4]-0.5f32)<0.000001f32
+    for factor in [1.00004f32,0.99996f32] {
+        q[6] = 1.00004f32
+        q[15] = 0.8660254f32*factor
+        q[16] = 0.5f32*factor
+        assert pose(parents,inv,q,0,1,0.25f32,mut world,mut test_pose)==1
+        for i in 0u64..12u64 { assert std.f32.abs(unit[i]-test_pose[i])<0.000001f32 }
+    }
+    q[7] = 0.01f32
+    assert pose(parents,inv,q,0,1,0.25f32,mut world,mut test_pose)==-5
+}
+
+test "preserve translation endpoints and opposite finite extremes" {
+    let parent=[-1i32]
+    let inv=[1.0f32,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0]
+    let keys=[16777216.0f32,3.0e38,0.0, 0.0,0.0,0.0,1.0, 1.0,1.0,1.0,
+              0.25,-3.0e38,0.0, 0.0,0.0,0.0,1.0, 1.0,1.0,1.0]
+    let world=[0.0f32;12]
+    let pal=[0.0f32;12]
+    for t in [0.0f32,0.5f32,1.0f32] {
+        assert pose(parent,inv,keys,0,1,t,mut world,mut pal)==1
+        if t==0.0f32 { assert pal[3]==keys[0] && pal[7]==keys[1] }
+        if t==0.5f32 { assert pal[7]==0.0f32 }
+        if t==1.0f32 { assert pal[3]==keys[10] && pal[7]==keys[11] }
+    }
+}
