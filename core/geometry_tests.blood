@@ -1,0 +1,46 @@
+namespace core
+
+test "core: all byte levels round trip through linear light" {
+    assert std.f32.abs(to_linear(0.5)? - 0.21404114) < 0.000001
+    for i in 0..256 {
+        let x = to_linear(i.to_f32()/255.0)?
+        assert (to_srgb(x)?*255.0 + 0.5).to_u64() == i
+    }
+}
+
+test "core: scale, quarter turn about Z, translation and inverse" {
+    let s: [f32; 12] = [2.0,0.0,0.0,0.0, 0.0,3.0,0.0,0.0, 0.0,0.0,0.5,0.0]
+    let r: [f32; 12] = [0.0,-1.0,0.0,0.0, 1.0,0.0,0.0,0.0, 0.0,0.0,1.0,0.0]
+    let t: [f32; 12] = [1.0,0.0,0.0,4.0, 0.0,1.0,0.0,-5.0, 0.0,0.0,1.0,6.0]
+    // Forward: (4-3y, 2x-5, z/2+6). Reverse: ((y+5)/2, (4-x)/3, 2z-12).
+    let forward: [f32; 12] = [0.0,-3.0,0.0,4.0, 2.0,0.0,0.0,-5.0, 0.0,0.0,0.5,6.0]
+    let reverse: [f32; 12] = [0.0,0.5,0.0,2.5, -1.0/3.0,0.0,0.0,4.0/3.0, 0.0,0.0,2.0,-12.0]
+    let m = compose(t, compose(r, s))
+    let inv = inverse(m)?
+    for i in 0..12 {
+        assert std.f32.abs(m[i]-forward[i]) <= 0.000001
+        assert std.f32.abs(inv[i]-reverse[i]) <= 0.000001
+    }
+    let p = point(m, v3(1.0, 2.0, 3.0))
+    assert p.x == -2.0 && p.y == -3.0 && p.z == 7.5
+    let delta = point(inv, p).sub(v3(1.0, 2.0, 3.0))
+    assert delta.dot(delta) <= 0.000000000001
+}
+
+test "core: cross product has right handed orientation" {
+    let a = v3(1.0, 2.0, 3.0)
+    let b = v3(2.0, 3.0, -1.0)
+    let normal = a.cross(b)
+    assert normal.x == -11.0 && normal.y == 7.0 && normal.z == -1.0
+    assert normal.dot(a) == 0.0 && normal.dot(b) == 0.0
+    assert a.add(b).scale(2.0).z == 4.0
+}
+
+test "core: invalid channels and singular matrices fail explicitly" {
+    let m: [f32; 12] = [0.0; 12]
+    try { inverse(m)?; assert false } catch { e => assert e.code == "singular" && e.at == "matrix" }
+    for x in [std.f32.NAN, -0.1, 1.1] {
+        try { to_linear(x)?; assert false } catch { e => assert e.code == "bad_channel" && e.at == "channel" }
+        try { to_srgb(x)?; assert false } catch { e => assert e.code == "bad_channel" && e.at == "channel" }
+    }
+}
