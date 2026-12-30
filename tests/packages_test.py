@@ -82,6 +82,10 @@ def main():
         put(repo, ENGINE)
         copied(ENGINE)
         assert not (home / "rig").exists()
+        # A former version left such a folder behind.
+        put(home, {"rig/deep/.DS_Store": ""})
+        copied(ENGINE)
+        assert not (home / "rig").exists()
 
         # A file becomes a folder of the same name, and a file again.
         put(repo, {"engine/kit": "file"})
@@ -126,8 +130,9 @@ def main():
         shutil.rmtree(home / "other")
         (shot / ".blood-engine.json").rename(shot / "aside")
         refused("engine/a.blood")
-        put(shot, {".blood-engine.json": "{"})
-        refused("engine/a.blood")
+        for spoiled in ("{", "[]", "null", '{"engine/a.blood": null}', '{"engine/a.blood": 1}'):
+            put(shot, {".blood-engine.json": spoiled})
+            refused("engine/a.blood")
         (shot / "aside").rename(shot / ".blood-engine.json")
         put(repo, ENGINE)
         copied(ENGINE)

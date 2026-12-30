@@ -10,7 +10,8 @@ logs="$(mktemp -d)"
 trap 'rm -rf "$logs"' EXIT
 engine_packages && ( engine_toolchain; "$BLOOD" check blood-engine/* ) || exit 1
 
-blood_test() ( engine_toolchain; "$BLOOD" test "$@" )
+# Several parts run at once, so on a slow machine a test may take a minute.
+blood_test() ( engine_toolchain; "$BLOOD" test --timeout 180 "$@" )
 tests_in() { # file
   local names=() name
   while IFS= read -r name; do names+=("$name"); done < <(awk -F'\t' -v file="$1" '$1 == file { print $2 }' "$logs/tests")

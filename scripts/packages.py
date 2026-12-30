@@ -58,13 +58,18 @@ def sources(repo):
     return files
 
 
+def remembered(record):
+    """The hashes that every written file may have. A record that is lost or spoiled knows nothing."""
+    try:
+        return {name: list(hashes) for name, hashes in json.loads(record.read_bytes()).items()}
+    except (FileNotFoundError, ValueError, AttributeError, TypeError):
+        return {}
+
+
 def copy(repo, root):
     files = sources(repo)
     home, record = root / FOLDER, root / RECORD
-    try:
-        known = json.loads(record.read_bytes())
-    except (FileNotFoundError, ValueError):
-        known = {}
+    known = remembered(record)
     have, strange = {}, []
     for path in sorted(home.rglob("*")):
         if path.name == ".DS_Store" or path.is_dir() and not path.is_symlink():
@@ -78,6 +83,15 @@ def copy(repo, root):
                    + ", ".join(strange[:8]) + (f" and {len(strange) - 8} more" if len(strange) > 8 else "")
                    + ". Move them into this repository, then delete that folder")
 
+    for name in have.keys() - files.keys():
+        (home / name).unlink()
+    # Every folder left is a package to the compiler, and Finder drops a file of its own into some.
+    for folder in sorted((p for p in home.rglob("*") if p.is_dir()), reverse=True):
+        rest = list(folder.iterdir())
+        if all(p.name == ".DS_Store" for p in rest):
+            for path in rest:
+                path.unlink()
+            folder.rmdir()
     new = {name: [digest(data)] for name, data in files.items()}
     if new == known and have.keys() == files.keys():
         return
@@ -90,15 +104,6 @@ def copy(repo, root):
     # Old and new both count until the end, so a run cut short leaves nothing that the next one refuses.
     both = {name: known.get(name, []) + new.get(name, []) for name in {*known, *new}}
     write(record, json.dumps(both).encode())
-    for name in have.keys() - files.keys():
-        (home / name).unlink()
-    # Every folder left is a package to the compiler, and Finder drops a file of its own into some.
-    for folder in sorted((p for p in home.rglob("*") if p.is_dir()), reverse=True):
-        rest = list(folder.iterdir())
-        if all(p.name == ".DS_Store" for p in rest):
-            for path in rest:
-                path.unlink()
-            folder.rmdir()
     for name, data in files.items():
         if have.get(name) not in new[name]:
             (home / name).parent.mkdir(parents=True, exist_ok=True)

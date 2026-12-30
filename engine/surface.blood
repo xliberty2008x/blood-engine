@@ -339,7 +339,7 @@ fn cover(p: [bloodshot.V3], gap: f32, mut out: Vec<bloodshot.V3>) {
 priv fn Surface.farthest_from(a: Surface, b: Surface) -> Farthest {
     let f = Farthest {}
     if a.nodes.len() == 0 { return f }
-    let gap = gap_for(a.nodes[0].hi.sub(a.nodes[0].lo).length())
+    let gap = gap_for(a.size())
     let points: Vec<bloodshot.V3> = []
     for t in 0..a.triangles() {
         let p = [a.corners[t * 3], a.corners[t * 3 + 1], a.corners[t * 3 + 2]]
@@ -351,17 +351,32 @@ priv fn Surface.farthest_from(a: Surface, b: Surface) -> Farthest {
     f
 }
 
-/// How far off a point may come out. A coordinate keeps seven digits, so this grows with the distance
-/// from the middle of the world.
-priv fn Surface.rounding(s: Surface) -> f32 {
-    if s.nodes.len() == 0 { return 0.0 }
-    (s.nodes[0].lo.length() + s.nodes[0].hi.length()) * 0.000001
+/// From one corner of the box around it to the other.
+priv fn Surface.size(s: Surface) -> f32 {
+    if s.nodes.len() == 0 { 0.0 } else { s.nodes[0].hi.sub(s.nodes[0].lo).length() }
+}
+
+/// The same surface, counted from `middle`. A coordinate keeps seven digits, which is too few for a
+/// small thing far from the middle of the world.
+priv fn Surface.around(s: Surface, middle: bloodshot.V3) -> Surface {
+    Surface {
+        corners: Vec.from_fn(s.corners.len(), |i| s.corners[i].sub(middle))
+        normals: s.normals.clone()
+        colors: s.colors.clone()
+        thin: s.thin.clone()
+        order: s.order.clone()
+        nodes: Vec.from_fn(s.nodes.len(), |i| -> Branch {
+            let n = s.nodes[i]
+            Branch { lo: n.lo.sub(middle), hi: n.hi.sub(middle), first: n.first, count: n.count, right: n.right }
+        })
+    }
 }
 
 priv fn Surface.drift(a: Surface, b: Surface, points: u64) -> Drift {
     let d = Drift { farthest: a.farthest_from(b) }
-    // What is farther off than anything has moved is another surface, however alike it looks.
-    let reach = d.farthest.distance * 2.0 + 0.0001 + a.rounding() + b.rounding()
+    // What is farther off than anything has moved is another surface, however alike it looks. The
+    // last term is what rounding does to a point of a surface as large as a field.
+    let reach = d.farthest.distance * 2.0 + 0.0001 + a.size() * 0.000001
     for p in a.spots(points) {
         let hit: Option<Hit> = b.nearest(p.at, p.normal, .Some(p.color))
         // When nothing there has a shade or a colour any more, both are as wrong as can be.
@@ -393,12 +408,15 @@ pub struct Change {
 /// Compare a surface with what was made of it, in both directions: what is gone, and what is new.
 pub fn Surface.change(before: Surface, after: Surface) -> Change {
     let points = std.num.clamp(before.triangles() / 8, 400, 4000)
-    let there = before.drift(after, points)
-    let here = after.drift(before, points)
+    let middle = bloodshot.v3(0.0, 0.0, 0.0)
+    if before.nodes.len() > 0 { middle = before.nodes[0].lo.add(before.nodes[0].hi).mul(0.5) }
+    let (old, new) = (before.around(middle), after.around(middle))
+    let there = old.drift(new, points)
+    let here = new.drift(old, points)
     let worst = if there.farthest.distance >= here.farthest.distance { there.farthest } else { here.farthest }
     Change {
         moved_mm: worst.distance.to_f64() * 1000.0
-        moved_at: worst.at
+        moved_at: worst.at.add(middle)
         turned_deg: std.num.max(there.turned_deg.share(0.95), here.turned_deg.share(0.95))
         painted_steps: std.num.max(there.painted_steps.share(0.99), here.painted_steps.share(0.99))
     }

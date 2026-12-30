@@ -64,9 +64,13 @@ macos() {
   fetch "$OIDN/oidn-2.5.1.arm64.macos.tar.gz" 98e0aca8e7ab69e9f4f0191582a500fd8b0d9085d68662f18ab6469e934a6efd "$TOOLS/oidn"
 }
 
+mkdir -p "$TOOLS"
+# Two at once would write into the same files. The lock lasts until this script ends.
+exec 9> "$WORK/setup.lock"
+if command -v flock >/dev/null; then flock 9; else python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'; fi
+
 if git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then "$REPO/scripts/hooks/install.sh"; fi
 
-mkdir -p "$TOOLS"
 case "$MACHINE" in
   "Linux x86_64") linux "$@" ;;
   "Darwin arm64") macos ;;
@@ -94,7 +98,7 @@ if [[ "$(cat "$ROOT/.engine-stamp" 2>/dev/null)" != "$stamp" ]]; then
   done
   unset GIT_INDEX_FILE
   git -C "$ROOT" checkout --no-overwrite-ignore -b "engine-$(date +%Y%m%d)-${commit:0:8}" "$commit" || {
-    echo "Bloodshot's working copy has unsaved work: commit it there, then run scripts/setup.sh again" >&2
+    echo "Bloodshot's working copy has unsaved work. Commit it there, or delete that copy if none of it is yours, then run scripts/setup.sh again" >&2
     exit 1
   }
   echo "$stamp" > "$ROOT/.engine-stamp"

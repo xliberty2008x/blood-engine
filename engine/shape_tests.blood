@@ -149,6 +149,8 @@ priv fn loose(corners: [bloodshot.V3], color: bloodshot.V3) -> Painted {
     p
 }
 
+priv fn moved(corners: [bloodshot.V3], by: bloodshot.V3) -> Vec<bloodshot.V3> { Vec.from_fn(corners.len(), |i| corners[i].add(by)) }
+
 test "engine: the middle of a triangle is looked at, whatever its size" {
     // 60 by 30 cm. The hole around the middle is two hundredths of that and lies between two rows.
     let big = [bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(0.6, 0.0, 0.0), bloodshot.v3(0.3, 0.295, 0.0)]
@@ -206,14 +208,21 @@ test "engine: a strip that lost its width has lost its colour too" {
     assert c.moved_mm < 0.5
     assert c.painted_steps > 254.0
     assert c.turned_deg > 179.0
-    // Nor does a red strip a metre away answer for it.
-    let far = loose([strip[0].add(bloodshot.v3(0.0, 1.0, 0.0)), strip[1].add(bloodshot.v3(0.0, 1.0, 0.0)), strip[2].add(bloodshot.v3(0.0, 1.0, 0.0))], RED)
-    let (before, after) = (loose(strip, RED), loose(thread, GREY))
-    before.append(far)
-    after.append(far)
-    let d = before.surface().change(after.surface())
-    assert d.moved_mm < 0.5
-    assert d.painted_steps > 254.0
+    // Nor does a red strip beside it answer for it, wherever the two stand.
+    for (x, aside) in [
+        (0.0f32, bloodshot.v3(0.0, 1.0, 0.0))
+        (0.0, bloodshot.v3(0.0, 0.0, 0.0015))
+        (256.0, bloodshot.v3(0.0, 0.0, 0.0015))
+    ] {
+        let to = bloodshot.v3(x, 0.0, 0.0)
+        let (before, after) = (loose(moved(strip, to), RED), loose(moved(thread, to), GREY))
+        let other = loose(moved(strip, to.add(aside)), RED)
+        before.append(other)
+        after.append(other)
+        let d = before.surface().change(after.surface())
+        assert d.moved_mm < 0.5
+        assert d.painted_steps > 254.0
+    }
 }
 
 test "engine: kilometres from the middle of the world nothing changes by itself" {
@@ -232,7 +241,9 @@ test "engine: a field is measured as soon as a floor" {
     }
     let field = [bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(0.0, 0.0, 500.0), bloodshot.v3(500.0, 0.0, 0.0)]
     let sunk = [field[0], field[1], bloodshot.v3(500.0, -0.003, 0.0)]
-    assert near(loose(field, GREY).surface().change(loose(sunk, GREY).surface()).moved_mm, 3.0, 0.01)
+    let c = loose(field, GREY).surface().change(loose(sunk, GREY).surface())
+    assert near(c.moved_mm, 3.0, 0.01)
+    assert near(c.moved_at.x.to_f64(), 500.0, 0.01)
 }
 
 test "engine: no place of a triangle is farther than a gap from one that is looked at" {
