@@ -1,0 +1,203 @@
+/// The audit reads a finished package back from disk and compares it with the scene it came from.
+/// It uses Bloodshot's glTF reader, not our writer, so a mistake in one does not hide in the other.
+namespace engine
+
+/// Roblox's published limits: one mesh, one EditableMesh, one uploaded file, one texture.
+const MESH_TRIANGLES: f64 = 20000.0
+const MESH_VERTICES: f64 = 60000.0
+const FILE_MB: f64 = 20.0
+const TEXTURE_PX: u64 = 1024
+
+/// A mesh as it came back from the package, in studs around `offset`.
+struct Loaded { node: str, mesh: bloodshot.Mesh3D, paint: Vec<bloodshot.V3>, offset: bloodshot.V3 }
+
+/// One measurement over all parts. Every part is held to the limit by itself: among a hundred
+/// good ones an average would hide a chair of the wrong colour.
+struct Held { name: str, limit: f64, value: f64 = 0.0, over: Vec<(f64, str)> = [] }
+
+priv fn Held.see(mut h: Held, value: f64, at: str) {
+    h.value = std.num.max(h.value, value)
+    if !(value <= h.limit) { h.over.push((value, at.clone())) }
+}
+
+const NAMED_PARTS: u64 = 12
+
+/// One row for the measure and one finding for every part over the limit, the first dozen by name.
+priv fn Held.tell(h: Held, mut r: Report) {
+    for i in 0..std.num.min(h.over.len(), NAMED_PARTS) {
+        r.error("limit", h.over[i].1, "${h.name} is ${h.over[i].0} here, the max is ${h.limit}")
+    }
+    if h.over.len() > NAMED_PARTS { r.error("limit", h.name, "${h.over.len() - NAMED_PARTS} more parts are over the limit") }
+    r.measures.push(Measure { name: h.name.clone(), value: h.value, limit: h.limit, rule: "max", ok: h.over.len() == 0 })
+}
+
+pub fn World.audit(w: World, d: SceneDoc, dir: str, mut r: Report)
+needs { std.sys.Fs, bloodshot.Host, ui.WindowHost } fails { bloodshot.Error, std.sys.IoError } {
+    let text = try { std.sys.Fs.read_text(std.path.join(dir, "package.json"))? } catch {
+        std.Malformed { .. } => { r.error("json", "package.json", "the file is not UTF-8"); return }
+        e => fail e
+    }
+    let doc = try { std.json.decode<PackageDoc>(text)? } catch {
+        bad => { r.error("json", bad.path() ?? "package.json", bad.format_in(text)); return }
+    }
+    if doc.format != PACKAGE_FORMAT { r.error("format", "package.json", "expected $PACKAGE_FORMAT, found ${doc.format}"); return }
+
+    let back: Vec<Loaded> = []
+    let biggest = 0u64
+    for name in doc.files {
+        let data = std.sys.Fs.read(std.path.join(dir, name))?
+        biggest = std.num.max(biggest, data.len())
+        let g = bloodshot.Geometry3D {}
+        for item in g.glb_scene(data)? {
+            let mesh = g.mesh(item.part.mesh)?
+            let paint: Vec<bloodshot.V3> = []
+            for p in g.mesh_paint(item.part.mesh)? { paint.push(p.tint) }
+            if paint.len() != mesh.positions.len() {
+                r.error("unpainted_mesh", item.name, "the mesh has no vertex colours, so it would be white")
+                continue
+            }
+            back.push(Loaded { node: item.name.clone(), mesh, paint, offset: item.world.origin })
+        }
+    }
+    r.at_most("file_mb", biggest.to_f64() / 1000000.0, FILE_MB)
+    let slots: Map<str, u64> = Map.new()
+    for i in 0..back.len() {
+        if slots.contains(back[i].node) { r.error("duplicate_node", back[i].node, "two meshes share this name") }
+        slots.insert(back[i].node.clone(), i)
+    }
+
+    let fullest = 0u64
+    let widest = 0u64
+    let total = 0u64
+    let misplaced = 0.0f64
+    let k = doc.studs_per_meter.to_f32()
+    for p in doc.pieces {
+        let .Some(i) = slots.get_cloned(p.node) else {
+            r.error("missing_node", p.node, "package.json names a mesh that no file holds")
+            continue
+        }
+        let n = back[i].mesh.indices.len() / 3
+        if n != p.triangles { r.error("wrong_count", p.node, "package.json says ${p.triangles} triangles, the file has $n") }
+        fullest = std.num.max(fullest, n)
+        widest = std.num.max(widest, back[i].mesh.positions.len())
+        total += n
+        let box = Bounds.of(back[i].mesh.positions)
+        let size = box.size()
+        let center = box.center().add(back[i].offset)
+        for a in 0u64..3 {
+            misplaced = std.num.max(misplaced, std.f32.abs(coord(size, a) - p.size[a]).to_f64())
+            misplaced = std.num.max(misplaced, std.f32.abs(coord(center, a) - p.center[a]).to_f64())
+        }
+    }
+    r.at_most("extra_meshes", back.len().to_f64() - doc.pieces.len().to_f64(), 0.0)
+    r.at_most("mesh_triangles", fullest.to_f64(), MESH_TRIANGLES)
+    r.at_most("mesh_vertices", widest.to_f64(), MESH_VERTICES)
+    r.at_most("place_error_studs", misplaced, 0.01)
+    if d.roblox.total_triangles > 0 { r.at_most("triangles", total.to_f64(), d.roblox.total_triangles.to_f64()) }
+    else { r.note("triangles", total.to_f64()) }
+
+    // The package states its own tolerance, so the scene must agree with it.
+    let allowed = if d.roblox.total_triangles > 0 { d.roblox.max_error_mm * COARSEST } else { d.roblox.max_error_mm }
+    r.at_most("simplified_mm", doc.simplified_mm, allowed)
+    w.compare(doc, back, slots, k, mut r)
+    for l in d.lights {
+        let found = false
+        for q in doc.lights {
+            if q.id != l.id || q.at.len() != 3 { continue }
+            found = true
+            for a in 0u64..3 {
+                if !(std.f64.abs(q.at[a] - l.at[a] * doc.studs_per_meter) <= 0.01) { r.error("moved_light", l.id, "it is not where the scene puts it"); break }
+            }
+        }
+        if !found { r.error("missing_light", l.id, "the package has no such light") }
+    }
+    for m in doc.materials { check_maps(m, dir, mut r)? }
+}
+
+/// Every source part against its own pieces, in both directions: what is gone, and what is new.
+priv fn World.compare(w: World, doc: PackageDoc, back: [Loaded], slots: Map<str, u64>, k: f32, mut r: Report) {
+    let mm = std.num.max(doc.simplified_mm, 0.05)
+    let moved = Held { name: "surface_mm_p99", limit: mm * 2.0 }
+    let peak = Held { name: "surface_mm_worst", limit: mm * 4.0 }
+    let lost = Held { name: "lost_share", limit: LOST_SHARE }
+    let turned = Held { name: "normal_deg_p95", limit: TURNED_DEG }
+    let painted = Held { name: "paint_steps_p99", limit: PAINTED_STEPS }
+    for part in w.parts {
+        let look = w.looks[part.look]
+        let before = Surface {}
+        let wanted: Vec<bloodshot.V3> = []
+        for c in part.color { wanted.push(look.paint(c)) }
+        before.add(part.mesh, wanted, bloodshot.v3(0.0, 0.0, 0.0), 1.0)
+        if before.triangles() == 0 { continue }
+        let after = Surface {}
+        for p in doc.pieces {
+            if p.part != part.id { continue }
+            if p.material != look.id { r.error("wrong_material", p.node, "expected ${look.id}, found ${p.material}") }
+            let .Some(i) = slots.get_cloned(p.node) else { continue }
+            after.add(back[i].mesh, back[i].paint, back[i].offset, 1.0 / k)
+        }
+        if after.triangles() == 0 { r.error("missing_part", part.id, "nothing in the package came from this part"); continue }
+        before.build()
+        after.build()
+        let c = before.change(after)
+        moved.see(c.moved_mm, part.id)
+        peak.see(c.worst_mm, "${part.id} at ${c.worst_at.x}, ${c.worst_at.y}, ${c.worst_at.z}")
+        lost.see(c.lost, part.id)
+        turned.see(c.turned_deg, part.id)
+        painted.see(c.painted_steps, part.id)
+    }
+    moved.tell(mut r)
+    peak.tell(mut r)
+    lost.tell(mut r)
+    turned.tell(mut r)
+    painted.tell(mut r)
+}
+
+/// Size and format of the maps, and whether the tile meets itself at the edges.
+priv fn check_maps(m: SurfaceDoc, dir: str, mut r: Report) needs { std.sys.Fs, bloodshot.Host, ui.WindowHost } fails { bloodshot.Error, std.sys.IoError } {
+    if !(m.studs_per_tile > 0.0) { r.error("bad_value", m.id, "studs_per_tile must be above zero") }
+    let rows = [
+        (m.color_map.clone(), 2u8), (m.normal_map.clone(), 2u8), (m.roughness_map.clone(), 0u8)
+        (m.metalness_map.clone(), 0u8), (m.emissive_map.clone(), 0u8)
+    ]
+    for row in rows {
+        if row.0.len() == 0 { continue }
+        let path = std.path.join(dir, row.0)
+        let png = std.sys.Fs.read(path)?
+        if png.len() < 33 || png[1] != 'P' || png[25] != row.1 || png[24] != 8u8 {
+            r.error("bad_map", row.0, "not the 8-bit PNG kind that Roblox asks for")
+            continue
+        }
+        let wide = be32(png, 16)
+        let tall = be32(png, 20)
+        if wide == 0 || wide != tall || wide > TEXTURE_PX || (wide & (wide - 1)) != 0 {
+            r.error("bad_map", row.0, "$wide x $tall is not a square power of two up to $TEXTURE_PX")
+            continue
+        }
+        if row.1 == 2u8 { r.at_most("${m.id}.seam", seam(bloodshot.load_rgb_image(path)?), 3.0) }
+    }
+}
+
+priv fn be32(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 24u64) | (b[at + 1].to_u64() << 16u64) | (b[at + 2].to_u64() << 8u64) | b[at + 3].to_u64()
+}
+
+/// Step across the tile's edge divided by the usual step between neighbours. About 1 is seamless.
+priv fn seam(img: bloodshot.measure.RgbImage) -> f64 {
+    let w = img.width.to_u64()
+    let h = img.height.to_u64()
+    let edge = 0.0f64
+    let inside = 0.0f64
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0u64..3 {
+                let here = img.rgb[(y * w + x) * 3 + c].to_f64()
+                let right = std.f64.abs(img.rgb[(y * w + (x + 1) % w) * 3 + c].to_f64() - here)
+                let down = std.f64.abs(img.rgb[((y + 1) % h * w + x) * 3 + c].to_f64() - here)
+                if x + 1 == w { edge += right / h.to_f64() } else { inside += right / (h * (w - 1)).to_f64() }
+                if y + 1 == h { edge += down / w.to_f64() } else { inside += down / (w * (h - 1)).to_f64() }
+            }
+        }
+    }
+    if inside > 0.01 { edge / inside } else { edge }
+}

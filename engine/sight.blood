@@ -1,0 +1,112 @@
+/// Can the cameras see, and does the light get out? A camera inside a cupboard gives a black frame
+/// after minutes of work. This says so within a second and names the cupboard.
+namespace engine
+
+/// A ray and the nearest thing it met.
+@derive(Copy)
+priv struct Probe { dir: bloodshot.V3, first: f32, part: u64 }
+
+/// Distance along `dir` to a triangle, seen from either side (Möller and Trumbore).
+priv fn ray_triangle(eye: bloodshot.V3, dir: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3) -> Option<f32> {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let p = dir.cross(ac)
+    let det = ab.dot(p)
+    if det == 0.0 { return .None }
+    let from = eye.sub(a)
+    let u = from.dot(p) / det
+    if !(u >= 0.0 && u <= 1.0) { return .None }
+    let q = from.cross(ab)
+    let v = dir.dot(q) / det
+    if !(v >= 0.0 && u + v <= 1.0) { return .None }
+    let t = ac.dot(q) / det
+    if t > 0.0 { .Some(t) } else { .None }
+}
+
+priv fn Bounds.touches(a: Bounds, b: Bounds) -> bool {
+    a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y && a.lo.z <= b.hi.z && a.hi.z >= b.lo.z
+}
+
+/// Follow every ray from `eye`, starting `skip` metres out and ending at `reach`. Glass and lit
+/// bulbs let light through.
+priv fn World.probe(w: World, eye: bloodshot.V3, skip: f32, reach: f32, mut rays: Vec<Probe>) {
+    let arm = bloodshot.v3(reach, reach, reach)
+    let near = Bounds { lo: eye.sub(arm), hi: eye.add(arm) }
+    for n in 0..w.parts.len() {
+        let look = w.looks[w.parts[n].look]
+        if look.clear() > 0.0 || look.glow > 0.0 { continue }
+        let m = w.parts[n].mesh
+        if !Bounds.of(m.positions).touches(near) { continue }
+        for t in 0..m.indices.len() / 3 {
+            let a = m.positions[m.indices[t * 3].to_u64()]
+            let b = m.positions[m.indices[t * 3 + 1].to_u64()]
+            let c = m.positions[m.indices[t * 3 + 2].to_u64()]
+            if !(Bounds { lo: a.min(b).min(c), hi: a.max(b).max(c) }).touches(near) { continue }
+            for ray in mut rays {
+                if ray_triangle(eye, ray.dir, a, b, c) is .Some(d) && d > skip && d < ray.first { ray.first = d; ray.part = n }
+            }
+        }
+    }
+}
+
+/// Share of the rays that end within `reach`, and the part that stops most of them.
+priv fn World.blocked(w: World, rays: [Probe], reach: f32) -> (f64, str) {
+    let hits: Vec<u64> = Vec.filled(w.parts.len(), 0)
+    let all = 0u64
+    let top = 0u64
+    for ray in rays {
+        if !(ray.first < reach) { continue }
+        all += 1
+        hits[ray.part] += 1
+        if hits[ray.part] > hits[top] { top = ray.part }
+    }
+    let name = if all > 0 { w.parts[top].id.clone() } else { "" }
+    (all.to_f64() / std.num.max(rays.len(), 1).to_f64(), name)
+}
+
+pub fn World.check_sight(w: World, d: SceneDoc, mut r: Report) {
+    let aspect = d.render.width.to_f32() / d.render.height.to_f32()
+    for i in 0..d.cameras.len() {
+        let c = d.cameras[i]
+        let lens = c.lens()
+        let far = lens.target.sub(lens.eye).length()
+        if !(far > 0.0) { r.error("camera_blind", "cameras[$i]", "camera ${c.id} looks at its own place"); continue }
+        // Something this near and this wide is an obstacle, not the subject.
+        let reach = far * 0.1
+        let forward = lens.target.sub(lens.eye).unit()
+        let level = bloodshot.v3(-forward.z, 0.0, forward.x)
+        let right = if level.length() > 0.000001 { level.unit() } else { bloodshot.v3(1.0, 0.0, 0.0) }
+        let up = right.cross(forward)
+        let half = std.f32.tan(lens.fov_y_deg * std.f32.PI / 360.0)
+        let rays: Vec<Probe> = []
+        for y in 0u64..9 {
+            for x in 0u64..16 {
+                let u = ((x.to_f32() + 0.5) / 8.0 - 1.0) * half * aspect
+                let v = (1.0 - (y.to_f32() + 0.5) / 4.5) * half
+                rays.push(Probe { dir: forward.add(right.mul(u)).add(up.mul(v)).unit(), first: 1.0e30, part: 0 })
+            }
+        }
+        w.probe(lens.eye, 0.0, reach, mut rays)
+        let (share, name) = w.blocked(rays, reach)
+        if share > 0.5 {
+            r.error("camera_blind", "cameras[$i]", "part $name covers most of what camera ${c.id} sees; move the eye")
+        }
+    }
+    for i in 0..d.lights.len() {
+        let l = d.lights[i]
+        let .Point { radius } = l.kind else { continue }
+        let at = vec3(l.at) ?? bloodshot.v3(0.0, 0.0, 0.0)
+        let rays: Vec<Probe> = []
+        for k in 0u64..64 {
+            let y = 1.0 - (k.to_f32() + 0.5) / 32.0
+            let ring = std.f32.sqrt(1.0 - y * y)
+            let a = k.to_f32() * 2.3999632
+            rays.push(Probe { dir: bloodshot.v3(ring * std.f32.cos(a), y, ring * std.f32.sin(a)), first: 1.0e30, part: 0 })
+        }
+        // The light leaves from the surface of its ball: a wire inside the ball hides nothing.
+        let reach = radius.to_f32() + 0.15
+        w.probe(at, radius.to_f32(), reach, mut rays)
+        let (share, name) = w.blocked(rays, reach)
+        if share > 0.98 { r.error("light_shut_in", "lights[$i]", "part $name closes light ${l.id} in on every side") }
+    }
+}

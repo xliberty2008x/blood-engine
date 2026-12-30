@@ -1,0 +1,105 @@
+/// Texture files for one look, in the exact form that Roblox documents: 24-bit colour and normal,
+/// 8-bit gray for the rest, OpenGL normals where byte 127 is zero.
+namespace engine
+
+pub struct MapFile {
+    /// `color`, `normal`, `roughness`, `metalness` or `emissive`.
+    pub kind: str
+    pub px: u64
+    pub png: Vec<u8>
+}
+
+const FLAT_PX: u64 = 64
+
+/// A constant map needs no detail, and a look without a tile is constant everywhere.
+pub fn Look.maps(l: Look) -> Vec<MapFile> {
+    let out: Vec<MapFile> = []
+    if l.px > 0 {
+        let rgb = Vec.with_capacity<u8>(l.texels.len() * 3)
+        for t in l.texels {
+            rgb.push(srgb8(t.color.x))
+            rgb.push(srgb8(t.color.y))
+            rgb.push(srgb8(t.color.z))
+        }
+        let n = l.px.to_u32()
+        out.push(MapFile { kind: "color", px: l.px, png: bloodshot.measure.encode_png_rgb(n, n, rgb) })
+        out.push(MapFile { kind: "normal", px: l.px, png: bloodshot.measure.encode_png_rgb(n, n, l.normals()) })
+    }
+    out.push(l.gray("roughness", l.roughness, |t| t.roughness))
+    if l.metallic > 0.0 { out.push(l.gray("metalness", l.metallic, |t| t.metallic)) }
+    if l.glow > 0.0 { out.push(MapFile { kind: "emissive", px: FLAT_PX, png: png_gray(FLAT_PX, Vec.filled(FLAT_PX * FLAT_PX, 255u8)) }) }
+    out
+}
+
+priv fn Look.gray(l: Look, kind: str, flat: f32, pick: |bloodshot.PbrSample3D| -> f32) -> MapFile {
+    let even = true
+    for t in l.texels { if byte(pick(t)) != byte(pick(l.texels[0])) { even = false; break } }
+    if even {
+        let v = byte(if l.px > 0 { pick(l.texels[0]) } else { flat })
+        return MapFile { kind: kind.clone(), px: FLAT_PX, png: png_gray(FLAT_PX, Vec.filled(FLAT_PX * FLAT_PX, v)) }
+    }
+    let gray = Vec.with_capacity<u8>(l.texels.len())
+    for t in l.texels { gray.push(byte(pick(t))) }
+    MapFile { kind: kind.clone(), px: l.px, png: png_gray(l.px, gray) }
+}
+
+/// Slopes of the relief, wrapped at the edges so that the tile repeats without a seam.
+priv fn Look.normals(l: Look) -> Vec<u8> {
+    let n = l.px
+    let scale = 0.5 * n.to_f32() / l.tile_m
+    let rgb = Vec.with_capacity<u8>(n * n * 3)
+    for y in 0..n {
+        for x in 0..n {
+            let left = l.texels[y * n + (x + n - 1) % n].height_m
+            let right = l.texels[y * n + (x + 1) % n].height_m
+            let up = l.texels[(y + n - 1) % n * n + x].height_m
+            let down = l.texels[(y + 1) % n * n + x].height_m
+            let v = bloodshot.v3((left - right) * scale, (down - up) * scale, 1.0).unit()
+            rgb.push(normal8(v.x))
+            rgb.push(normal8(v.y))
+            rgb.push(normal8(v.z))
+        }
+    }
+    rgb
+}
+
+priv fn normal8(x: f32) -> u8 { (std.f32.clamp(x, -1.0, 1.0) * 127.0 + 127.5).to_u8() }
+priv fn byte(x: f32) -> u8 { (std.f32.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// Linear light to an sRGB byte.
+pub fn srgb8(x: f32) -> u8 { byte(srgb(x)) }
+pub fn srgb(x: f32) -> f32 {
+    let c = std.f32.clamp(x, 0.0, 1.0)
+    if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }
+}
+
+/// 8-bit grayscale PNG. Each row stores differences to the row above, which suits smooth maps.
+pub fn png_gray(px: u64, gray: [u8]) -> Vec<u8> {
+    let raw = Vec.with_capacity<u8>(px * (px + 1))
+    for y in 0..px {
+        raw.push(if y == 0 { 0u8 } else { 2u8 })
+        for x in 0..px {
+            let v = gray[y * px + x]
+            raw.push(if y == 0 { v } else { v.wrapping_sub(gray[(y - 1) * px + x]) })
+        }
+    }
+    let head: Vec<u8> = []
+    head.push_u32_be(px.to_u32())
+    head.push_u32_be(px.to_u32())
+    for b in [8u8, 0u8, 0u8, 0u8, 0u8] { head.push(b) }
+    let out: Vec<u8> = []
+    for b in [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8] { out.push(b) }
+    png_chunk(mut out, "IHDR", head)
+    png_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(raw, 6u8))
+    png_chunk(mut out, "IEND", [])
+    out
+}
+
+priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let body: Vec<u8> = []
+    body.push_str(kind)
+    for b in data { body.push(b) }
+    out.append_copy(body)
+    out.push_u32_be(std.hash.crc32(body))
+}

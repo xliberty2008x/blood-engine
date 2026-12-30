@@ -1,6 +1,6 @@
 # Спринт 0 · Christmas Factory
 
-**Пауза до рішення власника.** Зараз доступні матеріали для оцінки. Строків, призначень і активних гілок задач немає.
+**Паузу знято 30 грудня 2026** [рішенням DEC-002](../decisions/DEC-002.md). Картки нижче лишаються переліком питань. На №3 це рішення вже відповідає, решта чекають своєї черги в [дорожній карті](../product/roadmap.md).
 
 [Епік №1](https://github.com/xliberty2008x/blood-engine/issues/1) · [Координація №2](https://github.com/xliberty2008x/blood-engine/issues/2) · [Усі картки спринту](https://github.com/xliberty2008x/blood-engine/issues?q=is%3Aissue%20label%3Achristmas-factory)
 

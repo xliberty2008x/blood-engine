@@ -1,0 +1,177 @@
+/// A small binary glTF writer for static painted meshes: positions, normals, one UV set, colour
+/// and indices. Bloodshot's own exporter is built for its renderer; this one is built for Studio.
+namespace engine
+
+/// One node with one mesh and one material. Coordinates are in the file's own unit.
+pub struct GlbPart {
+    pub name: str
+    pub mesh: bloodshot.Mesh3D
+    /// Linear colour per vertex.
+    pub paint: Vec<bloodshot.V3>
+    /// Where the node stands. The mesh is written relative to it.
+    pub center: bloodshot.V3
+    pub material: u64
+}
+
+pub struct GlbMaterial {
+    pub name: str
+    pub roughness: f32
+    pub metallic: f32
+}
+
+@derive(std.Json)
+struct Gltf {
+    asset: GltfAsset = GltfAsset {}
+    scene: u64 = 0
+    scenes: Vec<GltfScene>
+    nodes: Vec<GltfNode>
+    meshes: Vec<GltfMesh>
+    materials: Vec<GltfMaterial>
+    accessors: Vec<GltfAccessor>
+    @std.Json(rename: "bufferViews") views: Vec<GltfView>
+    buffers: Vec<GltfBuffer>
+}
+@derive(std.Json)
+struct GltfAsset { version: str = "2.0", generator: str = "blood-engine" }
+@derive(std.Json)
+struct GltfScene { nodes: Vec<u64> }
+@derive(std.Json)
+struct GltfNode { name: str, mesh: u64, translation: Vec<f32> }
+@derive(std.Json)
+struct GltfMesh { name: str, primitives: Vec<GltfPrimitive> }
+@derive(std.Json)
+struct GltfPrimitive { attributes: GltfAttributes, indices: u64, material: u64 }
+@derive(std.Json)
+struct GltfAttributes {
+    @std.Json(rename: "POSITION") position: u64
+    @std.Json(rename: "NORMAL") normal: u64
+    @std.Json(rename: "TEXCOORD_0") uv: u64
+    @std.Json(rename: "COLOR_0") color: u64
+}
+@derive(std.Json)
+struct GltfMaterial {
+    name: str
+    @std.Json(rename: "pbrMetallicRoughness") pbr: GltfPbr
+}
+@derive(std.Json)
+struct GltfPbr {
+    @std.Json(rename: "metallicFactor") metallic: f32
+    @std.Json(rename: "roughnessFactor") roughness: f32
+}
+@derive(std.Json)
+struct GltfAccessor {
+    @std.Json(rename: "bufferView") view: u64
+    @std.Json(rename: "componentType") component: u64
+    @std.Json(omit_empty) normalized: Option<bool>
+    count: u64
+    @std.Json(rename: "type") shape: str
+    @std.Json(omit_empty) min: Vec<f32> = []
+    @std.Json(omit_empty) max: Vec<f32> = []
+}
+@derive(std.Json)
+struct GltfView {
+    buffer: u64 = 0
+    @std.Json(rename: "byteOffset") offset: u64
+    @std.Json(rename: "byteLength") bytes: u64
+    target: u64
+}
+@derive(std.Json)
+struct GltfBuffer { @std.Json(rename: "byteLength") bytes: u64 }
+
+const VERTEX_BUFFER: u64 = 34962
+const INDEX_BUFFER: u64 = 34963
+const FLOAT: u64 = 5126
+const USHORT: u64 = 5123
+const UINT: u64 = 5125
+
+/// Bytes that a part adds to the file, close enough to decide where one file ends.
+pub fn GlbPart.weight(p: GlbPart) -> u64 { p.mesh.positions.len() * 40 + p.mesh.indices.len() * 2 + 1200 }
+
+priv fn put_f32(mut bin: Vec<u8>, x: f32) { bin.push_u32_le(x.to_bits()) }
+
+priv fn Gltf.view(mut g: Gltf, bin: [u8], start: u64, target: u64) -> u64 {
+    g.views.push(GltfView { offset: start, bytes: bin.len() - start, target })
+    g.views.len() - 1
+}
+
+priv fn Gltf.accessor(mut g: Gltf, move a: GltfAccessor) -> u64 {
+    g.accessors.push(a)
+    g.accessors.len() - 1
+}
+
+pub fn write_glb(parts: [GlbPart], materials: [GlbMaterial]) -> Vec<u8> {
+    let g = Gltf { scenes: [], nodes: [], meshes: [], materials: [], accessors: [], views: [], buffers: [] }
+    let bin: Vec<u8> = []
+    let roots: Vec<u64> = []
+    for m in materials {
+        g.materials.push(GltfMaterial { name: m.name.clone(), pbr: GltfPbr { metallic: m.metallic, roughness: m.roughness } })
+    }
+    for i in 0..parts.len() {
+        let p = parts[i]
+        let n = p.mesh.positions.len()
+        let box = Bounds {}
+        let at = bin.len()
+        for v in p.mesh.positions {
+            let q = v.sub(p.center)
+            box = box.join(Bounds { lo: q, hi: q })
+            put_f32(mut bin, q.x); put_f32(mut bin, q.y); put_f32(mut bin, q.z)
+        }
+        let v0 = g.view(bin, at, VERTEX_BUFFER)
+        let position = g.accessor(GltfAccessor {
+            view: v0, component: FLOAT, count: n, shape: "VEC3", normalized: .None
+            min: [box.lo.x, box.lo.y, box.lo.z], max: [box.hi.x, box.hi.y, box.hi.z]
+        })
+        at = bin.len()
+        for v in p.mesh.normals {
+            let q = v.unit()
+            put_f32(mut bin, q.x); put_f32(mut bin, q.y); put_f32(mut bin, q.z)
+        }
+        let v1 = g.view(bin, at, VERTEX_BUFFER)
+        let normal = g.accessor(GltfAccessor { view: v1, component: FLOAT, count: n, shape: "VEC3", normalized: .None })
+        at = bin.len()
+        for uv in p.mesh.uvs { put_f32(mut bin, uv.u); put_f32(mut bin, uv.v) }
+        let v2 = g.view(bin, at, VERTEX_BUFFER)
+        let uv = g.accessor(GltfAccessor { view: v2, component: FLOAT, count: n, shape: "VEC2", normalized: .None })
+        at = bin.len()
+        // glTF colours are linear. Eight bits would band in the dark, so each channel gets sixteen.
+        for c in p.paint {
+            bin.push_u16_le(unit16(c.x).to_u16())
+            bin.push_u16_le(unit16(c.y).to_u16())
+            bin.push_u16_le(unit16(c.z).to_u16())
+            bin.push_u16_le(0xFFFFu16)
+        }
+        let v3 = g.view(bin, at, VERTEX_BUFFER)
+        let color = g.accessor(GltfAccessor { view: v3, component: USHORT, count: n, shape: "VEC4", normalized: .Some(true) })
+        at = bin.len()
+        let short = n <= 65535
+        for k in p.mesh.indices { if short { bin.push_u16_le(k.to_u16()) } else { bin.push_u32_le(k) } }
+        let v4 = g.view(bin, at, INDEX_BUFFER)
+        while bin.len() % 4 != 0 { bin.push(0u8) }
+        let indices = g.accessor(GltfAccessor {
+            view: v4, component: if short { USHORT } else { UINT }
+            count: p.mesh.indices.len(), shape: "SCALAR", normalized: .None
+        })
+        g.meshes.push(GltfMesh {
+            name: p.name.clone()
+            primitives: [GltfPrimitive { attributes: GltfAttributes { position, normal, uv, color }, indices, material: p.material }]
+        })
+        g.nodes.push(GltfNode { name: p.name.clone(), mesh: i, translation: [p.center.x, p.center.y, p.center.z] })
+        roots.push(i)
+    }
+    g.scenes.push(GltfScene { nodes: roots })
+    g.buffers.push(GltfBuffer { bytes: bin.len() })
+    let json: Vec<u8> = []
+    json.push_str(std.json.encode(g))
+    while json.len() % 4 != 0 { json.push(' ') }
+    let out = Vec.with_capacity<u8>(28 + json.len() + bin.len())
+    out.push_u32_le(0x46546C67u32)
+    out.push_u32_le(2u32)
+    out.push_u32_le((28 + json.len() + bin.len()).to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_u32_le(0x4E4F534Au32)
+    out.append_copy(json)
+    out.push_u32_le(bin.len().to_u32())
+    out.push_u32_le(0x004E4942u32)
+    out.append_copy(bin)
+    out
+}

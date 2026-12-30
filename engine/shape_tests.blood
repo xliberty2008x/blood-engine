@@ -1,0 +1,109 @@
+/// Measuring surfaces, and simplifying them without losing colour or shading.
+namespace engine
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+priv const GREY: bloodshot.V3 = bloodshot.V3 { x: 0.2, y: 0.2, z: 0.2 }
+priv const RED: bloodshot.V3 = bloodshot.V3 { x: 0.6, y: 0.05, z: 0.05 }
+
+/// A ball of `steps` rings, red above the middle and grey below.
+priv fn two_tone(steps: u64) -> Painted {
+    let m = bloodshot.Mesh3D.sphere(0.1, steps)
+    let p = Painted {}
+    for t in 0..m.indices.len() / 3 {
+        let i = [m.indices[t * 3].to_u64(), m.indices[t * 3 + 1].to_u64(), m.indices[t * 3 + 2].to_u64()]
+        let mid = m.positions[i[0]].y + m.positions[i[1]].y + m.positions[i[2]].y
+        for k in i { p.mesh.indices.push(p.vertex(m.positions[k], m.normals[k], if mid > 0.0 { RED } else { GREY })) }
+    }
+    p
+}
+
+priv fn quad(a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, d: bloodshot.V3, color: bloodshot.V3) -> Painted {
+    let n = b.sub(a).cross(c.sub(a)).unit()
+    let p = Painted {}
+    let i = [p.vertex(a, n, color), p.vertex(b, n, color), p.vertex(c, n, color), p.vertex(d, n, color)]
+    for k in [0u64, 1, 2, 0, 2, 3] { p.mesh.indices.push(i[k]) }
+    p
+}
+
+test "engine: a long thin triangle is measured to a hundredth of a millimetre" {
+    // The edge of a tall shelf: 8 m long and 3 cm high. 32-bit products lose such points.
+    let p = quad(bloodshot.v3(0.0, 3.1, 0.0), bloodshot.v3(0.0, 3.1, 8.0), bloodshot.v3(0.0, 3.13, 8.0), bloodshot.v3(0.0, 3.13, 0.0), GREY)
+    let s = p.surface()
+    for i in 0u64..400 {
+        let z = 0.01 + i.to_f32() * 0.01993
+        for y in [3.1001f32, 3.1073, 3.1211, 3.1299] {
+            let hit: Option<Hit> = s.nearest(bloodshot.v3(0.0, y, z), p.mesh.normals[0], GREY)
+            let .Some(h) = hit else { assert false; return }
+            assert h.distance < 0.00001
+        }
+    }
+}
+
+test "engine: the far side of thin cloth does not answer for the near side" {
+    let s = Surface {}
+    let up = quad(bloodshot.v3(0.0, 0.001, 1.0), bloodshot.v3(1.0, 0.001, 1.0), bloodshot.v3(1.0, 0.001, 0.0), bloodshot.v3(0.0, 0.001, 0.0), RED)
+    let down = quad(bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(1.0, 0.0, 1.0), bloodshot.v3(0.0, 0.0, 1.0), GREY)
+    s.add(up.mesh, up.color, bloodshot.v3(0.0, 0.0, 0.0), 1.0)
+    s.add(down.mesh, down.color, bloodshot.v3(0.0, 0.0, 0.0), 1.0)
+    s.build()
+    let hit: Option<Hit> = s.nearest(bloodshot.v3(0.5, 0.0, 0.5), bloodshot.v3(0.0, 1.0, 0.0), GREY)
+    let .Some(h) = hit else { assert false; return }
+    assert near(h.distance.to_f64(), 0.001, 0.0000001)
+    assert near(h.color.x.to_f64(), RED.x.to_f64(), 0.00001)
+}
+
+test "engine: of two surfaces in one place the one with the same colour answers" {
+    let s = Surface {}
+    for c in [RED, GREY] {
+        let q = quad(bloodshot.v3(0.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(0.0, 0.0, 0.0), c)
+        s.add(q.mesh, q.color, bloodshot.v3(0.0, 0.0, 0.0), 1.0)
+    }
+    s.build()
+    for c in [RED, GREY] {
+        let hit: Option<Hit> = s.nearest(bloodshot.v3(0.3, 0.0, 0.4), bloodshot.v3(0.0, 1.0, 0.0), c)
+        let .Some(h) = hit else { assert false; return }
+        assert near(h.color.x.to_f64(), c.x.to_f64(), 0.00001)
+    }
+}
+
+test "engine: simplifying keeps the shape, the shading and the colour edge" {
+    let ball = two_tone(5)
+    let out = ball.coarse(0.001, 40.0)
+    assert out.triangles() * 2 < ball.triangles()
+    assert out.color.len() == out.mesh.positions.len()
+    let c = ball.surface().change(out.surface())
+    assert c.worst_mm < 2.0
+    assert c.turned_deg < 12.0
+    assert c.painted_steps < 1.6
+    assert c.lost == 0.0
+    for v in out.color { assert v.x == RED.x || v.x == GREY.x }
+}
+
+test "engine: a colour too fine for the allowed error is left alone" {
+    // A red print 0.1 mm above grey paper. One millimetre of error could swap the two layers.
+    let p = Painted {}
+    for i in 0u64..12 {
+        for j in 0u64..12 {
+            let x = i.to_f32() * 0.004
+            let z = j.to_f32() * 0.004
+            let red = (i + j) % 2 == 0
+            let y: f32 = if red { 0.0001 } else { 0.0 }
+            p.append(quad(bloodshot.v3(x, y, z + 0.004), bloodshot.v3(x + 0.004, y, z + 0.004), bloodshot.v3(x + 0.004, y, z), bloodshot.v3(x, y, z), if red { RED } else { GREY }))
+        }
+    }
+    let c = p.surface().change(p.coarse(0.001, 40.0).surface())
+    assert c.painted_steps < 1.6
+    assert c.lost == 0.0
+}
+
+test "engine: cutting keeps every triangle and respects the limit" {
+    let ball = two_tone(4)
+    let pieces = ball.split(300)
+    let sum = 0u64
+    for p in pieces {
+        assert p.triangles() <= 300
+        assert p.color.len() == p.mesh.positions.len()
+        sum += p.triangles()
+    }
+    assert sum == ball.triangles()
+}

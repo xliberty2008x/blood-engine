@@ -1,0 +1,289 @@
+/// Measuring one surface against another. The audit uses it to say how far an exported mesh moved,
+/// turned and changed colour, in numbers and not by eye.
+namespace engine
+
+/// Triangles in one place, with a tree that finds the nearest one.
+pub struct Surface {
+    /// Three per triangle.
+    corners: Vec<bloodshot.V3> = []
+    normals: Vec<bloodshot.V3> = []
+    colors: Vec<bloodshot.V3> = []
+    order: Vec<u32> = []
+    nodes: Vec<Branch> = []
+}
+
+/// `count` triangles from `first` in `order`, or two children: the next node and `right`.
+@derive(Copy)
+priv struct Branch { lo: bloodshot.V3, hi: bloodshot.V3, first: u32, count: u32, right: u32 }
+
+@derive(Copy)
+pub struct Hit { pub distance: f32, pub normal: bloodshot.V3, pub color: bloodshot.V3 }
+
+@derive(Copy)
+pub struct Spot { pub at: bloodshot.V3, pub normal: bloodshot.V3, pub color: bloodshot.V3 }
+
+pub fn Surface.triangles(s: Surface) -> u64 { s.corners.len() / 3 }
+
+/// Add a mesh, moved by `offset` and scaled by `scale`. Triangles without an area are dropped.
+pub fn Surface.add(mut s: Surface, m: bloodshot.Mesh3D, color: [bloodshot.V3], offset: bloodshot.V3, scale: f32) {
+    for t in 0..m.indices.len() / 3 {
+        let i = [m.indices[t * 3].to_u64(), m.indices[t * 3 + 1].to_u64(), m.indices[t * 3 + 2].to_u64()]
+        let a = m.positions[i[0]].add(offset).mul(scale)
+        let b = m.positions[i[1]].add(offset).mul(scale)
+        let c = m.positions[i[2]].add(offset).mul(scale)
+        if !(b.sub(a).cross(c.sub(a)).length() > 0.0) { continue }
+        s.corners.push(a)
+        s.corners.push(b)
+        s.corners.push(c)
+        for k in i { s.normals.push(m.normals[k]); s.colors.push(color[k]) }
+    }
+}
+
+priv fn Surface.box(s: Surface, t: u32) -> Bounds {
+    let i = t.to_u64() * 3
+    Bounds.of(s.corners[i..i + 3])
+}
+
+/// Build the tree. Call it after the last `add`.
+pub fn Surface.build(mut s: Surface) {
+    s.nodes.clear()
+    s.order = Vec.from_fn(s.triangles(), |i| i.to_u32())
+    if s.triangles() == 0 { return }
+    s.grow(0, s.triangles())
+}
+
+priv fn Surface.grow(mut s: Surface, from: u64, to: u64) {
+    let all = Bounds {}
+    let mid = Bounds {}
+    for i in from..to {
+        let b = s.box(s.order[i])
+        all = all.join(b)
+        let c = b.center()
+        mid = mid.join(Bounds { lo: c, hi: c })
+    }
+    let me = s.nodes.len()
+    s.nodes.push(Branch { lo: all.lo, hi: all.hi, first: from.to_u32(), count: (to - from).to_u32(), right: 0u32 })
+    if to - from <= 4 { return }
+    let size = mid.size()
+    let axis = if size.x >= size.y && size.x >= size.z { 0u64 } else if size.y >= size.z { 1u64 } else { 2u64 }
+    let cut = coord(mid.center(), axis)
+    let i = from
+    let j = to
+    while i < j {
+        if coord(s.box(s.order[i]).center(), axis) < cut { i += 1; continue }
+        j -= 1
+        let swap = s.order[i]
+        s.order[i] = s.order[j]
+        s.order[j] = swap
+    }
+    // Every centre in one place: halve the list instead.
+    if i == from || i == to { i = from + (to - from) / 2 }
+    s.grow(from, i)
+    s.nodes[me].count = 0u32
+    s.nodes[me].right = s.nodes.len().to_u32()
+    s.grow(i, to)
+}
+
+priv fn gap2(b: Branch, p: bloodshot.V3) -> f32 {
+    let x = std.num.max(0.0, std.num.max(b.lo.x - p.x, p.x - b.hi.x))
+    let y = std.num.max(0.0, std.num.max(b.lo.y - p.y, p.y - b.hi.y))
+    let z = std.num.max(0.0, std.num.max(b.lo.z - p.z, p.z - b.hi.z))
+    x * x + y * y + z * z
+}
+
+/// How much a full difference in colour counts against distance, in metres. It only decides
+/// between surfaces that lie on each other, such as a label on a bottle.
+const COLOR_REACH: f32 = 0.00002
+
+/// The nearest point that faces the same way as `normal`. Thin cloth has two sides a millimetre
+/// apart, and the far side must not answer for the near one.
+pub fn Surface.nearest(s: Surface, p: bloodshot.V3, normal: bloodshot.V3, color: bloodshot.V3) -> Option<Hit> {
+    // Kept as distance plus the colour's share, squared, so that branches compare without a root.
+    let best = 1.0e30f32
+    let distance = 0.0f32
+    let tri = 0u64
+    let bary = bloodshot.v3(0.0, 0.0, 0.0)
+    let stack: Vec<(u32, f32)> = []
+    if s.nodes.len() > 0 { stack.push((0u32, gap2(s.nodes[0], p))) }
+    while stack.len() > 0 {
+        let (id, gap) = stack.pop() ?? (0u32, 1.0e30f32)
+        if gap >= best { continue }
+        let n = s.nodes[id.to_u64()]
+        if n.count == 0u32 {
+            let near = id + 1u32
+            let far = n.right
+            let gn = gap2(s.nodes[near.to_u64()], p)
+            let gf = gap2(s.nodes[far.to_u64()], p)
+            if gn <= gf { stack.push((far, gf)); stack.push((near, gn)) }
+            else { stack.push((near, gn)); stack.push((far, gf)) }
+            continue
+        }
+        for k in n.first.to_u64()..n.first.to_u64() + n.count.to_u64() {
+            let t = s.order[k].to_u64() * 3
+            let a = s.corners[t]
+            let b = s.corners[t + 1]
+            let c = s.corners[t + 2]
+            if b.sub(a).cross(c.sub(a)).dot(normal) <= 0.0 { continue }
+            let w = closest_on_triangle(p, a, b, c)
+            let q = a.mul(w.x).add(b.mul(w.y)).add(c.mul(w.z))
+            let d = q.sub(p).length()
+            let far = d + s.blend(s.colors, t, w).sub(color).length() * COLOR_REACH
+            if far * far < best { best = far * far; distance = d; tri = t; bary = w }
+        }
+    }
+    if best >= 1.0e29 { return .None }
+    .Some(Hit { distance, normal: s.blend(s.normals, tri, bary).unit(), color: s.blend(s.colors, tri, bary) })
+}
+
+priv fn Surface.blend(s: Surface, v: [bloodshot.V3], t: u64, w: bloodshot.V3) -> bloodshot.V3 {
+    v[t].mul(w.x).add(v[t + 1].mul(w.y)).add(v[t + 2].mul(w.z))
+}
+
+// The products below cancel out on long thin triangles, such as the edge of a shelf. In 32 bits
+// that moved the answer by millimetres.
+priv fn dot64(a: bloodshot.V3, b: bloodshot.V3) -> f64 {
+    a.x.to_f64() * b.x.to_f64() + a.y.to_f64() * b.y.to_f64() + a.z.to_f64() * b.z.to_f64()
+}
+
+priv fn weights(a: f64, b: f64, c: f64) -> bloodshot.V3 { bloodshot.v3(a.to_f32(), b.to_f32(), c.to_f32()) }
+
+/// Weights of the corners at the point nearest to `p` (Ericson, Real-Time Collision Detection, 5.1.5).
+priv fn closest_on_triangle(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3) -> bloodshot.V3 {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let ap = p.sub(a)
+    let d1 = dot64(ab, ap)
+    let d2 = dot64(ac, ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return weights(1.0, 0.0, 0.0) }
+    let bp = p.sub(b)
+    let d3 = dot64(ab, bp)
+    let d4 = dot64(ac, bp)
+    if d3 >= 0.0 && d4 <= d3 { return weights(0.0, 1.0, 0.0) }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3)
+        return weights(1.0 - v, v, 0.0)
+    }
+    let cp = p.sub(c)
+    let d5 = dot64(ab, cp)
+    let d6 = dot64(ac, cp)
+    if d6 >= 0.0 && d5 <= d6 { return weights(0.0, 0.0, 1.0) }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6)
+        return weights(1.0 - w, 0.0, w)
+    }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+        return weights(0.0, 1.0 - w, w)
+    }
+    let whole = va + vb + vc
+    if !(whole > 0.0) { return weights(1.0, 0.0, 0.0) }
+    weights(1.0 - (vb + vc) / whole, vb / whole, vc / whole)
+}
+
+/// `n` points spread evenly over the area. The same surface always gives the same points.
+pub fn Surface.spots(s: Surface, n: u64) -> Vec<Spot> {
+    let out: Vec<Spot> = Vec.with_capacity(n)
+    if s.triangles() == 0 || n == 0 { return out }
+    let edge: Vec<f64> = Vec.with_capacity(s.triangles())
+    let sum = 0.0f64
+    for t in 0..s.triangles() {
+        let a = s.corners[t * 3]
+        sum += s.corners[t * 3 + 1].sub(a).cross(s.corners[t * 3 + 2].sub(a)).length().to_f64()
+        edge.push(sum)
+    }
+    let t = 0u64
+    for i in 0..n {
+        let want = (i.to_f64() + 0.5) / n.to_f64() * sum
+        while t + 1 < edge.len() && edge[t] < want { t += 1 }
+        let u = frac(0.5 + i.to_f64() * 0.7548776662466927)
+        let v = frac(0.5 + i.to_f64() * 0.5698402909980532)
+        if u + v > 1.0 { u = 1.0 - u; v = 1.0 - v }
+        let w = bloodshot.v3((1.0 - u - v).to_f32(), u.to_f32(), v.to_f32())
+        let a = s.corners[t * 3]
+        let face = s.corners[t * 3 + 1].sub(a).cross(s.corners[t * 3 + 2].sub(a)).unit()
+        let soft = s.blend(s.normals, t * 3, w)
+        let normal = if soft.dot(face) > 0.0 { soft.unit() } else { face }
+        out.push(Spot { at: s.blend(s.corners, t * 3, w), normal, color: s.blend(s.colors, t * 3, w) })
+    }
+    out
+}
+
+priv fn frac(x: f64) -> f64 { x - std.f64.floor(x) }
+
+/// Measured differences, asked for by share: 0.99 gives the value that 99 of 100 stay under.
+pub struct Spread { values: Vec<f32> = [] }
+pub fn Spread.push(mut s: Spread, x: f32) { s.values.push(x) }
+pub fn Spread.share(s: Spread, share: f64) -> f64 {
+    if s.values.len() == 0 { return 0.0 }
+    let v = s.values.clone()
+    v.sort_by(|a, b| -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    let i = (share * (v.len() - 1).to_f64() + 0.5).to_u64()
+    v[std.num.min(i, v.len() - 1)].to_f64()
+}
+
+/// How `b` differs from `a`, seen from points on `a`.
+priv struct Drift {
+    moved_mm: Spread = Spread {}
+    turned_deg: Spread = Spread {}
+    /// Largest channel difference in 8-bit sRGB steps.
+    painted_steps: Spread = Spread {}
+    /// Points of `a` with no surface of `b` within a hand's width.
+    lost: u64 = 0
+    worst_mm: f32 = 0.0
+    worst_at: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+priv fn Surface.drift(a: Surface, b: Surface, points: u64) -> Drift {
+    let d = Drift {}
+    for p in a.spots(points) {
+        let hit: Option<Hit> = b.nearest(p.at, p.normal, p.color)
+        if hit is .Some(h) && h.distance < 0.1 {
+            d.moved_mm.push(h.distance * 1000.0)
+            if h.distance * 1000.0 > d.worst_mm { d.worst_mm = h.distance * 1000.0; d.worst_at = p.at }
+            d.turned_deg.push(std.f32.acos(std.f32.clamp(h.normal.dot(p.normal), -1.0, 1.0)) * (180.0 / std.f32.PI))
+            let e = std.num.max(step(h.color.x, p.color.x), std.num.max(step(h.color.y, p.color.y), step(h.color.z, p.color.z)))
+            d.painted_steps.push(e)
+        } else { d.lost += 1 }
+    }
+    d
+}
+
+/// What became of a surface, in five numbers. The exporter steers by them and the audit judges by
+/// them, each on its own data.
+@derive(Copy)
+pub struct Change {
+    /// 99 of 100 points moved less than this.
+    pub moved_mm: f64
+    pub worst_mm: f64
+    pub worst_at: bloodshot.V3
+    /// Share of points left without a surface, or with one that was not there before.
+    pub lost: f64
+    /// 95 of 100 points turned less than this.
+    pub turned_deg: f64
+    /// 99 of 100 points changed colour by less than this many 8-bit steps.
+    pub painted_steps: f64
+}
+
+/// Compare a surface with what was made of it, in both directions: what is gone, and what is new.
+pub fn Surface.change(before: Surface, after: Surface) -> Change {
+    let points = std.num.clamp(before.triangles() / 8, 400, 4000)
+    let there = before.drift(after, points)
+    let here = after.drift(before, points)
+    Change {
+        moved_mm: std.num.max(there.moved_mm.share(0.99), here.moved_mm.share(0.99))
+        worst_mm: std.num.max(there.worst_mm, here.worst_mm).to_f64()
+        worst_at: if there.worst_mm >= here.worst_mm { there.worst_at } else { here.worst_at }
+        lost: std.num.max(there.lost, here.lost).to_f64() / points.to_f64()
+        turned_deg: there.turned_deg.share(0.95), painted_steps: there.painted_steps.share(0.99)
+    }
+}
+
+/// How far a part may differ from its source, whatever the allowed error.
+pub const TURNED_DEG: f64 = 15.0
+pub const PAINTED_STEPS: f64 = 2.0
+pub const LOST_SHARE: f64 = 0.002
+
+priv fn step(a: f32, b: f32) -> f32 { std.f32.abs(srgb(a) - srgb(b)) * 255.0 }

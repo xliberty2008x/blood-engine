@@ -1,0 +1,310 @@
+/// The Roblox package: meshes cut to Studio's limits, tiles as PBR maps, one description and one
+/// Luau script that builds the scene in Studio and checks it there.
+///
+/// Colour lives in vertex paint and detail in a MaterialVariant, so a chair and a shelf share one
+/// oak tile and still have their own stain.
+namespace engine
+
+pub const PACKAGE_FORMAT: str = "blood.roblox/1"
+/// Studio refuses a larger file: 20 MB. Some room is left for its own overhead.
+const FILE_BYTES: u64 = 18000000
+/// Edges sharper than this stay sharp after simplification.
+const CREASE_DEG: f32 = 40.0
+const LIGHT_RANGE: f64 = 120.0
+/// A triangle budget may make the surface this many times coarser than the scene asked for.
+const COARSEST: f64 = 8.0
+
+@derive(std.Json)
+pub struct PackageDoc {
+    pub format: str
+    pub scene: str
+    pub studs_per_meter: f64
+    pub triangles: u64
+    /// How far simplification was allowed to move the surface.
+    pub simplified_mm: f64
+    pub files: Vec<str>
+    pub pieces: Vec<PieceDoc>
+    pub materials: Vec<SurfaceDoc>
+    pub lights: Vec<LampDoc>
+    pub cameras: Vec<ViewDoc>
+    pub set_lighting: bool
+    pub ambient: Vec<f64>
+}
+
+/// One MeshPart. Positions and sizes are in studs.
+@derive(std.Json)
+pub struct PieceDoc {
+    pub node: str
+    /// The source node or object. A large one becomes several pieces.
+    pub part: str
+    pub file: u64
+    pub material: str
+    pub triangles: u64
+    pub center: Vec<f32>
+    pub size: Vec<f32>
+    pub collision: str = "Default"
+}
+
+/// One MaterialVariant. An empty map name means that Roblox needs no texture there.
+@derive(std.Json)
+pub struct SurfaceDoc {
+    pub id: str
+    pub variant: str
+    pub base: str
+    pub studs_per_tile: f64
+    pub color_map: str = ""
+    pub normal_map: str = ""
+    pub roughness_map: str = ""
+    pub metalness_map: str = ""
+    pub emissive_map: str = ""
+    pub emissive_strength: f64 = 0.0
+    pub transparency: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct LampDoc {
+    pub id: str
+    pub class: str
+    pub at: Vec<f64>
+    pub target: Vec<f64>
+    pub size: Vec<f64>
+    /// sRGB, 0 to 1.
+    pub color: Vec<f64>
+    pub brightness: f64
+    pub range: f64
+}
+
+@derive(std.Json)
+pub struct ViewDoc { pub id: str, pub eye: Vec<f64>, pub target: Vec<f64>, pub fov_deg: f64 }
+
+/// A finished mesh for one MeshPart, still in world metres.
+struct Piece { node: str, part: str, look: u64, shape: Painted }
+
+pub fn World.export(w: World, d: SceneDoc, dir: str, mut r: Report)
+needs { std.sys.Fs } fails { std.sys.IoError } {
+    let maps_dir = std.path.join(dir, "maps")
+    std.sys.Fs.make_dir_all(maps_dir)?
+    let k = d.roblox.studs_per_meter
+    let (slim, error_mm) = w.simplified(d.roblox)
+    let pieces = w.cut(slim, d.roblox.mesh_triangles)
+    let doc = PackageDoc {
+        format: PACKAGE_FORMAT, scene: d.name.clone(), studs_per_meter: k, triangles: 0, simplified_mm: error_mm
+        files: [], pieces: [], materials: [], lights: [], cameras: [], set_lighting: d.roblox.set_lighting
+        ambient: ambient(d.render)
+    }
+
+    let materials: Vec<GlbMaterial> = []
+    for l in w.looks {
+        materials.push(GlbMaterial { name: l.id.clone(), roughness: l.roughness, metallic: l.metallic })
+        doc.materials.push(l.surface(d.name, k, maps_dir, mut r)?)
+    }
+    let batch: Vec<GlbPart> = []
+    let weight = 0u64
+    for p in pieces {
+        let part = p.studs(w.looks[p.look], k.to_f32())
+        if batch.len() > 0 && weight + part.weight() > FILE_BYTES {
+            flush(mut batch, materials, mut doc, dir, mut r)?
+            weight = 0
+        }
+        weight += part.weight()
+        let size = Bounds.of(part.mesh.positions).size()
+        doc.triangles += p.shape.triangles()
+        doc.pieces.push(PieceDoc {
+            node: p.node.clone(), part: p.part.clone(), file: doc.files.len(), material: w.looks[p.look].id.clone()
+            triangles: p.shape.triangles()
+            center: [part.center.x, part.center.y, part.center.z], size: [size.x, size.y, size.z]
+        })
+        batch.push(part)
+    }
+    flush(mut batch, materials, mut doc, dir, mut r)?
+
+    for l in d.lights { doc.lights.push(lamp(l, d.render.exposure, k)) }
+    for c in d.cameras {
+        doc.cameras.push(ViewDoc { id: c.id.clone(), eye: scaled(c.eye, k), target: scaled(c.target, k), fov_deg: c.fov_deg })
+    }
+    let text: Vec<u8> = []
+    text.push_str(std.json.encode(doc))
+    text.push('\n')
+    r.write(std.path.join(dir, "package.json"), text)?
+    let script: Vec<u8> = []
+    script.push_str(ASSEMBLE)
+    r.write(std.path.join(dir, "assemble.luau"), script)?
+}
+
+/// Simplify every part. When the scene has a triangle budget, the allowed error grows until it is
+/// met, but never past `COARSEST` times what the scene asked for.
+priv fn World.simplified(w: World, spec: RobloxDoc) -> (Vec<Painted>, f64) {
+    let mm = spec.max_error_mm
+    let shapes = w.slim_all(mm)
+    if spec.total_triangles == 0 { return (shapes, mm) }
+    while total(shapes) > spec.total_triangles && mm > 0.0 && mm * 1.5 <= spec.max_error_mm * COARSEST {
+        mm *= 1.5
+        shapes = w.slim_all(mm)
+    }
+    (shapes, mm)
+}
+
+priv fn total(shapes: [Painted]) -> u64 {
+    let n = 0u64
+    for s in shapes { n += s.triangles() }
+    n
+}
+
+priv fn World.slim_all(w: World, mm: f64) -> Vec<Painted> {
+    let out: Vec<Painted> = []
+    for p in w.parts { out.push(p.shape().coarse((mm * 0.001).to_f32(), CREASE_DEG)) }
+    out
+}
+
+pub fn Part.shape(p: Part) -> Painted {
+    let m = bloodshot.Mesh3D {}
+    m.positions = p.mesh.positions.clone()
+    m.normals = p.mesh.normals.clone()
+    m.uvs = p.mesh.uvs.clone()
+    m.indices = p.mesh.indices.clone()
+    Painted { mesh: m, color: p.color.clone() }
+}
+
+priv fn World.cut(w: World, shapes: [Painted], limit: u64) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for i in 0..shapes.len() {
+        if shapes[i].triangles() == 0 { continue }
+        for shape in shapes[i].split(limit) {
+            let node = "BE${digits(out.len() + 1, 5)}_${plain_name(w.parts[i].id)}"
+            out.push(Piece { node, part: w.parts[i].id.clone(), look: w.parts[i].look, shape: Painted { mesh: move shape.mesh, color: move shape.color } })
+        }
+    }
+    out
+}
+
+priv fn digits(n: u64, width: u64) -> str {
+    let s = "$n"
+    let out = std.bytes.Bytes.with_capacity(width)
+    for _ in s.len()..std.num.max(width, s.len()) { out.push_byte('0') }
+    out.push_str(s)
+    out.to_str() ?? s
+}
+
+/// Letters, digits and underscores, short enough for Studio's explorer.
+pub fn plain_name(id: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(40)
+    for i in 0..std.num.min(id.len(), 40) {
+        let b = id.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        out.push_byte(if ok { b } else { '_' })
+    }
+    out.to_str() ?? "part"
+}
+
+/// Scale to studs, centre on the bounding box as MeshPart does, and correct the paint for the tile.
+priv fn Piece.studs(p: Piece, look: Look, k: f32) -> GlbPart {
+    let m = bloodshot.Mesh3D {}
+    m.indices = p.shape.mesh.indices.clone()
+    m.normals = p.shape.mesh.normals.clone()
+    let box = Bounds {}
+    for v in p.shape.mesh.positions {
+        let q = v.mul(k)
+        m.positions.push(q)
+        box = box.join(Bounds { lo: q, hi: q })
+    }
+    let size = box.size()
+    let widest = std.num.max(size.x, std.num.max(size.y, std.num.max(size.z, 0.0001)))
+    let paint: Vec<bloodshot.V3> = []
+    for i in 0..m.positions.len() {
+        m.uvs.push(unit_uv(m.positions[i].sub(box.lo), m.normals[i], widest))
+        paint.push(look.paint(p.shape.color[i]))
+    }
+    GlbPart { name: p.node.clone(), mesh: m, paint, center: box.center(), material: p.look }
+}
+
+/// A MaterialVariant projects its own tile, so these UVs are only a valid fallback: seen from the
+/// side that the surface faces, scaled into 0 to 1 as Roblox asks.
+priv fn unit_uv(p: bloodshot.V3, n: bloodshot.V3, widest: f32) -> bloodshot.UV3D {
+    let ax = std.f32.abs(n.x)
+    let ay = std.f32.abs(n.y)
+    let az = std.f32.abs(n.z)
+    let (u, v) = if ay >= ax && ay >= az { (p.x, p.z) } else if ax >= az { (p.z, p.y) } else { (p.x, p.y) }
+    bloodshot.UV3D { u: std.f32.clamp(u / widest, 0.0, 1.0), v: std.f32.clamp(v / widest, 0.0, 1.0) }
+}
+
+priv fn flush(mut batch: Vec<GlbPart>, materials: [GlbMaterial], mut doc: PackageDoc, dir: str, mut r: Report)
+needs { std.sys.Fs } fails { std.sys.IoError } {
+    if batch.len() == 0 { return }
+    let name = "meshes_${digits(doc.files.len() + 1, 2)}.glb"
+    r.write(std.path.join(dir, name), write_glb(batch, materials))?
+    doc.files.push(name)
+    batch.clear()
+}
+
+/// Write the look's maps and describe its MaterialVariant. What Roblox cannot show is reported.
+priv fn Look.surface(l: Look, scene: str, k: f64, maps_dir: str, mut r: Report) -> SurfaceDoc
+needs { std.sys.Fs } fails { std.sys.IoError } {
+    let clear = l.clear() > 0.0
+    let s = SurfaceDoc {
+        id: l.id.clone(), variant: "${plain_name(scene)}_${plain_name(l.id)}", base: base_material(l)
+        studs_per_tile: l.tile_m.to_f64() * k, emissive_strength: l.glow.to_f64()
+        transparency: if clear { std.f64.round(l.clear().to_f64() * 80.0) / 100.0 } else { 0.0 }
+    }
+    let lost: Vec<str> = []
+    if l.finish.clearcoat > 0.0 { lost.push("clear coat") }
+    if l.finish.fuzz_weight > 0.0 { lost.push("cloth fuzz") }
+    if clear { lost.push("refraction") }
+    if lost.len() > 0 { r.warn("roblox_lossy", l.id, "Roblox materials have no ${std.text.join(lost, ", ")}") }
+    if clear { return s }
+    for m in l.maps() {
+        let name = "${plain_name(l.id)}_${m.kind}.png"
+        r.write(std.path.join(maps_dir, name), m.png.clone())?
+        let file = "maps/$name"
+        if m.kind == "color" { s.color_map = file }
+        else if m.kind == "normal" { s.normal_map = file }
+        else if m.kind == "roughness" { s.roughness_map = file }
+        else if m.kind == "metalness" { s.metalness_map = file }
+        else { s.emissive_map = file }
+    }
+    s
+}
+
+/// The base material gives footsteps, weight and the look on weak devices.
+priv fn base_material(l: Look) -> str {
+    if l.clear() > 0.0 { return "Glass" }
+    let by_family = [
+        ("wood", "Wood"), ("textile", "Fabric"), ("metal", "Metal"), ("stone", "Slate"), ("marble", "Marble")
+        ("plaster", "Plaster"), ("leather", "Leather"), ("glass", "Glass"), ("elastomer", "Rubber"), ("ceramic", "CeramicTiles")
+    ]
+    for row in by_family { if row.0 == l.family { return row.1.clone() } }
+    if l.metallic > 0.5 { "Metal" } else { "SmoothPlastic" }
+}
+
+priv fn scaled(v: [f64], k: f64) -> Vec<f64> { [v[0] * k, v[1] * k, v[2] * k] }
+
+priv fn ambient(o: RenderDoc) -> Vec<f64> {
+    let c = color(o.ambient) ?? bloodshot.v3(0.0, 0.0, 0.0)
+    let p = (o.ambient_power * o.exposure).to_f32()
+    [srgb(c.x * p).to_f64(), srgb(c.y * p).to_f64(), srgb(c.z * p).to_f64()]
+}
+
+/// Roblox does not document its light units. This keeps the balance between lights and gives a
+/// white wall one metre away the same value as in the traced frame; Studio must confirm it.
+priv fn lamp(l: LightDoc, exposure: f64, k: f64) -> LampDoc {
+    let c = color(l.color) ?? bloodshot.v3(1.0, 1.0, 1.0)
+    let tint: Vec<f64> = [srgb(c.x).to_f64(), srgb(c.y).to_f64(), srgb(c.z).to_f64()]
+    let pi = std.f64.PI
+    let class = "PointLight"
+    let target = scaled(l.at, k)
+    let size: Vec<f64> = [0.0, 0.0]
+    let at_1m = l.power / (4.0 * pi * pi)
+    if l.kind is .Area { size: side, target: aim } {
+        class = "SurfaceLight"
+        target = scaled(aim, k)
+        size = [side[0] * k, side[1] * k]
+        // A flat emitter sends four times more straight ahead than a ball of the same power.
+        at_1m = l.power / (pi * pi)
+    }
+    let brightness = at_1m * exposure
+    // Past this distance the light adds less than one percent of white.
+    let reach = std.f64.sqrt(brightness / 0.01)
+    LampDoc {
+        id: l.id.clone(), class, at: scaled(l.at, k), target, size, color: tint
+        brightness, range: std.num.min(reach * k, LIGHT_RANGE)
+    }
+}

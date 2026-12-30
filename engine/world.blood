@@ -1,0 +1,324 @@
+/// The scene after loading: every surface as triangles in world metres, one material each.
+/// Both outputs start here, so they cannot disagree about where things are.
+namespace engine
+
+pub struct Part {
+    /// Source node name or object id.
+    pub id: str
+    /// Index into `World.looks`.
+    pub look: u64
+    pub mesh: bloodshot.Mesh3D
+    /// Linear colour per vertex, before the look's own correction.
+    pub color: Vec<bloodshot.V3>
+}
+
+pub struct World {
+    pub parts: Vec<Part> = []
+    pub looks: Vec<Look> = []
+    pub metric_uv: bool = false
+    ids: Set<str> = Set.new()
+}
+
+@derive(Copy)
+pub struct Bounds {
+    pub lo: bloodshot.V3 = bloodshot.V3 { x: 1.0e30, y: 1.0e30, z: 1.0e30 }
+    pub hi: bloodshot.V3 = bloodshot.V3 { x: -1.0e30, y: -1.0e30, z: -1.0e30 }
+}
+
+pub fn Bounds.of(points: [bloodshot.V3]) -> Bounds {
+    let b = Bounds {}
+    for p in points { b.lo = b.lo.min(p); b.hi = b.hi.max(p) }
+    b
+}
+pub fn Bounds.join(a: Bounds, b: Bounds) -> Bounds { Bounds { lo: a.lo.min(b.lo), hi: a.hi.max(b.hi) } }
+pub fn Bounds.center(b: Bounds) -> bloodshot.V3 { b.lo.add(b.hi).mul(0.5) }
+pub fn Bounds.size(b: Bounds) -> bloodshot.V3 { b.hi.sub(b.lo) }
+
+pub fn World.triangles(w: World) -> u64 {
+    let n = 0u64
+    for p in w.parts { n += p.mesh.indices.len() / 3 }
+    n
+}
+
+pub fn World.bounds(w: World) -> Bounds {
+    let b = Bounds {}
+    for p in w.parts { b = b.join(Bounds.of(p.mesh.positions)) }
+    b
+}
+
+/// Check the description itself: names, references, colours and numbers. No files are read.
+pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
+    if d.format != SCENE_FORMAT { r.error("format", "format", "expected $SCENE_FORMAT, found ${d.format}") }
+    let looks: Set<str> = Set.new()
+    let names: Set<str> = Set.new()
+    for i in 0..d.materials.len() {
+        let m = d.materials[i]
+        let at = "materials[$i]"
+        // Files and Roblox materials are named after the id, so `oak-1` and `oak_1` would be one.
+        if !names.insert(plain_name(m.id)) { r.error("duplicate_id", "$at.id", "material ${m.id} has the same name as another in the package") }
+        looks.insert(m.id.clone())
+        if m.recipe != "plain" && materials.find(m.recipe).is_none() {
+            r.error("unknown_recipe", "$at.recipe", "no recipe ${m.recipe}; use plain or one of ${std.text.join(materials.all_slugs(), ", ")}")
+        }
+        check_color(mut r, "$at.color", m.color)
+        check_range(mut r, "$at.roughness", m.roughness ?? 0.5, 0.0, 1.0)
+        check_range(mut r, "$at.metallic", m.metallic ?? 0.0, 0.0, 1.0)
+        check_range(mut r, "$at.scale", m.scale, 0.01, 100.0)
+        check_range(mut r, "$at.relief", m.relief, 0.0, 20.0)
+        check_range(mut r, "$at.contrast", m.contrast, 0.0, 3.0)
+        check_range(mut r, "$at.glow", m.glow, 0.0, 10000.0)
+    }
+    if d.source is .Some(s) {
+        if s.uv != "auto" && s.uv != "meters" { r.error("bad_value", "source.uv", "expected auto or meters, found ${s.uv}") }
+    } else if d.bind.len() > 0 {
+        r.error("bind_without_source", "bind", "bind names nodes of source.glb, and there is no source")
+    }
+    for i in 0..d.bind.len() {
+        if !looks.contains(d.bind[i].material) {
+            r.error("unknown_material", "bind[$i].material", "no material ${d.bind[i].material}")
+        }
+    }
+    let ids: Set<str> = Set.new()
+    for i in 0..d.objects.len() {
+        let o = d.objects[i]
+        let at = "objects[$i]"
+        if !ids.insert(o.id.clone()) { r.error("duplicate_id", "$at.id", "object ${o.id} is defined twice") }
+        if !looks.contains(o.material) { r.error("unknown_material", "$at.material", "no material ${o.material}") }
+        check_color(mut r, "$at.color", o.color)
+        if o.at.len() > 0 { check_vec(mut r, "$at.at", o.at) }
+        if o.turn.len() > 0 { check_vec(mut r, "$at.turn", o.turn) }
+        check_shape(mut r, "$at.shape", o.shape)
+    }
+    for i in 0..d.lights.len() {
+        let l = d.lights[i]
+        let at = "lights[$i]"
+        if !ids.insert(l.id.clone()) { r.error("duplicate_id", "$at.id", "${l.id} is already used") }
+        check_vec(mut r, "$at.at", l.at)
+        check_color(mut r, "$at.color", .Some(l.color.clone()))
+        check_range(mut r, "$at.power", l.power, 0.0, 1.0e7)
+        match l.kind {
+            .Area { size, target } => {
+                check_vec(mut r, "$at.kind.target", target)
+                if size.len() != 2 || !(size[0] > 0.0) || !(size[1] > 0.0) {
+                    r.error("bad_size", "$at.kind.size", "expected [width, height] above zero")
+                }
+            }
+            .Point { radius } => check_range(mut r, "$at.kind.radius", radius, 0.0001, 10.0)
+        }
+    }
+    for i in 0..d.cameras.len() {
+        let c = d.cameras[i]
+        let at = "cameras[$i]"
+        if !ids.insert(c.id.clone()) { r.error("duplicate_id", "$at.id", "${c.id} is already used") }
+        check_vec(mut r, "$at.eye", c.eye)
+        check_vec(mut r, "$at.target", c.target)
+        check_range(mut r, "$at.fov_deg", c.fov_deg, 5.0, 150.0)
+        check_range(mut r, "$at.f_stop", c.f_stop, 0.0, 64.0)
+    }
+    if d.cameras.len() == 0 { r.warn("no_camera", "cameras", "nothing to render without a camera") }
+    if d.lights.len() == 0 && d.render.ambient_power <= 0.0 { r.warn("no_light", "lights", "the frame will be black") }
+    if d.source.is_none() && d.objects.len() == 0 { r.error("empty_scene", "objects", "no source and no objects") }
+    check_range(mut r, "render.width", d.render.width.to_f64(), 16.0, 8192.0)
+    check_range(mut r, "render.height", d.render.height.to_f64(), 16.0, 8192.0)
+    if d.render.width % 2 != 0 || d.render.height % 2 != 0 {
+        r.error("bad_value", "render", "width and height must be even")
+    }
+    check_range(mut r, "render.samples", d.render.samples.to_f64(), 1.0, 65536.0)
+    check_range(mut r, "render.bounces", d.render.bounces.to_f64(), 1.0, 32.0)
+    check_range(mut r, "render.exposure", d.render.exposure, 0.0001, 1.0e6)
+    check_range(mut r, "render.ambient_power", d.render.ambient_power, 0.0, 1.0e6)
+    check_color(mut r, "render.ambient", .Some(d.render.ambient.clone()))
+    check_range(mut r, "roblox.studs_per_meter", d.roblox.studs_per_meter, 0.01, 1000.0)
+    check_range(mut r, "roblox.mesh_triangles", d.roblox.mesh_triangles.to_f64(), 100.0, 20000.0)
+    check_range(mut r, "roblox.max_error_mm", d.roblox.max_error_mm, 0.0, 1000.0)
+    let px = d.roblox.texture_px
+    if px != 256 && px != 512 && px != 1024 {
+        r.error("bad_value", "roblox.texture_px", "expected 256, 512 or 1024")
+    }
+}
+
+priv fn check_color(mut r: Report, at: str, c: Option<str>) {
+    if c is .Some(text) && color(text).is_none() { r.error("bad_color", at, "expected #rrggbb, found $text") }
+}
+priv fn check_vec(mut r: Report, at: str, v: [f64]) {
+    if vec3(v).is_none() { r.error("bad_vector", at, "expected three finite numbers") }
+}
+priv fn check_range(mut r: Report, at: str, x: f64, lo: f64, hi: f64) {
+    if !(x >= lo && x <= hi) { r.error("out_of_range", at, "$x is outside $lo to $hi") }
+}
+priv fn check_shape(mut r: Report, at: str, s: ShapeDoc) {
+    match s {
+        .Box { size, round } => {
+            let ok = if vec3(size) is .Some(v) { v.x > 0.0 && v.y > 0.0 && v.z > 0.0 } else { false }
+            if !ok { r.error("bad_size", "$at.size", "expected three sizes above zero") }
+            else if !(round >= 0.0 && round * 2.0 <= std.num.min(size[0], std.num.min(size[1], size[2]))) {
+                r.error("bad_size", "$at.round", "round must fit twice into the smallest side")
+            }
+        }
+        .Cylinder { radius, height, round } => {
+            if !(radius > 0.0 && height > 0.0) { r.error("bad_size", at, "radius and height must be above zero") }
+            else if !(round >= 0.0 && round <= radius && round * 2.0 <= height) {
+                r.error("bad_size", "$at.round", "round must fit the radius and the height")
+            }
+        }
+        .Sphere { radius } => if !(radius > 0.0) { r.error("bad_size", at, "radius must be above zero") }
+        .Lathe { profile } => {
+            if profile.len() < 2 { r.error("bad_size", "$at.profile", "expected at least two [radius, height] points") }
+            for i in 0..profile.len() {
+                let p = profile[i]
+                if p.len() != 2 || !(p[0] >= 0.0) || !std.f64.is_finite(p[0] + p[1]) {
+                    r.error("bad_vector", "$at.profile[$i]", "expected [radius, height] with radius at or above zero")
+                }
+            }
+        }
+    }
+}
+
+/// Build the world. Call it only after `check` found no errors.
+pub fn World.load(d: SceneDoc, dir: str, px_limit: u64, mut r: Report) -> World
+needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let w = World {}
+    for i in 0..d.materials.len() {
+        if Look.new(d.materials[i], px_limit, (i + 1).to_u32()) is .Some(l) { w.looks.push(l) }
+    }
+    if d.source is .Some(s) {
+        w.metric_uv = s.uv == "meters"
+        let path = if s.glb.starts_with("/") { s.glb.clone() } else { std.path.join(dir, s.glb) }
+        w.load_glb(d, path, mut r)?
+    }
+    for o in d.objects {
+        let mesh = shape_mesh(o.shape)
+        place(mut mesh, o)
+        let .Some(look) = look_index(w.looks, o.material) else { continue }
+        let own: Option<bloodshot.V3> = if o.color is .Some(c) { color(c) } else { .None }
+        let tint = own ?? w.looks[look].tint
+        let n = mesh.positions.len()
+        w.add(o.id, look, mesh, Vec.filled(n, tint))
+    }
+    w
+}
+
+/// Add a part. A GLB may repeat a node name, and the package must still tell the parts apart.
+priv fn World.add(mut w: World, name: str, look: u64, move mesh: bloodshot.Mesh3D, move color: Vec<bloodshot.V3>) {
+    let id = name.clone()
+    let n = 2u64
+    while w.ids.contains(id) { id = "$name#$n"; n += 1 }
+    w.ids.insert(id.clone())
+    w.parts.push(Part { id, look, mesh, color })
+}
+
+priv fn look_index(looks: [Look], id: str) -> Option<u64> {
+    for i in 0..looks.len() { if looks[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn World.load_glb(mut w: World, d: SceneDoc, path: str, mut r: Report)
+needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let g = bloodshot.Geometry3D {}
+    let data = std.sys.Fs.read(path)?
+    let used: Vec<bool> = Vec.filled(d.bind.len(), false)
+    for item in g.glb_scene(data)? {
+        let row: Option<u64> = .None
+        for i in 0..d.bind.len() {
+            if row.is_none() && glob(d.bind[i].nodes, item.name) { row = .Some(i) }
+        }
+        let .Some(hit) = row else {
+            r.error("unbound_node", item.name, "no bind row matches this node, so it would vanish")
+            continue
+        }
+        used[hit] = true
+        let .Some(look) = look_index(w.looks, d.bind[hit].material) else { continue }
+        let mesh = g.mesh(item.part.mesh)?
+        let paint = g.mesh_paint(item.part.mesh)?
+        to_world(mut mesh, item.world)
+        // A colour on the material wins; otherwise the file's vertex colours are the surface.
+        let named = d.materials[look].color.is_some()
+        let color: Vec<bloodshot.V3> = Vec.with_capacity(mesh.positions.len())
+        for i in 0..mesh.positions.len() {
+            color.push(if named || paint.len() == 0 { w.looks[look].tint } else { paint[i].tint })
+        }
+        w.add(item.name, look, mesh, color)
+    }
+    for i in 0..used.len() {
+        if !used[i] { r.warn("unused_bind", "bind[$i]", "no node matches ${d.bind[i].nodes}") }
+    }
+}
+
+/// Bake a node transform into the mesh. A mirrored node also flips its triangles.
+priv fn to_world(mut mesh: bloodshot.Mesh3D, t: bloodshot.Transform3D) {
+    let cx = t.y.cross(t.z)
+    let cy = t.z.cross(t.x)
+    let cz = t.x.cross(t.y)
+    let flip = t.x.dot(cx) < 0.0
+    let side = if flip { -1.0f32 } else { 1.0f32 }
+    for i in 0..mesh.positions.len() {
+        mesh.positions[i] = t.point(mesh.positions[i])
+        let n = mesh.normals[i]
+        mesh.normals[i] = cx.mul(n.x).add(cy.mul(n.y)).add(cz.mul(n.z)).mul(side).unit()
+    }
+    if flip {
+        for i in 0..mesh.indices.len() / 3 {
+            let a = mesh.indices[i * 3 + 1]
+            mesh.indices[i * 3 + 1] = mesh.indices[i * 3 + 2]
+            mesh.indices[i * 3 + 2] = a
+        }
+    }
+}
+
+priv fn place(mut mesh: bloodshot.Mesh3D, o: ObjectDoc) {
+    let t = bloodshot.Transform3D {}
+    if o.turn.len() == 3 {
+        let rad = std.f32.PI / 180.0
+        let zero = bloodshot.v3(0.0, 0.0, 0.0)
+        t = t.rotated_about(bloodshot.v3(1.0, 0.0, 0.0), o.turn[0].to_f32() * rad)
+        t = t.rotated_about(bloodshot.v3(0.0, 1.0, 0.0), o.turn[1].to_f32() * rad)
+        t = t.rotated_about(bloodshot.v3(0.0, 0.0, 1.0), o.turn[2].to_f32() * rad)
+        t.origin = zero
+    }
+    if vec3(o.at) is .Some(p) { t.origin = p }
+    to_world(mut mesh, t)
+}
+
+/// Enough sides for a smooth outline at arm's length: about 2 mm between corners.
+priv fn sides(radius: f64) -> u64 {
+    std.num.clamp((radius * std.f64.PI * 1000.0).to_u64(), 24, 160)
+}
+
+pub fn shape_mesh(s: ShapeDoc) -> bloodshot.Mesh3D {
+    match s {
+        .Box { size, round } => {
+            let v = bloodshot.v3(size[0].to_f32(), size[1].to_f32(), size[2].to_f32())
+            let m = bloodshot.Mesh3D {}
+            if round > 0.0 { m.push_beveled_box(v, round.to_f32(), 4, bloodshot.Transform3D {}) }
+            else { m.push_box(v.mul(-0.5), v.mul(0.5), 1.0) }
+            m
+        }
+        .Cylinder { radius, height, round } => {
+            let rr = radius.to_f32()
+            let h = height.to_f32() * 0.5
+            let e = round.to_f32()
+            if !(e > 0.0) { return bloodshot.Mesh3D.cylinder(rr, height.to_f32(), sides(radius), true) }
+            let path: Vec<bloodshot.Profile3D> = [bloodshot.profile3d(0.0, -h)]
+            for i in 0u64..=4 {
+                let a = i.to_f32() / 4.0 * std.f32.PI * 0.5
+                path.push(bloodshot.profile3d(rr - e + e * std.f32.sin(a), -h + e - e * std.f32.cos(a)))
+            }
+            for i in 0u64..=4 {
+                let a = i.to_f32() / 4.0 * std.f32.PI * 0.5
+                path.push(bloodshot.profile3d(rr - e + e * std.f32.cos(a), h - e + e * std.f32.sin(a)))
+            }
+            path.push(bloodshot.profile3d(0.0, h))
+            bloodshot.Mesh3D.lathe(path, sides(radius)).creased_normals(40.0)
+        }
+        .Sphere { radius } => bloodshot.Mesh3D.sphere(radius.to_f32(), if radius > 0.05 { 5 } else { 4 })
+        .Lathe { profile } => {
+            let path: Vec<bloodshot.Profile3D> = []
+            let widest = 0.0f64
+            for p in profile {
+                path.push(bloodshot.profile3d(p[0].to_f32(), p[1].to_f32()))
+                widest = std.num.max(widest, p[0])
+            }
+            bloodshot.Mesh3D.lathe(path, sides(widest)).creased_normals(40.0)
+        }
+    }
+}

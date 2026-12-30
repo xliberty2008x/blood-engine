@@ -1,0 +1,208 @@
+/// `blood.scene/1`: one scene as data. Metres, +Y up, right-handed, like glTF. Colours are sRGB
+/// `#rrggbb`. Unknown fields are refused, so a typo is a finding and never a silent default.
+namespace engine
+
+pub const SCENE_FORMAT: str = "blood.scene/1"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SceneDoc {
+    pub format: str
+    pub name: str
+    pub source: Option<SourceDoc>
+    pub materials: Vec<MaterialDoc> = []
+    pub bind: Vec<BindDoc> = []
+    pub objects: Vec<ObjectDoc> = []
+    pub lights: Vec<LightDoc> = []
+    pub cameras: Vec<CameraDoc> = []
+    pub render: RenderDoc = RenderDoc {}
+    pub roblox: RobloxDoc = RobloxDoc {}
+}
+
+/// Finished geometry from another tool. Node names decide the material through `bind`.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SourceDoc {
+    /// Path to a `.glb`, relative to the scene file.
+    pub glb: str
+    /// `meters`: the file's UVs are surface metres and carry the grain direction.
+    /// `auto`: ignore UVs and project from the world axes.
+    pub uv: str = "auto"
+}
+
+/// A look, not a texture: the same recipe drives the traced frame and the Roblox maps.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct MaterialDoc {
+    pub id: str
+    /// `plain` or a recipe from Blood's `materials` catalogue, such as `oak_quartersawn`.
+    pub recipe: str = "plain"
+    /// Mean colour of the surface. Without it the recipe keeps its own.
+    pub color: Option<str>
+    pub roughness: Option<f64>
+    pub metallic: Option<f64>
+    /// Size of the pattern. 1 keeps the recipe's physical size.
+    pub scale: f64 = 1.0
+    /// Depth of the relief. 1 keeps the recipe's physical depth.
+    pub relief: f64 = 1.0
+    /// Strength of the colour variation around the mean. 0 leaves one flat colour.
+    pub contrast: f64 = 1.0
+    /// Emitted light relative to a white wall in a lit room. 0 is off.
+    pub glow: f64 = 0.0
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct BindDoc {
+    /// Node name with `*` for any run of characters. The first matching row wins.
+    pub nodes: str
+    pub material: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ObjectDoc {
+    pub id: str
+    pub shape: ShapeDoc
+    /// Centre of the shape. A lathe stands on this point.
+    pub at: Vec<f64> = []
+    /// Degrees around X, then Y, then Z.
+    pub turn: Vec<f64> = []
+    pub material: str
+    /// Tint for this object alone.
+    pub color: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case", deny_unknown_fields)
+pub enum ShapeDoc {
+    Box { size: Vec<f64>, round: f64 = 0.0 }
+    Cylinder { radius: f64, height: f64, round: f64 = 0.0 }
+    Sphere { radius: f64 }
+    /// `[radius, height]` points from the bottom to the top, turned around Y.
+    Lathe { profile: Vec<Vec<f64>> }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct LightDoc {
+    pub id: str
+    pub at: Vec<f64>
+    pub color: str = "#ffffff"
+    /// Radiant power in watts leaving the light.
+    pub power: f64
+    pub kind: LightKind
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case", deny_unknown_fields)
+pub enum LightKind {
+    /// A glowing rectangle facing `target`, such as a window.
+    Area { size: Vec<f64>, target: Vec<f64> }
+    /// A small glowing ball, such as a bulb.
+    Point { radius: f64 = 0.03 }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct CameraDoc {
+    pub id: str
+    pub eye: Vec<f64>
+    pub target: Vec<f64>
+    /// Vertical field of view.
+    pub fov_deg: f64 = 50.0
+    /// Lens opening. 0 keeps everything sharp.
+    pub f_stop: f64 = 0.0
+    /// Distance in focus. Defaults to the target.
+    pub focus_m: Option<f64>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct RenderDoc {
+    pub width: u64 = 1280
+    pub height: u64 = 720
+    pub samples: u64 = 64
+    pub bounces: u64 = 6
+    pub exposure: f64 = 1.0
+    pub ambient: str = "#000000"
+    pub ambient_power: f64 = 0.0
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct RobloxDoc {
+    /// Roblox's own scale is 1 stud = 0.28 m. A world for mice needs a bigger number.
+    pub studs_per_meter: f64 = 3.571428571
+    /// Hard limit of one MeshPart.
+    pub mesh_triangles: u64 = 20000
+    /// Budget for the whole scene. 0 keeps every triangle.
+    pub total_triangles: u64 = 0
+    /// How far simplification may move the surface.
+    pub max_error_mm: f64 = 1.0
+    pub texture_px: u64 = 1024
+    /// Let the package set Lighting to Realistic. A game with its own mood says false.
+    pub set_lighting: bool = true
+}
+
+/// Read a scene. A malformed file becomes one finding with the line and the field.
+pub fn SceneDoc.parse(text: str, mut r: Report) -> Option<SceneDoc> {
+    try { .Some(std.json.decode<SceneDoc>(text)?) } catch {
+        bad => {
+            r.error("json", bad.path() ?? "", bad.format_in(text))
+            .None
+        }
+    }
+}
+
+/// `*` matches any run of characters, including none.
+pub fn glob(pattern: str, text: str) -> bool {
+    let p = 0u64
+    let t = 0u64
+    let star: Option<u64> = .None
+    let mark = 0u64
+    while t < text.len() {
+        if p < pattern.len() && pattern.byte(p) == '*' {
+            star = .Some(p)
+            mark = t
+            p += 1
+        } else if p < pattern.len() && pattern.byte(p) == text.byte(t) {
+            p += 1
+            t += 1
+        } else if star is .Some(s) {
+            p = s + 1
+            mark += 1
+            t = mark
+        } else {
+            return false
+        }
+    }
+    while p < pattern.len() && pattern.byte(p) == '*' { p += 1 }
+    p == pattern.len()
+}
+
+/// `#rrggbb` in sRGB to linear light.
+pub fn color(text: str) -> Option<bloodshot.V3> {
+    if text.len() != 7 || text.byte(0) != '#' { return .None }
+    let v: [u8; 3] = [0u8; 3]
+    for i in 0u64..3 {
+        let .Some(hi) = hex_digit(text.byte(1 + i * 2)) else { return .None }
+        let .Some(lo) = hex_digit(text.byte(2 + i * 2)) else { return .None }
+        v[i] = hi * 16u8 + lo
+    }
+    .Some(bloodshot.V3.srgb(v[0], v[1], v[2]))
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') }
+    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10u8) }
+    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10u8) }
+    else { .None }
+}
+
+/// Three finite numbers.
+pub fn vec3(v: [f64]) -> Option<bloodshot.V3> {
+    if v.len() != 3 { return .None }
+    for x in v { if !std.f64.is_finite(x) { return .None } }
+    .Some(bloodshot.v3(v[0].to_f32(), v[1].to_f32(), v[2].to_f32()))
+}

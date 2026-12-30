@@ -1,0 +1,95 @@
+/// Cameras, lights and traced frames.
+namespace engine
+
+/// A room with a red ball. `camera` and `extra` are JSON, so each test changes one thing.
+priv fn corner_scene(camera: str, extra: str, lamp: str) -> str {
+    r##"{"format":"blood.scene/1","name":"corner",
+"materials":[{"id":"wall","recipe":"plain","color":"#cccccc"},{"id":"ball","recipe":"plain","color":"#c02010"},
+ {"id":"bulb","recipe":"plain","color":"#ffd9a0","glow":2},{"id":"box","recipe":"plain","color":"#202020"}],
+"objects":[{"id":"floor","shape":{"kind":"box","size":[4,0.1,4]},"at":[0,-0.05,0],"material":"wall"},
+ {"id":"back","shape":{"kind":"box","size":[4,3,0.1]},"at":[0,1.5,-1],"material":"wall"},
+ {"id":"ball","shape":{"kind":"sphere","radius":0.3},"at":[0,0.3,0],"material":"ball"}EXTRA],
+"lights":[LAMP],"cameras":[{"id":"front","eye":CAMERA,"target":[0,0.3,0],"fov_deg":40}],
+"render":{"width":96,"height":54,"samples":16,"bounces":3}}"##.replace("EXTRA", extra).replace("CAMERA", camera).replace("LAMP", lamp)
+}
+
+priv const LAMP: str = r##"{"id":"lamp","at":[0.4,2,1.5],"power":60,"kind":{"kind":"point","radius":0.03}}"##
+
+priv fn built(text: str) -> (SceneDoc, World, Report) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(text, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: r.findings[0].message.clone() } }
+    d.check(mut r)
+    let w = World.load(d, ".", 256, mut r)?
+    w.check_sight(d, mut r)
+    (d, w, r)
+}
+
+test "engine: a camera inside a box is named before anything is traced" {
+    provide { bloodshot.FilmHost } {
+        let open = built(corner_scene("[0,0.8,3]", "", LAMP))?.2
+        assert open.ok
+        let cupboard = r##",{"id":"cupboard","shape":{"kind":"box","size":[0.3,0.3,0.3]},"at":[0,0.8,3],"material":"box"}"##
+        let shut = built(corner_scene("[0,0.8,3]", cupboard, LAMP))?.2
+        assert shut.has("camera_blind")
+        assert shut.findings[0].message.contains("cupboard")
+        // A pane of glass in front of the lens is not an obstacle.
+        let bulb = r##",{"id":"glow","shape":{"kind":"box","size":[0.3,0.3,0.3]},"at":[0,0.8,3],"material":"bulb"}"##
+        assert built(corner_scene("[0,0.8,3]", bulb, LAMP))?.2.ok
+    }
+}
+
+test "engine: a lamp shut in a box is named, and one inside its own bulb is not" {
+    provide { bloodshot.FilmHost } {
+        let at = r##""shape":{"kind":"sphere","radius":0.06},"at":[0.4,2,1.5]"##
+        let shade = built(corner_scene("[0,0.8,3]", r##",{"id":"shade",AT,"material":"box"}"##.replace("AT", at), LAMP))?.2
+        assert shade.has("light_shut_in")
+        let bulb = built(corner_scene("[0,0.8,3]", r##",{"id":"bulb",AT,"material":"bulb"}"##.replace("AT", at), LAMP))?.2
+        assert bulb.ok
+    }
+}
+
+/// Mean 8-bit colour of the middle of a frame.
+priv fn middle(path: str) -> bloodshot.V3 needs { std.sys.Fs, bloodshot.Host, ui.WindowHost } fails { bloodshot.Error, std.sys.IoError } {
+    let img = bloodshot.load_rgb_image(path)?
+    let c = bloodshot.v3(0.0, 0.0, 0.0)
+    for y in 24u64..30 {
+        for x in 45u64..51 {
+            let i = (y * 96 + x) * 3
+            c = c.add(bloodshot.v3(img.rgb[i].to_f32(), img.rgb[i + 1].to_f32(), img.rgb[i + 2].to_f32()))
+        }
+    }
+    c.mul(1.0 / 36.0)
+}
+
+test "engine: a traced frame shows the paint, and a bulb does not swallow its own light" {
+    provide { bloodshot.FilmHost } {
+        let dir = std.path.join(std.sys.temp_dir(), "blood-engine-frame")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let (d, w, _) = built(corner_scene("[0,0.8,3]", "", LAMP))?
+        let bare = std.path.join(dir, "bare.png")
+        w.render(d, d.cameras[0], FrameOptions { samples: 16 }, bare)?
+        let red = middle(bare)?
+        assert red.x > 60.0
+        assert red.x > red.y * 2.0
+        assert red.x > red.z * 2.0
+
+        let bulb = r##",{"id":"bulb","shape":{"kind":"sphere","radius":0.06},"at":[0.4,2,1.5],"material":"bulb"}"##
+        let (d2, w2, _) = built(corner_scene("[0,0.8,3]", bulb, LAMP))?
+        let lit = std.path.join(dir, "lit.png")
+        w2.render(d2, d2.cameras[0], FrameOptions { samples: 16 }, lit)?
+        assert middle(lit)?.x > red.x * 0.85
+    }
+}
+
+test "engine: frame numbers tell black, white and noise apart" {
+    let black: Vec<u8> = Vec.filled(300, 0u8)
+    let white: Vec<u8> = Vec.filled(300, 255u8)
+    assert frame_stats(black).crushed == 1.0
+    assert frame_stats(white).clipped == 1.0
+    assert std.f64.abs(frame_stats(white).mean - 1.0) < 0.0001
+    assert frame_noise(black, black) == 0.0
+    let grain = black.clone()
+    for i in 0..grain.len() { if i % 2 == 0 { grain[i] = 10u8 } }
+    assert std.f64.abs(frame_noise(black, grain) - 5.0) < 0.0001
+}

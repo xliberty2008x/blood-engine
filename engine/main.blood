@@ -1,0 +1,108 @@
+/// `blood-engine`: one command, one JSON object on stdout, one exit code.
+/// 0: done and clean. 1: the scene or the result has errors, listed in `findings`. 2: misuse.
+namespace engine
+
+const USAGE: str = "blood-engine <command> SCENE.json [options]
+  check  SCENE.json                                validate the description
+  render SCENE.json --out DIR [--camera ID] [--samples N] [--noise]
+  export SCENE.json --out DIR                      write the Roblox package
+  audit  SCENE.json --out DIR                      read the package back and compare it with the scene
+"
+
+struct Args {
+    command: str
+    scene: str
+    out: str = ""
+    camera: str = ""
+    samples: u64 = 0
+    noise: bool = false
+}
+
+priv fn parse_args(argv: [str]) -> Option<Args> {
+    if argv.len() < 2 { return .None }
+    let a = Args { command: argv[0].clone(), scene: argv[1].clone() }
+    let i = 2u64
+    while i < argv.len() {
+        let name = argv[i]
+        if name == "--noise" { a.noise = true; i += 1; continue }
+        if i + 1 >= argv.len() { return .None }
+        let value = argv[i + 1]
+        if name == "--out" { a.out = value.clone() }
+        else if name == "--camera" { a.camera = value.clone() }
+        else if name == "--samples" { a.samples = std.num.parse_u64(value) ?? 0 }
+        else { return .None }
+        i += 2
+    }
+    .Some(a)
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let argv = std.os.args()
+        let .Some(a) = parse_args(argv) else {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        let t0 = std.sys.Clock.now()
+        let r = Report.new(a.command)
+        let known = try { run(a, mut r)? } catch {
+            bloodshot.Error { detail, .. } => { r.error("engine", a.command, detail); true }
+            std.sys.IoError { path, kind } => { r.error("io", path, "$kind"); true }
+        }
+        if !known {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        }
+        r.elapsed_ms = (std.sys.Clock.now() - t0) / 1000000
+        let _ = try { std.sys.Stdio.write_out("${std.json.encode(r)}\n")? } catch { _ => () }
+        if r.ok { 0 } else { 1 }
+    }
+}
+
+priv fn run(a: Args, mut r: Report) -> bool
+needs { std.sys.Fs, ui.WindowHost, bloodshot.Host, std.sys.Clock } fails { bloodshot.Error, std.sys.IoError } {
+    let writes = a.command == "render" || a.command == "export" || a.command == "audit"
+    if a.command != "check" && !writes { return false }
+    let text = try { std.sys.Fs.read_text(a.scene)? } catch {
+        std.Malformed { .. } => { r.error("json", a.scene, "the file is not UTF-8"); return true }
+        e => fail e
+    }
+    let .Some(doc) = SceneDoc.parse(text, mut r) else { return true }
+    r.scene = doc.name.clone()
+    doc.check(mut r)
+    if !r.ok { return true }
+    let dir = std.path.parent(a.scene) ?? "."
+    if writes && a.out.len() == 0 { return false }
+    let world = World.load(doc, dir, doc.roblox.texture_px, mut r)?
+    world.check_sight(doc, mut r)
+    if !r.ok { return true }
+    if a.command == "render" { render_all(a, doc, world, mut r)? }
+    if a.command == "export" { world.export(doc, a.out, mut r)? }
+    if a.command == "audit" { world.audit(doc, a.out, mut r)? }
+    true
+}
+
+priv fn render_all(a: Args, doc: SceneDoc, world: World, mut r: Report)
+needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(a.out)?
+    let samples = if a.samples > 0 { a.samples } else { doc.render.samples }
+    let seen = false
+    for c in doc.cameras {
+        if a.camera.len() > 0 && a.camera != c.id { continue }
+        seen = true
+        let path = std.path.join(a.out, "${c.id}.png")
+        world.render(doc, c, FrameOptions { samples }, path)?
+        let img = bloodshot.load_rgb_image(path)?
+        let s = frame_stats(img.rgb)
+        r.at_least("${c.id}.mean_luma", s.mean, 0.02)
+        r.at_most("${c.id}.clipped_share", s.clipped, 0.05)
+        r.at_most("${c.id}.crushed_share", s.crushed, 0.35)
+        if a.noise {
+            let again = std.path.join(a.out, "${c.id}.seed2.png")
+            world.render(doc, c, FrameOptions { samples, seed: 2 }, again)?
+            r.at_most("${c.id}.noise_steps", frame_noise(img.rgb, bloodshot.load_rgb_image(again)?.rgb), 6.0)
+        }
+        r.write(path, std.sys.Fs.read(path)?)?
+    }
+    if !seen { r.error("unknown_camera", "--camera", "no camera ${a.camera}") }
+}
