@@ -55,6 +55,7 @@ struct Accessor {
 }
 @derive(std.Json)
 struct Skin {
+    skeleton: Option<u64>
     joints: Vec<u64>
     @std.Json(rename: "inverseBindMatrices") inverse: Option<u64>
 }

@@ -74,6 +74,11 @@ fn skeleton(doc: Document, bin: [u8], skin: u64, mut model: Model) -> Order fail
             parent[c]=i
         }
     }
+    // A declared skeleton must contain every joint. Without it we infer the
+    // topmost ancestor of the first joint and require one connected tree.
+    let root=s.skeleton ?? size
+    if s.skeleton is .Some(id) && id>=size { fail issue("root","skins[$skin].skeleton","select an existing root") }
+    let covered=Vec.filled(size,false)
     let original=Vec.filled(size,n)
     for j in 0u64..n {
         let i=s.joints[j]
@@ -99,10 +104,15 @@ fn skeleton(doc: Document, bin: [u8], skin: u64, mut model: Model) -> Order fail
         let p=if i==size {n} else {nearest[i]}
         for k in 0u64..path.len() {
             let id=path[path.len()-1-k]
+            if root==size { root=id }
+            covered[id]=id==root || (parent[id]!=size && covered[parent[id]])
             let key=rest_key(doc.nodes[id],id)?
             if original[id]==n {
                 for j in 0u64..6u64 {
                     if key[j]!=0.0f32 { fail issue("ancestor","nodes[$id]","bake non-joint transforms or include the ancestor in the skin") }
+                }
+                for j in 7u64..10u64 {
+                    if key[j]!=1.0f32 { fail issue("ancestor","nodes[$id]","bake the exact ancestor scale into the skin") }
                 }
                 bridge[id]=true
             } else {
@@ -118,6 +128,7 @@ fn skeleton(doc: Document, bin: [u8], skin: u64, mut model: Model) -> Order fail
             nearest[id]=p
             seen[id]=2u8
         }
+        if !covered[joint] { fail issue("root","skins[$skin]","select a common ancestor of all joints") }
     }
     Order { by_node, slot, bridge }
 }

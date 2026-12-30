@@ -49,6 +49,13 @@ priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, at: str, m
         for j in 0u64..4u64 {
             let slot=joints.uint(b,i,j)
             if slot>=order.slot.len() { fail issue("joint","$at.JOINTS_0[$i]","index outside skin.joints") }
+            if model.vertices[14*(base+i)+6+j]>0.0f32 {
+                for k in 0u64..j {
+                    if model.vertices[14*(base+i)+6+k]>0.0f32 && joints.uint(b,i,k)==slot {
+                        fail issue("joint","$at.JOINTS_0[$i]","combine repeated nonzero influences")
+                    }
+                }
+            }
             let index=order.slot[slot]
             if index.to_f32().to_u64()!=index { fail issue("joint",at,"joint index loses precision in f32") }
             model.vertices.push(index.to_f32())
@@ -59,6 +66,9 @@ priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, at: str, m
         if indices.count%3!=0 { fail issue("triangle",at,"index count must be a multiple of three") }
         for i in 0u64..indices.count {
             let k=indices.uint(b,i,0)
+            if (indices.bytes==1 && k==255) || (indices.bytes==2 && k==65535) || k==4294967295 {
+                fail issue("reserved","$at.indices[$i]","use wider indices or split the mesh")
+            }
             if k>=count { fail issue("index","$at.indices[$i]","index outside primitive") }
             model.indices.push((base+k).to_u32())
         }

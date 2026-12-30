@@ -59,6 +59,11 @@ fn span(doc: Document, index: u64, shape: str, lanes: u64, role: str) -> Span fa
     }
     let bytes = if c==5121 {1u64} else if c==5123 {2u64} else {4u64}
     let width = bytes*lanes
+    let attribute = role=="joints" || role=="weights" || role=="positions" || role=="normals"
+    if !attribute && v.stride is .Some(_) {
+        fail issue("stride",at,"use tightly packed data outside vertex attributes")
+    }
+    if attribute && a.offset%4!=0 { fail issue("alignment",at,"align vertex attributes to four bytes") }
     let stride = v.stride ?? width
     let start = v.offset+a.offset
     if a.offset%bytes!=0 || start%bytes!=0 || stride<width || (v.stride is .Some(_) && (stride%4!=0 || stride>252)) {

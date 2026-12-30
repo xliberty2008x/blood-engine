@@ -34,7 +34,8 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
     for k in 0u64..a.channels.len() {
         let c=a.channels[k]
         let at="animations[$index].channels[$k]"
-        let .Some(node)=c.target.node else { fail issue("target",at,"missing animation node") }
+        // A channel without a target node has no effect in core glTF.
+        let .Some(node)=c.target.node else { continue }
         if node>=order.by_node.len() { fail issue("target",at,"unknown animation node") }
         if order.bridge[node] { fail issue("ancestor",at,"include the animated ancestor in the skin") }
         let joint=order.by_node[node]
