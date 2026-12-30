@@ -1,4 +1,5 @@
 Package {
     name: "muscle"
     version: "0.1.0"
+    ffi: Ffi { symbols: ["muscle_step"] }
 }
