@@ -2,5 +2,5 @@ Package {
     name: "live"
     caps: []
     test_caps: []
-    ffi: Ffi { symbols: ["live_drag", "live_scene", "live_sizes", "live_geometry", "live_camera"] }
+    ffi: Ffi { symbols: ["live_drag", "live_scene", "live_camera"] }
 }
