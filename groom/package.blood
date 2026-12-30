@@ -1,0 +1,5 @@
+Package {
+    name: "groom"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["groom_*"] }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "simplify"
+    caps: []
+    version: "0.1.0"
+}

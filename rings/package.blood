@@ -1,0 +1,5 @@
+Package {
+    name: "rings"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["rings_*"] }
+}

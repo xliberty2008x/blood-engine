@@ -1,0 +1,223 @@
+namespace simplify
+
+// A UV seam locks both endpoints. On the boundary, a material edge, or
+// a sharp crease, only a redundant vertex within a line segment may go.
+@derive(Copy)
+priv struct Feature {
+    count: u64 = 0
+    first: u32 = 0
+    second: u32 = 0
+}
+
+priv fn features(m: Mesh, l: Links) -> Vec<Feature> {
+    let out = Vec.filled<Feature>(m.xyz.len()/3,Feature {})
+    let ids = m.indices
+    for c in 0u64..ids.len() {
+        let d = l.twin[c]
+        if d < c { continue }
+        let a = ids[c]
+        let b = ids[next(c)]
+        if d != NONE && !m.uv.is_empty() && (m.uv[c] != m.uv[next(d)] || m.uv[next(c)] != m.uv[d]) {
+            out[a.to_u64()].count = 3
+            out[b.to_u64()].count = 3
+        } else if d == NONE || inner(l.normals[c/3],l.normals[d/3]) <= 0.0 ||
+            (!m.materials.is_empty() && m.materials[c/3] != m.materials[d/3]) {
+            for v in [a,b] {
+                let i = v.to_u64()
+                let other = if v == a { b } else { a }
+                if out[i].count == 0 { out[i].first = other } else { out[i].second = other }
+                out[i].count += 1
+            }
+        }
+    }
+    out
+}
+
+priv fn removable(m: Mesh, f: Feature, v: u32, t: u32) -> bool {
+    if f.count == 0 { return true }
+    if f.count != 2 || (f.first != t && f.second != t) { return false }
+    let p = vertex(m,v)
+    let u = sub(vertex(m,f.first),p)
+    let w = sub(vertex(m,f.second),p)
+    let n = cross(u,w)
+    inner(u,w) < 0.0 && inner(n,n) == 0.0
+}
+
+@derive(Copy)
+priv struct Candidate {
+    from_id: u32, to_id: u32
+    uv: u32
+    point: V
+    score: f64
+    removed: u64
+}
+
+// Enumerate each undirected edge once. Stable sorting breaks ties by
+// triangle, corner, then direction. A constrained survivor stays fixed.
+priv fn candidates(m: Mesh, l: Links, q: [Quadric]) -> Vec<Candidate> {
+    let flags = features(m,l)
+    let out = Vec.new<Candidate>()
+    for c in 0u64..m.indices.len() {
+        let d = l.twin[c]
+        if d < c { continue }
+        let a = m.indices[c].to_u64()
+        let b = m.indices[next(c)].to_u64()
+        let sum = combine(q[a],q[b])
+        let free = flags[a].count == 0 && flags[b].count == 0
+        let best = if free { optimum(sum) } else { Option<V>.None }
+        for k in [c,next(c)] {
+            let j = if k == c { next(c) } else { c }
+            let v = m.indices[k]
+            let t = m.indices[j]
+            if !removable(m,flags[v.to_u64()],v,t) { continue }
+            let p = best ?? vertex(m,t)
+            out.push(Candidate {
+                from_id: v, to_id: t, point: p, score: cost(sum,p)
+                uv: if m.uv.is_empty() { 0u32 } else { m.uv[j] }
+                removed: if d == NONE { 1u64 } else { 2u64 }
+            })
+            if best.is_some() { break }
+        }
+    }
+    out.sort_by { a,b => a.score.cmp(b.score) }
+    out
+}
+
+priv fn opposite(m: Mesh, l: Links, a: u32, b: u32) -> u64 {
+    let .Some(c) = l.edge.lookup(key(a,b)) else { return NONE }
+    m.indices[prev(c)].to_u64()
+}
+
+// Check the link condition, then both endpoint fans. Compare to the
+// previous normal and to the original source face to avoid gradual flips.
+priv fn valid(level: Level, original: Mesh, l: Links, s: Candidate) -> bool {
+    let m = level.mesh
+    let x = opposite(m,l,s.from_id,s.to_id)
+    let y = opposite(m,l,s.to_id,s.from_id)
+    for id in [s.from_id,s.to_id] {
+        let i = id.to_u64()
+        let other = if id == s.from_id { s.to_id } else { s.from_id }
+        for c in l.corners[l.start[i]..l.start[i+1]] {
+            let a = m.indices[next(c)]
+            let b = m.indices[prev(c)]
+            if a == other || b == other { continue }
+            if id == s.from_id {
+                for w in [a,b] {
+                    if w.to_u64() != x && w.to_u64() != y &&
+                        (l.edge.contains(key(other,w)) || l.edge.contains(key(w,other))) { return false }
+                }
+                if opposite(m,l,b,a) == other.to_u64() { return false }
+            }
+            let n = normal(s.point,vertex(m,a),vertex(m,b))
+            if inner(n,l.normals[c/3]) <= 0.0 ||
+                inner(n,face_normal(original,3u64*level.source[c/3].to_u64())) <= 0.0 { return false }
+        }
+    }
+    true
+}
+
+priv fn rebuild(mut level: Level, mut q: Vec<Quadric>, moves: [Option<Candidate>]) {
+    let out = Mesh {}
+    let source = Vec.new<u32>()
+    let m = level.mesh
+    let ids = m.indices
+    let remap = Vec.filled<u64>(moves.len(), NONE)
+    let merged = Vec.new<Quadric>()
+    for i in 0u64..level.source.len() {
+        let skip = false
+        for c in 3u64*i..3u64*i+3 {
+            if moves[ids[c].to_u64()] is .Some(step) {
+                if ids[c] == step.from_id && (step.to_id == ids[next(c)] || step.to_id == ids[prev(c)]) { skip = true }
+            }
+        }
+        if skip { continue }
+        for c in 3u64*i..3u64*i+3 {
+            let j = ids[c].to_u64()
+            let uv = if m.uv.is_empty() { 0u32 } else { m.uv[c] }
+            if moves[j] is .Some(step) {
+                if ids[c] == step.from_id { uv = step.uv }
+                j = step.to_id.to_u64()
+            }
+            if remap[j] == NONE {
+                remap[j] = out.xyz.len()/3
+                let p = vertex(m,j.to_u32())
+                let sum = q[j].clone()
+                if moves[j] is .Some(step) {
+                    p = step.point
+                    sum = combine(sum,q[step.from_id.to_u64()])
+                }
+                merged.push(sum)
+                out.xyz.push(p.x.to_f32())
+                out.xyz.push(p.y.to_f32())
+                out.xyz.push(p.z.to_f32())
+            }
+            out.indices.push(remap[j].to_u32())
+            if !m.uv.is_empty() { out.uv.push(uv) }
+        }
+        if !m.materials.is_empty() { out.materials.push(m.materials[i]) }
+        source.push(level.source[i])
+    }
+    q = move merged
+    level.mesh = move out
+    level.source = move source
+}
+
+priv fn contract(mesh: Mesh, target: u64) -> Level fails { Problem } {
+    let level = Level { mesh: mesh.clone(), source: [] }
+    for i in 0u64..mesh.indices.len()/3 { level.source.push(i.to_u32()) }
+    let l = links(mesh)?
+    let q = quadrics(mesh,l.normals)
+    while level.source.len() > target {
+        let moves = Vec.filled<Option<Candidate>>(q.len(),.None)
+        let blocked = Vec.filled<bool>(q.len(),false)
+        let left = level.source.len()-target
+        // Refresh scores after roughly 3% of the vertices have merged.
+        // Draining a stale ordering favours expensive edges in sparse regions.
+        let slots = q.len()/32 + 1
+        // A new candidate cannot touch a changed face in the same batch.
+        for s in candidates(level.mesh,l,q) {
+            if left == 0 || slots == 0 { break }
+            if s.removed > left || blocked[s.from_id.to_u64()] || blocked[s.to_id.to_u64()] { continue }
+            if !valid(level,mesh,l,s) { continue }
+            for id in [s.from_id,s.to_id] {
+                let i = id.to_u64()
+                moves[i] = .Some(s)
+                blocked[i] = true
+                for c in l.corners[l.start[i]..l.start[i+1]] {
+                    blocked[level.mesh.indices[next(c)].to_u64()] = true
+                    blocked[level.mesh.indices[prev(c)].to_u64()] = true
+                }
+            }
+            left -= s.removed
+            slots -= 1
+        }
+        if left == level.source.len()-target { break }
+        rebuild(mut level,mut q,moves)
+        l = links(level.mesh)?
+    }
+    move level
+}
+
+/// Aim for target_faces without going below it. Topology, seams or a
+/// failed post-measurement budget can leave more faces than requested.
+pub fn reduce_to(mesh: Mesh, target_faces: u64, limit_m: f64) -> Level fails { Problem } {
+    validate(mesh,limit_m)?
+    let wanted = target_faces
+    let count = mesh.indices.len()/3
+    loop {
+        let result = contract(mesh,wanted)?
+        if result.source.len() == count { return move result }
+        result.forward_m = sample_distance(mesh,result.mesh)
+        result.reverse_m = sample_distance(result.mesh,mesh)
+        result.error_m = std.f64.max(result.forward_m,result.reverse_m)
+        if result.error_m <= limit_m { return move result }
+        // Retry a finer level from the original. Avoid assuming that
+        // measured error is monotonic or accumulating resampling error.
+        wanted = result.source.len()+(count-result.source.len()+1)/2
+    }
+}
+
+/// No requested face count. The same sampled distance test still applies.
+pub fn reduce(mesh: Mesh, limit_m: f64) -> Level fails { Problem } {
+    reduce_to(mesh,0,limit_m)?
+}
