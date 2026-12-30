@@ -1,0 +1,140 @@
+namespace rings
+
+// Bits 0 and 1 collapse the first and last rows. Bit 2 mirrors U.
+// Validate the u32 address space before multiplying any dimensions.
+priv fn ring_layout(sides: u64, rows: u64, first: u64, flags: u32) -> bool {
+    let end=4294967296u64
+    if sides<3 || rows<2 || flags>7 || first>=end { return false }
+    if rows==2 && (flags & 3u32)==3 { return false }
+    rows<=(end-first)/sides
+}
+
+// Each pole still has one slot per column for attributes such as UVs.
+pub fn ring_indices(sides: u64, rows: u64, first: u64, flags: u32, mut out: [u32]) -> i32 {
+    if !ring_layout(sides,rows,first,flags) { return -1 }
+    let low=(flags & 1u32).to_u64()
+    let high=((flags & 2u32)/2).to_u64()
+    if out.len()!=3*sides*(2*(rows-1)-low-high) { return -2 }
+    let n=0u64
+    for r in 0u64..(rows-1) {
+        let base=first+r*sides
+        for c in 0u64..sides {
+            let a=base+c
+            let b=base+(c+1)%sides
+            if (flags & 4u32)!=0 {
+                let swap=a
+                a=b
+                b=swap
+            }
+            if r>=low {
+                out[n]=a.to_u32()
+                out[n+1]=b.to_u32()
+                out[n+2]=(a+sides).to_u32()
+                n+=3
+            }
+            if r+1<rows-high {
+                out[n]=(a+sides).to_u32()
+                out[n+1]=b.to_u32()
+                out[n+2]=(b+sides).to_u32()
+                n+=3
+            }
+        }
+    }
+    1
+}
+
+@export("rings_indices")
+pub fn ffi_ring_indices(sides: u64, rows: u64, first: u64, flags: u32, mut out: [u32]) -> i32 {
+    ring_indices(sides,rows,first,flags,mut out)
+}
+
+// Cross in f64 before normalization. Even finite f32 coordinates can
+// overflow both the subtraction and the squared length in f32.
+priv fn ring_cross(p: [f32], a: u64, b: u64, c: u64, d: u64, mut dst: [f64]) -> bool {
+    let x=p[b].to_f64()-p[a].to_f64()
+    let y=p[b+1].to_f64()-p[a+1].to_f64()
+    let z=p[b+2].to_f64()-p[a+2].to_f64()
+    let u=p[d].to_f64()-p[c].to_f64()
+    let v=p[d+1].to_f64()-p[c+1].to_f64()
+    let w=p[d+2].to_f64()-p[c+2].to_f64()
+    dst[0]=y*w-z*v
+    dst[1]=z*u-x*w
+    dst[2]=x*v-y*u
+    dst[0]!=0.0 || dst[1]!=0.0 || dst[2]!=0.0
+}
+
+// Periodic centered differences in U, one-sided V at open rims.
+// At each pole accumulate the oriented fan before copying the normal.
+pub fn ring_normals(sides: u64, rows: u64, flags: u32, stride: u64, mut p: [f32]) -> i32 {
+    if !ring_layout(sides,rows,0,flags) { return -1 }
+    if stride<6 || p.len()%stride!=0 || p.len()/stride!=sides*rows { return -2 }
+    let flip=(flags & 4u32)!=0
+    let sign=if flip { -1.0 } else { 1.0 }
+    let step_row=stride*sides
+    let face=[0.0f64;3]
+    // Validate the exact tessellation, including the other diagonal when
+    // mirrored. A centered derivative can hide a collapsed individual cell.
+    for k in 0u64..(sides*rows) {
+        for i in 0u64..3u64 {
+            if !std.f32.is_finite(p[k*stride+i]) { return -3 }
+        }
+    }
+    for r in 0u64..(rows-1) {
+        for c in 0u64..sides {
+            let a=(r*sides+c)*stride
+            let b=(r*sides+(c+1)%sides)*stride
+            if flip {
+                let swap=a
+                a=b
+                b=swap
+            }
+            if r!=0 || (flags & 1u32)==0 {
+                if !ring_cross(p,a,b,a,a+step_row,mut face) { return -4 }
+            }
+            if r+2!=rows || (flags & 2u32)==0 {
+                if !ring_cross(p,b,a+step_row,b,b+step_row,mut face) { return -4 }
+            }
+        }
+    }
+    for r in 0u64..rows {
+        let bottom=r==0 && (flags & 1u32)!=0
+        let top=r+1==rows && (flags & 2u32)!=0
+        let start=r*step_row
+        let fan=[0.0f64;3]
+        for c in 0u64..sides {
+            let k=start+c*stride
+            let next=start+((c+1)%sides)*stride
+            for i in 0u64..3u64 {
+                if (bottom || top) && p[k+i]!=p[start+i] { return -4 }
+            }
+            if bottom || top {
+                let a=if bottom { k+step_row } else { k-step_row }
+                let b=if bottom { next+step_row } else { next-step_row }
+                if !ring_cross(p,k,a,k,b,mut face) { return -4 }
+                for i in 0u64..3u64 {
+                    fan[i]+=if bottom { -face[i] } else { face[i] }
+                }
+            } else {
+                let prev=start+((c+sides-1)%sides)*stride
+                let low=if r==0 { k } else { k-step_row }
+                let high=if r+1==rows { k } else { k+step_row }
+                if !ring_cross(p,prev,next,low,high,mut face) { return -4 }
+                let len=std.f64.sqrt(face[0]*face[0]+face[1]*face[1]+face[2]*face[2])
+                for i in 0u64..3u64 { p[k+3+i]=(sign*face[i]/len).to_f32() }
+            }
+        }
+        if bottom || top {
+            let len=std.f64.sqrt(fan[0]*fan[0]+fan[1]*fan[1]+fan[2]*fan[2])
+            if !(len>0.0) { return -4 }
+            for c in 0u64..sides {
+                for i in 0u64..3u64 { p[start+c*stride+3+i]=(sign*fan[i]/len).to_f32() }
+            }
+        }
+    }
+    1
+}
+
+@export("rings_normals")
+pub fn ffi_ring_normals(sides: u64, rows: u64, flags: u32, stride: u64, mut p: [f32]) -> i32 {
+    ring_normals(sides,rows,flags,stride,mut p)
+}
