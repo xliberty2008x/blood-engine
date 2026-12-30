@@ -4,10 +4,32 @@ namespace rigglb
 // constant or a pair of endpoints before the first fully sampled channel.
 priv struct Track { values: Span, offset: u64, lanes: u64, constant: bool }
 
-priv fn identical(b: [u8], values: Span, lanes: u64) -> bool {
-    for i in 1u64..values.count {
-        for j in 0u64..lanes {
-            if values.number(b,i,j)!=values.number(b,0,j) { return false }
+// Blender's optimized STEP keys can differ by roundoff. Measure the full
+// range of each component. LINEAR retains even very small movements.
+priv fn stationary(b: [u8], values: Span, lanes: u64, offset: u64, step: bool, at: str) -> bool fails { Problem } {
+    let changed=false
+    for j in 0u64..lanes {
+        let lo=values.number(b,0,j)
+        let hi=lo
+        for i in 1u64..values.count {
+            let x=values.number(b,i,j)
+            if x==lo { continue }
+            if !step { return false }
+            if !std.f32.is_finite(x) || !std.f32.is_finite(lo) {
+                fail issue("number",at,"expected finite STEP values")
+            }
+            changed=true
+            if x<lo { lo=x }
+            if x>hi { hi=x }
+            if hi-lo>=0.0001f32 { return false }
+        }
+    }
+    // Broadcasting the first value must not hide an invalid scale or rotation.
+    if changed && offset!=0 {
+        let key=[0.0f32,0.0,0.0, 0.0,0.0,0.0,1.0, 1.0,1.0,1.0]
+        for i in 1u64..values.count {
+            for j in 0u64..lanes { key[offset+j]=values.number(b,i,j) }
+            check_key(key,at)?
         }
     }
     true
@@ -108,7 +130,7 @@ fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32])
         let times=span(doc,s.input,"SCALAR",1,"time")?
         let values=span(doc,s.output,if channel==1 {"VEC4"} else {"VEC3"},lanes,path)?
         if times.count!=values.count { fail issue("count",at,"one transform per key time") }
-        let constant=identical(bin,values,lanes)
+        let constant=stationary(bin,values,lanes,offset,s.interpolation=="STEP",at)?
         if s.interpolation=="STEP" && !constant {
             fail issue("interpolation",at,"use STEP only for a constant channel")
         }

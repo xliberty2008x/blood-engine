@@ -192,8 +192,6 @@ test "rigglb: validate the short clock, its bounds and every moving component" {
     assert rejection(triangle_with_keys(doc,split_keys(0.0,4.0)))=="time"
     assert rejection(triangle_with_keys(doc,split_keys(-1.0,4.0)))=="time"
     assert rejection(triangle_with_keys(doc,split_keys(std.f32.from_bits(0x7f800000u32),4.0)))=="time"
-    let step=doc.replace("LINEAR","STEP")
-    assert rejection(triangle_with_keys(step,split_keys(1.0,4.000001)))=="interpolation"
     let jump=doc.replace("\"output\":8","\"output\":8,\"interpolation\":\"STEP\"")
     assert rejection(triangle_with_keys(jump,split_keys(1.0,4.0)))=="interpolation"
     for d in [reversed_channels(doc),doc.clone()] {
@@ -206,6 +204,51 @@ test "rigglb: validate the short clock, its bounds and every moving component" {
     assert rejection(triangle_with_keys(short,split_keys(1.0,4.0)))=="bounds"
     let missing=doc.replace("\"count\":2,\"type\":\"VEC3\"","\"count\":1,\"type\":\"VEC3\"")
     assert rejection(triangle_with_keys(missing,split_keys(1.0,4.0)))=="count"
+}
+
+test "rigglb: tolerate Blender STEP roundoff but reject a real step or a nonfinite component" {
+    let doc=two_clocks().replace("LINEAR","STEP")
+    let keys=split_keys(1.0,4.0)
+    keys[7]=0.0000003
+    for d in [reversed_channels(doc),doc] {
+        let m=try { read(triangle_with_keys(d,keys),0)? } catch { _ => { assert false; return } }
+        let c=m.clips[0]
+        assert c.times.len()==3 && c.keys[2]==0.0 && c.keys[22]==0.0 && c.keys[42]==0.0
+    }
+    let step=two_clocks().replace("LINEAR","STEP")
+    for delta in [0.0001f32,0.001f32] {
+        keys[7]=delta
+        assert rejection(triangle_with_keys(step,keys))=="interpolation"
+    }
+    keys[7]=std.f32.from_bits(0x7fc00000u32)
+    assert rejection(triangle_with_keys(step,keys))=="number"
+    let scale=step.replace("\"path\":\"translation\"","\"path\":\"scale\"")
+    for j in 2u64..8 { keys[j]=1.0 }
+    keys[7]=1.00005
+    assert rejection(triangle_with_keys(scale,keys))=="scale"
+    // Both extremes are close to the first sample, but too far from each other.
+    let jump=two_clocks().replace("\"output\":8","\"output\":8,\"interpolation\":\"STEP\"")
+    let spin=split_keys(1.0,8.0)
+    spin[14]=0.00006
+    spin[15]=1.0
+    spin[18]=-0.00006
+    assert rejection(triangle_with_keys(jump,spin))=="interpolation"
+}
+
+test "rigglb: reject three versus four moving keys even with matching endpoints" {
+    let doc=two_clocks()
+        .replace("\"byteLength\":324","\"byteLength\":356")
+        .replace("\"byteOffset\":232,\"byteLength\":8","\"byteOffset\":232,\"byteLength\":16")
+        .replace("\"byteOffset\":240,\"byteLength\":24","\"byteOffset\":248,\"byteLength\":48")
+        .replace("\"byteOffset\":264","\"byteOffset\":296")
+        .replace("\"byteOffset\":312","\"byteOffset\":344")
+        .replace("\"count\":2,\"type\":\"SCALAR\"","\"count\":4,\"type\":\"SCALAR\"")
+        .replace("\"count\":2,\"type\":\"VEC3\"","\"count\":4,\"type\":\"VEC3\"")
+    let keys=[0.0f32,0.2,0.5,1.0, 1.0,0.0,0.0, 1.0,1.0,0.0, 1.0,2.0,0.0, 1.0,3.0,0.0,
+              0.0,0.0,0.0,1.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0, 0.0,0.25,1.0]
+    for d in [reversed_channels(doc),doc] {
+        assert rejection(triangle_with_keys(d,keys))=="clock"
+    }
 }
 
 test "rigglb: interpolate rotation on the short arc and preserve both quaternion endpoints" {
