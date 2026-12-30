@@ -1,0 +1,142 @@
+namespace balls
+
+priv fn cue(speed: f64, direction: [f64; 2], tip: [f64; 2]) -> Cue {
+    Cue { speed, direction, tip, max_offset: .None }
+}
+
+test "cue: centre preserves position and speed with no jump or spin" {
+    let p: [f64; 3] = [-0.0, 0.034, 1.125]
+    let shot = cue(5.0, [3.0, -4.0], [0.0, 0.0])
+    let s = shot.strike(p, 0.034)?
+    assert s == [-0.0, 0.034, 1.125, 3.0, 0.0, -4.0, 0.0, 0.0, 0.0]
+    for i in 0u64..3 { assert p[i].to_bits() == s[i].to_bits() }
+    let still = cue(0.0, [1.0, 0.0], [0.01, -0.01]).strike(p, 0.034)?
+    for i in 3u64..9 { assert still[i] == 0.0 }
+}
+
+test "cue: natural roll, draw and sidespin use right-handed Y up" {
+    let p: [f64; 3] = [0.0, 0.5, 0.0]
+    let top = cue(2.0, [1.0, 0.0], [0.0, 0.2]).strike(p, 0.5)?
+    assert top == [0.0, 0.5, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, -4.0]
+    let draw = cue(2.0, [1.0, 0.0], [0.0, -0.2]).strike(p, 0.5)?
+    assert draw[8] == 4.0
+    let right = cue(2.0, [0.0, -1.0], [0.125, 0.0]).strike(p, 0.5)?
+    let left = cue(2.0, [0.0, -1.0], [-0.125, 0.0]).strike(p, 0.5)?
+    assert right[7] == 2.5 && left[7] == -2.5
+}
+
+// Reconstruct the actual contact in world coordinates. Check all three
+// components of angular momentum against (contact − centre) × impulse.
+test "cue: combined offsets conserve angular impulse and repeat bit for bit" {
+    let p: [f64; 3] = [-0.25, 0.034, 0.875]
+    let r = 0.034f64
+    let mass = 0.281f64
+    let inertia = 0.4 * mass * r * r
+    for side in [-0.008f64, 0.008] {
+        for height in [-0.009f64, 0.009] {
+            let shot = cue(2.5, [-4.0, 3.0], [side, height])
+            let s = shot.strike(p, r)?
+            let repeat = shot.strike(p, r)?
+            for i in 0u64..9 { assert s[i].to_bits() == repeat[i].to_bits() }
+            assert s[3] == -2.0 && s[4] == 0.0 && s[5] == 1.5
+            let depth = std.f64.sqrt(r * r - side * side - height * height)
+            let x = 0.8 * depth - 0.6 * side
+            let z = -0.6 * depth - 0.8 * side
+            let jx = -2.0 * mass
+            let jz = 1.5 * mass
+            assert std.f64.abs(inertia * s[6] - height * jz) < 1e-16
+            assert std.f64.abs(inertia * s[7] - (z * jx - x * jz)) < 1e-16
+            assert std.f64.abs(inertia * s[8] + height * jx) < 1e-16
+        }
+    }
+}
+
+// The table in #30 rounds heights to 0.01 mm. Solve for h independently
+// using the loss of linear speed and check the actual cloth state at t.
+priv fn check_draw(v: f64, rho: f64, distance: f64, time: f64, speed: f64, mm: f64) fails { Problem } {
+    let r = 0.034f64
+    let a = 0.2f64 * 9.81
+    let d = distance - 2.0 * r
+    let u = std.f64.sqrt(v * v - 2.0 * a * d)
+    let t = 2.0 * d / (v + u)
+    let h = r * ((1.0 + 0.4 * rho) * u / v - 1.0)
+    assert std.f64.abs(t - time) <= 0.00005
+    assert std.f64.abs(u - speed) <= 0.00005
+    assert std.f64.abs(1000.0 * h - mm) <= 0.005
+    let state = cue(v, [1.0, 0.0], [0.0, h]).strike([0.0, r, 0.0], r)?
+    let cloth = Cloth { radius: 0.034, gravity: 9.81, sliding: 0.2, rolling: 0.01, spin_decay: 10.0 }
+    let start: [f32; 9] = [0.0; 9]
+    for i in 0u64..9 { start[i] = state[i].to_f32() }
+    let end = cloth.sample(start, t)?.state
+    assert std.f64.abs(end[0].to_f64() - d) < 1e-6
+    assert std.f64.abs(end[3].to_f64() - u) < 1e-6
+    assert std.f64.abs(-r * end[8].to_f64() / end[3].to_f64() - rho) < 1e-6
+}
+
+test "cue: all six reference heights through the cloth API" {
+    check_draw(2.5, 0.0, 0.4, 0.1406, 2.2242, -3.75)?
+    check_draw(2.5, 0.0, 0.8, 0.3375, 1.8378, -9.01)?
+    check_draw(2.5, 0.0, 1.2, 0.5889, 1.3446, -15.71)?
+    check_draw(4.0, -0.5, 0.4, 0.0848, 3.8337, -7.93)?
+    check_draw(4.0, -0.5, 0.8, 0.1920, 3.6232, -9.36)?
+    check_draw(4.0, -0.5, 1.2, 0.3060, 3.3997, -10.88)?
+}
+
+priv fn cue_error(shot: Cue, r: f64, code: str, at: str) {
+    let .Err(e) = try shot.strike([0.0, 0.5, 0.0], r) else { assert false; return }
+    assert e.code == code && e.at == at && e.message.len() > 0
+}
+
+test "cue: radial contact includes the edge and respects only the supplied limit" {
+    let p: [f64; 3] = [0.0, 0.5, 0.0]
+    let shot = cue(2.0, [1.0, 0.0], [0.3, -0.4])
+    let edge = shot.strike(p, 0.5)?
+    assert edge[7] == 6.0 && edge[8] == 8.0
+    let axis = cue(2.0, [1.0, 0.0], [-0.5, 0.0])
+    assert axis.strike(p, 0.5)?[7] == -10.0
+    cue_error(Cue { tip: [-0.5, 1e-20], ..axis }, 0.5, "contact", "tip")
+    cue_error(Cue { tip: [0.3, -0.401], ..shot }, 0.5, "contact", "tip")
+    cue_error(Cue { max_offset: .Some(0.45), ..shot }, 0.5, "contact", "tip")
+    let limited = Cue { max_offset: .Some(0.25), tip: [0.0, 0.25], ..shot }
+    assert limited.strike(p, 0.5)?[8] == -5.0
+    cue_error(Cue { tip: [0.0, 0.25000000000000006], ..limited }, 0.5, "contact", "tip")
+    let only_center = Cue { max_offset: .Some(0.0), tip: [0.0, 0.0], ..shot }
+    assert only_center.strike(p, 0.5)?[3] == 2.0
+    cue_error(Cue { tip: [1e-300, 0.0], ..only_center }, 0.5, "contact", "tip")
+}
+
+test "cue: invalid inputs identify the field and never return nonfinite spin" {
+    let shot = cue(2.0, [1.0, 0.0], [0.1, 0.1])
+    for bad in [std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY] {
+        cue_error(shot, bad, "radius", "radius")
+        cue_error(Cue { speed: bad, ..shot }, 0.5, "speed", "speed")
+        cue_error(Cue { max_offset: .Some(bad), ..shot }, 0.5, "limit", "max_offset")
+        cue_error(Cue { direction: [bad, 1.0], ..shot }, 0.5, "finite", "direction[0]")
+        cue_error(Cue { direction: [1.0, bad], ..shot }, 0.5, "finite", "direction[1]")
+        cue_error(Cue { tip: [bad, 0.0], ..shot }, 0.5, "finite", "tip[0]")
+        cue_error(Cue { tip: [0.0, bad], ..shot }, 0.5, "finite", "tip[1]")
+        let .Err(e) = try shot.strike([0.0, bad, 0.0], 0.5) else { assert false; return }
+        assert e.code == "finite" && e.at == "center[1]"
+    }
+    cue_error(shot, 0.0, "radius", "radius")
+    cue_error(shot, -0.5, "radius", "radius")
+    cue_error(Cue { speed: -0.1, ..shot }, 0.5, "speed", "speed")
+    cue_error(Cue { direction: [-0.0, 0.0], ..shot }, 0.5, "direction", "direction")
+    cue_error(Cue { max_offset: .Some(-0.1), ..shot }, 0.5, "limit", "max_offset")
+    cue_error(Cue { max_offset: .Some(0.51), ..shot }, 0.5, "limit", "max_offset")
+    cue_error(Cue { speed: std.f64.MAX, tip: [0.0, 0.5], ..shot }, 0.5, "overflow", "spin")
+}
+
+test "cue: direction and contact tests survive extreme scales" {
+    let small = cue(1e-300, [1.0, 0.0], [1e-300, 0.0]).strike([0.0, 1e-250, 0.0], 1e-250)?
+    assert std.f64.abs(small[7] / 2.5e-100 - 1.0) < 1e-15
+    let fast = cue(std.f64.MAX, [1.0, 0.0], [0.0, 0.0]).strike([0.0, 0.5, 0.0], 0.5)?
+    assert fast[3] == std.f64.MAX && fast[7] == 0.0 && fast[8] == 0.0
+    for scale in [1e-250f64, 1e250] {
+        let shot = cue(scale, [scale, scale], [0.5 * scale, 0.0])
+        let s = shot.strike([0.0, scale, 0.0], scale)?
+        assert s[3] == s[5] && std.f64.abs(s[3] / scale - 1.0 / std.f64.sqrt(2.0)) < 1e-15
+        assert s[7] == 1.25
+        cue_error(Cue { tip: [0.9 * scale, 0.9 * scale], ..shot }, scale, "contact", "tip")
+    }
+}
