@@ -57,8 +57,8 @@ pub fn pose(parents: [i32], bind_inv: [f32], keys: [f32], a: u64, b: u64, t: f32
             mut world: [f32], mut palette: [f32]) -> i32 {
     let n = parents.len()
     if n == 0 || bind_inv.len() != 12*n || world.len() != 12*n || palette.len() != 12*n { return -1 }
-    if a >= keys.len()/(10*n) || b >= keys.len()/(10*n) || !(t >= 0.0f32 && t <= 1.0f32) { return -2 }
     if keys.len()%(10*n)!=0 { return -1 }
+    if a >= keys.len()/(10*n) || b >= keys.len()/(10*n) || !(t >= 0.0f32 && t <= 1.0f32) { return -2 }
     let loc = [0.0f32; 12]
     let tmp = [0.0f32; 12]
     for j in 0u64..n {
@@ -196,4 +196,6 @@ test "two joints: pivot, halfway turn, bind cancellation and weighted skin" {
     keys[6] = 0.0f32
     assert pose(parents,inv,keys,0,1,0.0f32,mut world,mut pal) == -4
     assert pose(parents,inv,keys,0,2,0.0f32,mut world,mut pal) == -2
+    let partial = [0.0f32;19]
+    assert pose(parents,inv,partial,0,0,0.0f32,mut world,mut pal) == -1
 }
