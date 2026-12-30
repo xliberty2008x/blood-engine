@@ -11,7 +11,14 @@ pub fn anchor(joint: u64, a: [f32], b: [f32], t: f32, mut world: [f32], mut skin
     for r in 0u64..3u64 {
         let j=12*joint+4*r+3
         let target=((1.0-t.to_f64())*a[r].to_f64()+t.to_f64()*b[r].to_f64()).to_f32()
-        skin[j]=(skin[j].to_f64()+target.to_f64()-world[j].to_f64()).to_f32()
+        // Retain the low term when the world translation cancels a large
+        // component of the sum. The correction is exact for f32 inputs in f64.
+        let x=skin[j].to_f64()
+        let y=target.to_f64()
+        let sum=x+y
+        let z=sum-x
+        let correction=(x-(sum-z))+(y-z)
+        skin[j]=((sum-world[j].to_f64())+correction).to_f32()
         if !std.f32.is_finite(target) || !std.f32.is_finite(skin[j]) {return -2}
         world[j]=target
     }
@@ -113,4 +120,18 @@ test "flex saturates for aligned and opposing axes and rejects invalid bounds" {
     assert joint_flex(m,2,0.25f32,1.75f32,mut v)==1 && v[0]==1.0f32
     assert joint_flex(m,2,1.0f32,1.0f32,mut v)==-2
     assert joint_flex(m,3,0.0f32,2.0f32,mut v)==-1
+}
+
+test "cancelling translations retain the small term on either side" {
+    let w=[0.0f32;12]
+    let s=[0.0f32;12]
+    let a=[1.0f32,1.0e20f32,1.0e20f32]
+    s[3]=1.0e20f32
+    w[3]=1.0e20f32
+    s[7]=1.0f32
+    w[7]=1.0e20f32
+    s[11]=-1.0e20f32
+    w[11]=1.0f32
+    assert anchor(0,a,a,0.0f32,mut w,mut s)==1
+    assert s[3]==1.0f32 && s[7]==1.0f32 && s[11]==-1.0f32
 }
