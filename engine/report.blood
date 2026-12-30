@@ -85,10 +85,14 @@ pub fn Report.has(r: Report, code: str) -> bool {
 pub fn Report.write(mut r: Report, path: str, move data: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let hash = std.crypto.Sha256.new()
     hash.update(data)
-    let hex = hex_lower(hash.finish())
     let bytes = data.len()
     std.sys.Fs.write(path, data)?
-    r.outputs.push(Output { path: path.clone(), bytes, sha256: hex })
+    r.record(path, bytes, hash.finish())
+}
+
+/// A file that is already there, or a folder of them with one hash over all.
+fn Report.record(mut r: Report, path: str, bytes: u64, digest: [u8]) {
+    r.outputs.push(Output { path: path.clone(), bytes, sha256: hex_lower(digest) })
 }
 
 priv fn hex_lower(digest: [u8]) -> str {
