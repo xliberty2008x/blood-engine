@@ -84,3 +84,20 @@ pub fn main() fails { std.sys.IoError, reference.Problem } {
 - Pharr, Jakob, Humphreys, *Physically Based Rendering*, 4-те видання. [Протяжні джерела](https://www.pbr-book.org/4ed/Light_Sources/Area_Lights), [відбиття і Френель](https://www.pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission), [інтегрування шляхами](https://www.pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Simple_Path_Tracer).
 - [Radiation Configuration Factors, B-3](https://www.thermalradiation.net/sectionb/B-3.html) для незалежної перевірки прямокутної лампи.
 - OpenStax, *University Physics*, т. 3, [§2.2 «Сферичні дзеркала»](https://openstax.org/books/university-physics-volume-3/pages/2-2-spherical-mirrors).
+
+## Перевірка карти тіней на похилій площині
+
+Для [#48](https://github.com/xliberty2008x/blood-engine/issues/48) функція [shadow_probe](shadow.blood) приймає окремі проби ортографічної карти. Це перевірка на CPU для шейдера, який порівнює глибини. Вона не змінює трасування у `render`.
+
+```blood
+let plane = reference.Receiver { depth: 1.0, du: 0.5 }
+let probe = reference.shadow_probe(plane, 0.25, [-0.5,0.0,0.75, 0.0,0.0,0.5])?
+assert probe.visibility == 0.5 && probe.penumbra == 0.25
+```
+
+- Глибина зростає від лампи у метрах. Передай повну ширину джерела вздовж обраної осі й по три числа на кожну пробу однакової ваги — фактичні зсуви центра текселя `u, v` у метрах та найближчу лінійну глибину. Нуль позначає порожній промінь.
+- Глибина площини у точці порівняння дорівнює `depth + du·u + dv·v`. Порівняння лише з центральною глибиною затінить першу пробу з прикладу самою площиною. Перешкода має бути ближче до лампи на відстань, більшу за `bias`. Цей допуск у метрах за замовчуванням нульовий.
+- `visibility` дає частку відкритих проб. `penumbra` оцінює повну ширину переходу в метрах за подібними трикутниками — ширину лампи множимо на відношення середнього зазору до середньої глибини перешкод. Коли перешкод немає, повертаємо нульову ширину. Для перешкод на кількох глибинах це наближення.
+- Спочатку передай проби пошуку перешкоди. За отриманою шириною вибери ділянку фільтрації й передай проби з неї, щоб отримати частку видимого світла. Саму карту та вибір точок готує викликач.
+
+[Синтетичні тести](shadow_tests.blood) перевіряють нахил за двома осями, тонку перешкоду та перехід від світла до тіні. Для лампи завширшки 0,3 м на висоті 0,8 м порівнюємо профіль на висотах краю 34, 68 і 200 мм із прямим перетином 64 променів з площиною краю. Відтворення з цієї теки — `blood test shadow_tests.blood`.

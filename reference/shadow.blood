@@ -1,0 +1,62 @@
+namespace reference
+
+/// Лінійна глибина від лампи у метрах, її похідні за двома осями
+/// ортографічної проєкції та допуск на похибку порівняння у метрах.
+@derive(Copy)
+pub struct Receiver {
+    pub depth: f32
+    pub du: f32 = 0.0
+    pub dv: f32 = 0.0
+    pub bias: f32 = 0.0
+}
+
+pub struct ShadowProbe {
+    pub visibility: f64
+    pub penumbra: f64
+}
+
+/// Проби по три числа [зсув u, зсув v, найближча глибина] в метрах.
+/// Нульова глибина означає, що промінь нічого не зачепив.
+pub fn shadow_probe(r: Receiver, width: f32, taps: [f32]) -> ShadowProbe fails { Problem } {
+    if !std.f32.is_finite(r.depth) || r.depth <= 0.0 {
+        fail problem("depth", "receiver.depth", "задай скінченну додатну глибину від лампи")
+    }
+    if !std.f32.is_finite(r.du) || !std.f32.is_finite(r.dv) {
+        fail problem("number", "receiver", "задай скінченні похідні глибини")
+    }
+    if !std.f32.is_finite(r.bias) || r.bias < 0.0 {
+        fail problem("bias", "receiver.bias", "задай скінченний невід’ємний допуск")
+    }
+    if !std.f32.is_finite(width) || width < 0.0 {
+        fail problem("lamp", "width", "задай скінченну невід’ємну ширину лампи")
+    }
+    if taps.len() == 0 { fail problem("samples", "taps", "передай хоча б одну пробу") }
+    records(taps, "taps", 3)?
+    let count = taps.len()/3
+    let lit = 0u64
+    let gaps = 0.0
+    let depths = 0.0
+    for i in 0u64..count {
+        let j = 3*i
+        let z = taps[j+2].to_f64()
+        if z < 0.0 {
+            fail problem("depth", "taps[${j+2}]", "передай додатну глибину або нуль для порожнього променя")
+        }
+        // Спершу порівнюємо в центрі вибраного текселя, потім усереднюємо.
+        let shift = taps[j].to_f64()*r.du.to_f64() + taps[j+1].to_f64()*r.dv.to_f64()
+        let d = r.depth.to_f64() + shift
+        if d <= 0.0 {
+            fail problem("projection", "taps[$j]", "зменш зсув, площина має бути перед лампою")
+        }
+        let gap = d-z
+        if z == 0.0 || gap <= r.bias.to_f64() {
+            lit += 1
+        } else {
+            gaps += gap
+            depths += z
+        }
+    }
+    // Подібні трикутники. Допуск лише відбирає перешкоди й не змінює їх висоти.
+    let penumbra = if depths > 0.0 { width.to_f64()*gaps/depths } else { 0.0 }
+    ShadowProbe { visibility: lit.to_f64()/count.to_f64(), penumbra }
+}
