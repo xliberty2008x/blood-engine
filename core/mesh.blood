@@ -1,0 +1,111 @@
+namespace core
+
+pub struct Mesh {
+    pub positions: Vec<f32> = []
+    pub indices: Vec<u32> = []
+}
+
+fn Mesh.vertex(mut mesh: Mesh, x: f32, y: f32, z: f32) -> u64 {
+    let n = mesh.positions.len()/3
+    mesh.positions.push(x)
+    mesh.positions.push(y)
+    mesh.positions.push(z)
+    n
+}
+
+fn Mesh.tri(mut mesh: Mesh, a: u64, b: u64, c: u64) {
+    mesh.indices.push(a.to_u32())
+    mesh.indices.push(b.to_u32())
+    mesh.indices.push(c.to_u32())
+}
+
+fn positive(x: f32, at: str) fails { Problem } {
+    if !(x > 0.0 && std.f32.is_finite(x)) {
+        fail problem("bad_size", at, "Invalid length", "Use a positive finite length in metres")
+    }
+}
+
+fn segments(n: u64) fails { Problem } {
+    if n < 3 {
+        fail problem("few_segments", "segments", "Cannot close a ring", "Use at least three segments")
+    }
+}
+
+fn capacity(rings: u64, n: u64) fails { Problem } {
+    if n > (0x100000000u64-2)/rings {
+        fail problem("too_many_vertices", "segments", "Indices exceed u32", "Reduce the number of rings or segments")
+    }
+}
+
+/// Profile pairs (radius, y), from bottom to top. Endpoints on the axis
+/// share one vertex each; an open end gets a triangle fan.
+pub fn revolve(profile: [f32], n: u64) -> Mesh fails { Problem } {
+    segments(n)?
+    if profile.len() < 4 || profile.len()%2 != 0 {
+        fail problem("bad_profile", "profile", "Incomplete profile", "Give at least two (radius, y) pairs")
+    }
+    let rings = profile.len()/2
+    let count: u64 = 0
+    for i in 0..rings {
+        let r = profile[2*i]
+        let y = profile[2*i+1]
+        // A pole at the same height as its neighbour explicitly closes a flat cap.
+        if !std.f32.is_finite(y) || (i > 0 && y < profile[2*i-1]) ||
+            (i > 0 && y == profile[2*i-1] && r != 0.0 && profile[2*i-2] != 0.0) {
+            fail problem("bad_height", "profile[$i].y", "Invalid ring height", "Increase finite heights between rings")
+        }
+        if r == 0.0 && (i == 0 || i+1 == rings) { continue }
+        positive(r, "profile[$i].radius")?
+        count += 1
+    }
+    if count == 0 || profile[1] == profile[profile.len()-1] {
+        fail problem("bad_profile", "profile", "No surface", "Include positive radius and height")
+    }
+    capacity(count, n)?
+    let mesh = Mesh {}
+    let prev = mesh.vertex(0.0, profile[1], 0.0)
+    for i in 0..rings {
+        let r = profile[2*i]
+        if r == 0.0 { continue }
+        let start = mesh.positions.len()/3
+        for j in 0..n {
+            let angle = 2.0*std.f64.PI*j.to_f64()/n.to_f64()
+            mesh.vertex(r*std.f64.cos(angle).to_f32(), profile[2*i+1], r*std.f64.sin(angle).to_f32())
+            let k = (j+1)%n
+            if prev == 0 {
+                mesh.tri(0, start+j, start+k)
+            } else {
+                mesh.tri(prev+j, start+j, prev+k)
+                mesh.tri(prev+k, start+j, start+k)
+            }
+        }
+        prev = start
+    }
+    let top = mesh.vertex(0.0, profile[profile.len()-1], 0.0)
+    for j in 0..n { mesh.tri(top, prev+(j+1)%n, prev+j) }
+    mesh
+}
+
+pub fn cylinder(radius: f32, height: f32, n: u64) -> Mesh fails { Problem } {
+    positive(radius, "radius")?
+    positive(height, "height")?
+    revolve([radius, -height/2.0, radius, height/2.0], n)?
+}
+
+pub fn sphere(radius: f32, n: u64, stacks: u64) -> Mesh fails { Problem } {
+    positive(radius, "radius")?
+    segments(n)?
+    if stacks < 2 {
+        fail problem("few_segments", "stacks", "Missing latitude", "Use at least two latitude intervals")
+    }
+    capacity(stacks-1, n)?
+    let profile: Vec<f32> = [0.0, -radius]
+    for i in 1..stacks {
+        let a = std.f64.PI*i.to_f64()/stacks.to_f64()
+        profile.push(radius*std.f64.sin(a).to_f32())
+        profile.push(-radius*std.f64.cos(a).to_f32())
+    }
+    profile.push(0.0)
+    profile.push(radius)
+    revolve(profile, n)?
+}
