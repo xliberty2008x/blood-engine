@@ -199,15 +199,19 @@ priv fn after(a: [f32;12], b: [f32;12]) -> [f32;12] {
 }
 
 /// Climb from a mesh without a skin to the joint that carries it. None: no joint does.
-priv fn seat_of(doc: Document, id: u64, order: Order, parent: [u64], model: Model) -> Option<Seat> fails { Problem } {
-    let n=order.slot.len()
+priv fn seat_of(doc: Document, id: u64, mut order: Order, parent: [u64], model: Model) -> Option<Seat> fails { Problem } {
+    let (n,size)=(order.slot.len(),doc.nodes.len())
     let m=local(doc.nodes[id],"nodes[$id]")?
+    let chain: Vec<u64>=[id]
     let i=parent[id]
-    while i<doc.nodes.len() && order.by_node[i]==n {
+    while i<size && order.by_node[i]==n {
+        if chain.len()==size { fail issue("cycle","nodes[$id]","node hierarchy contains a cycle") }
+        chain.push(i)
         m=after(local(doc.nodes[i],"nodes[$i]")?,m)
         i=parent[i]
     }
-    if i>=doc.nodes.len() { return .None }
+    if i>=size { return .None }
+    for k in chain { order.hung[k]=true }
     let joint=order.by_node[i]
     // The palette takes a point from the bind pose, so undo the inverse bind first. It is rigid:
     // its inverse is the transposed turn, and the move turned back.
@@ -226,7 +230,7 @@ priv fn seat_of(doc: Document, id: u64, order: Order, parent: [u64], model: Mode
     .Some(.Joint { index: joint, m: seat })
 }
 
-fn geometry(doc: Document, bin: [u8], skin: u64, order: Order, mut model: Model) fails { Problem } {
+fn geometry(doc: Document, bin: [u8], skin: u64, mut order: Order, mut model: Model) fails { Problem } {
     let parent=Vec.filled(doc.nodes.len(),doc.nodes.len())
     for i in 0u64..doc.nodes.len() { for c in doc.nodes[i].children { parent[c]=i } }
     for i in 0u64..doc.nodes.len() {
@@ -240,7 +244,7 @@ fn geometry(doc: Document, bin: [u8], skin: u64, order: Order, mut model: Model)
             if node.mesh.is_none() { fail issue("mesh","nodes[$i]","attach a mesh to the skinned node") }
         } else {
             if node.mesh.is_none() { continue }
-            let .Some(own)=seat_of(doc,i,order,parent,model)? else { model.apart.push(title(node,i)); continue }
+            let .Some(own)=seat_of(doc,i,mut order,parent,model)? else { model.apart.push(title(node,i)); continue }
             seat=own
         }
         let .Some(id)=node.mesh else { continue }

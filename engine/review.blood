@@ -1,0 +1,114 @@
+/// Faults of motion that no still frame shows. An agent cannot watch the film, so these numbers
+/// watch it. All of them are warnings: a flight or a leap may be meant.
+namespace engine
+
+/// What changes between two moments this close is a leap.
+const BLINK: f64 = 0.000001
+/// A twentieth of the model's height is seen, and so is a turn by 20 degrees.
+const LEAP: f64 = 0.05
+const SNAP: f64 = 0.35
+
+pub fn Motion.review(m: Motion, d: SceneDoc, mut r: Report) {
+    for i in 0..m.actors.len() {
+        let at = "models[${d.model(m.actors[i].id) ?? 0}].play"
+        for j in 0..m.actors[i].cues.len() {
+            m.review_steps(i, j, at, mut r)
+            m.review_seams(i, j, at, mut r)
+        }
+    }
+    for i in 0..m.tracks.len() {
+        let k = m.tracks[i]
+        if !k.along { continue }
+        for s in k.at {
+            let turned = std.f64.abs(wrap(m.heading(i, s.t) - m.heading(i, s.t - BLINK)))
+            if turned > SNAP {
+                r.warn("sharp_turn", "moves[${d.moves_of(k.id) ?? 0}]", "${k.id} turns by ${round(turned * 180.0 / std.f64.PI, 1.0)} degrees at once at ${s.t} s; let it stand there for a while, or take the smooth path")
+            }
+        }
+    }
+}
+
+/// To the nearest of `parts` in one: 100 keeps two decimals.
+priv fn round(x: f64, parts: f64) -> f64 { std.f64.floor(x * parts + 0.5) / parts }
+
+/// When the clip after this one takes over.
+priv fn Actor.until(a: Actor, cue: u64) -> f64 { if cue + 1 < a.cues.len() { a.cues[cue + 1].from } else { LONGEST } }
+
+/// Do the steps of a clip go as far and as fast as the path?
+priv fn Motion.review_steps(m: Motion, actor: u64, cue: u64, at: str, mut r: Report) {
+    let a = m.actors[actor]
+    let b = m.bodies[a.body]
+    let q = a.cues[cue]
+    let name = b.model.clips[q.clip].name
+    let until = a.until(cue)
+    let far = m.gone(a.track, q.from, until)
+    let own = 0.0f64
+    if q.grip && b.strides[q.clip] is .Some(s) {
+        let first = true
+        for i in 0..cue { if a.cues[i].grip && a.cues[i].clip == q.clip { first = false } }
+        if first {
+            r.note("${a.id}.$name.stride_m", s.total() * a.scale)
+            r.note("${a.id}.$name.stride_s", b.length(q.clip))
+        }
+        own = if q.repeat { far } else { (s.total() - s.gone(m.clock(actor, cue, q.from).0)) * a.scale }
+        let (fast, when) = m.fastest(a.track, q.from, until)
+        let times = fast / (s.fastest() * a.scale)
+        if times > 2.0 { r.warn("hurried", "$at[$cue]", "at ${round(when, 100.0)} s the way asks $name for ${round(times, 10.0)} times its own speed; give it more time or a faster clip") }
+    }
+    if far - own > LEAP * b.tall * a.scale {
+        r.warn("feet_slide", "$at[$cue]", "${a.id} goes ${round(far - own, 1000.0)} m while $name does not step along; use grip with a clip that walks")
+    }
+}
+
+/// Does the body stay where it is when a clip takes over, and when it begins again?
+priv fn Motion.review_seams(m: Motion, actor: u64, cue: u64, at: str, mut r: Report) {
+    let a = m.actors[actor]
+    let b = m.bodies[a.body]
+    let q = a.cues[cue]
+    let name = b.model.clips[q.clip].name
+    let seen = LEAP * b.tall * a.scale
+    if cue > 0 {
+        let leap = farthest(m.skin(actor, q.from - BLINK), m.skin(actor, q.from))
+        if leap > seen { r.warn("leap", "$at[$cue]", "${a.id} leaps by ${round(leap * 1000.0, 1.0)} mm at ${q.from} s, where $name takes over; blend them, or keep what the clip before has done") }
+    }
+    if q.repeat && m.clock(actor, cue, a.until(cue)).1 > 0 {
+        let long = b.length(q.clip)
+        let again = b.sample(q.clip, 0.0)
+        if q.keep { b.carry(mut again, b.drift(q.clip, long)) }
+        let leap = farthest(b.skin(b.sample(q.clip, long)), b.skin(again)) * a.scale
+        if leap > seen { r.warn("leap", "$at[$cue]", "${a.id} leaps by ${round(leap * 1000.0, 1.0)} mm each time $name begins again; it does not end where it begins, so take loop: false") }
+    }
+}
+
+/// The longest way of one point of the skin between two shapes.
+priv fn farthest(a: [f32], b: [f32]) -> f64 {
+    let out = 0.0f32
+    for i in 0..a.len() / 6 {
+        let (x, y, z) = (b[6 * i] - a[6 * i], b[6 * i + 1] - a[6 * i + 1], b[6 * i + 2] - a[6 * i + 2])
+        out = std.num.max(out, x * x + y * y + z * z)
+    }
+    std.f32.sqrt(out).to_f64()
+}
+
+/// The highest speed of a clip's own steps.
+priv fn Stride.fastest(s: Stride) -> f64 {
+    let out = 0.0f64
+    for i in 1..s.way.len() { out = std.num.max(out, (s.way[i] - s.way[i - 1]) / (s.times[i] - s.times[i - 1])) }
+    out
+}
+
+/// The highest speed along a path between two moments, and when.
+priv fn Motion.fastest(m: Motion, track: u64, from: f64, to: f64) -> (f64, f64) {
+    let s = m.tracks[track].at
+    let best = (0.0f64, from)
+    for i in 1..s.len() {
+        let (lo, hi) = (std.num.max(from, s[i - 1].t), std.num.min(to, s[i].t))
+        if !(hi > lo) { continue }
+        for k in 0u64..16 {
+            let (a, b) = (lo + (hi - lo) * k.to_f64() / 16.0, lo + (hi - lo) * (k + 1).to_f64() / 16.0)
+            let v = m.gone(track, a, b) / (b - a)
+            if v > best.0 { best = (v, a) }
+        }
+    }
+    best
+}

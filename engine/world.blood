@@ -7,13 +7,17 @@ pub struct Part {
     pub id: str
     /// Index into `World.looks`.
     pub look: u64
-    pub mesh: bloodshot.Mesh3D
+    /// Where it is now, in metres of the world.
+    pub mesh: bloodshot.Mesh3D = bloodshot.Mesh3D {}
     /// Linear colour per vertex, before the look's own correction.
     pub color: Vec<bloodshot.V3>
     /// UVs are surface metres. Otherwise the look is projected from the world axes.
     pub metric_uv: bool = false
     /// Set when this part repeats a shape that other parts may repeat too.
     pub stamp: Option<Stamp> = .None
+    pub mover: Mover = .Nothing
+    /// The shape of a part that moves, before anything has moved it.
+    pub home: bloodshot.Mesh3D = bloodshot.Mesh3D {}
 }
 
 /// Which of `World.molds` a part repeats, and where this copy stands.
@@ -27,6 +31,7 @@ pub struct World {
     pub molds: Vec<bloodshot.Mesh3D> = []
     /// How `source` and `objects` read their UVs.
     pub metric_uv: bool = false
+    pub motion: Motion = Motion {}
     ids: Set<str> = Set.new()
 }
 
@@ -129,7 +134,6 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
         match l.kind {
             .Area { size, target } => {
                 check_vec(mut r, "$at.kind.target", target)
-                check_aim(mut r, "$at.kind.target", l.at, target)
                 if size.len() != 2 || !(size[0] > 0.0) || !(size[1] > 0.0) {
                     r.error("bad_size", "$at.kind.size", "expected [width, height] above zero")
                 }
@@ -143,14 +147,12 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
         if !ids.insert(c.id.clone()) { r.error("duplicate_id", "$at.id", "${c.id} is already used") }
         check_vec(mut r, "$at.eye", c.eye)
         check_vec(mut r, "$at.target", c.target)
-        check_aim(mut r, "$at.target", c.eye, c.target)
-        if c.up.len() > 0 && c.roll_deg().is_none() {
-            r.error("bad_vector", "$at.up", "expected three finite numbers that do not point along the view")
-        }
         check_range(mut r, "$at.fov_deg", c.fov_deg, 5.0, 150.0)
         check_range(mut r, "$at.f_stop", c.f_stop, 0.0, 64.0)
         if c.focus_m is .Some(f) { check_range(mut r, "$at.focus_m", f, 0.001, 100000.0) }
     }
+    d.check_views(mut r)
+    d.check_motion(mut r)
     if d.cameras.len() == 0 { r.warn("no_camera", "cameras", "nothing to render without a camera") }
     if d.lights.len() == 0 && d.render.ambient_power <= 0.0 { r.warn("no_light", "lights", "the frame will be black") }
     if d.source.is_none() && d.models.len() == 0 && d.objects.len() == 0 { r.error("empty_scene", "objects", "no source, no models and no objects") }
@@ -177,9 +179,24 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
 priv fn check_color(mut r: Report, at: str, c: Option<str>) {
     if c is .Some(text) && color(text).is_none() { r.error("bad_color", at, "expected #rrggbb, found $text") }
 }
-priv fn check_vec(mut r: Report, at: str, v: [f64]) {
+fn check_vec(mut r: Report, at: str, v: [f64]) {
     if vec3(v).is_none() { r.error("bad_vector", at, "expected three finite numbers") }
 }
+/// Where the lamps and the cameras look. On their way they may come too close to what they face, so
+/// every moment is checked again.
+fn SceneDoc.check_views(d: SceneDoc, mut r: Report) {
+    for i in 0..d.lights.len() {
+        if d.lights[i].kind is .Area { target, .. } { check_aim(mut r, "lights[$i].kind.target", d.lights[i].at, target) }
+    }
+    for i in 0..d.cameras.len() {
+        let c = d.cameras[i]
+        check_aim(mut r, "cameras[$i].target", c.eye, c.target)
+        if c.up.len() > 0 && c.roll_deg().is_none() {
+            r.error("bad_vector", "cameras[$i].up", "expected three finite numbers that do not point along the view")
+        }
+    }
+}
+
 /// A lamp or a camera and the point that it faces. The tracer and Roblox keep seven digits of a
 /// coordinate. Points closer than a thousandth of the largest one, or than a millimetre, would leave
 /// the direction to rounding. Broken points are named already.
@@ -195,7 +212,7 @@ priv fn check_aim(mut r: Report, at: str, from: [f64], to: [f64]) {
         r.error("bad_vector", at, "this point has to be at least $largest mm from the lamp or camera that faces it")
     }
 }
-priv fn check_range(mut r: Report, at: str, x: f64, lo: f64, hi: f64) {
+fn check_range(mut r: Report, at: str, x: f64, lo: f64, hi: f64) {
     if !(x >= lo && x <= hi) { r.error("out_of_range", at, "$x is outside $lo to $hi") }
 }
 priv fn check_shape(mut r: Report, at: str, s: ShapeDoc) {
@@ -226,7 +243,7 @@ priv fn check_shape(mut r: Report, at: str, s: ShapeDoc) {
     }
 }
 
-/// Build the world. Call it only after `check` found no errors.
+/// Build the world as it is at time 0. Call it only after `check` found no errors.
 pub fn World.load(d: SceneDoc, dir: str, px_limit: u64, mut r: Report) -> World
 needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     let w = World {}
@@ -234,20 +251,33 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
         if Look.new(d.materials[i], px_limit, (i + 1).to_u32()) is .Some(l) { w.looks.push(l) }
     }
     let files: Vec<GlbFile> = []
+    let bodies: Vec<Body> = []
     let binds = Binds { used: Vec.filled(d.bind.len(), false) }
     if d.source is .Some(s) {
         w.metric_uv = s.uv == "meters"
-        if open_glb(mut files, dir, s.glb, "source.glb", mut r) is .Some(k) {
+        if open_glb(mut files, mut bodies, dir, s.glb, "source.glb", mut r) is .Some(k) {
+            if files[k].body.is_some() { r.error("bad_glb", "source.glb", "this file has a skeleton: put it under models") }
             for n in files[k].nodes {
                 let .Some(look) = binds.look(d, w, n.name, mut r) else { continue }
-                w.add(Part { id: n.name.clone(), look, mesh: n.mesh.clone(), color: w.paint(d, look, n), metric_uv: w.metric_uv })
+                w.add(Part { id: n.name.clone(), look, mesh: n.mesh.clone(), color: w.paint(d, look, n.paint, n.mesh.positions.len()), metric_uv: w.metric_uv })
             }
         }
     }
+    let opened: Vec<Option<u64>> = []
+    let worn: Vec<Option<u64>> = []
+    for i in 0..d.models.len() {
+        let k = open_glb(mut files, mut bodies, dir, d.models[i].glb, "models[$i].glb", mut r)
+        worn.push(if k is .Some(j) { files[j].body } else { .None })
+        opened.push(k)
+    }
+    w.motion = Motion.plan(d, bodies, worn, mut r)
+    if r.ok { w.motion.review(d, mut r) }
+    let actors = 0u64
     let cast: Vec<(u64, f64, u64)> = []
     for i in 0..d.models.len() {
         let m = d.models[i]
-        let .Some(k) = open_glb(mut files, dir, m.glb, "models[$i].glb", mut r) else { continue }
+        let .Some(k) = opened[i] else { continue }
+        if worn[i].is_some() { w.embody(d, m, actors, mut binds, mut r); actors += 1; continue }
         let first = w.cast(mut cast, files[k], k, m.scale)
         let place = placement(m.at, m.turn)
         for j in 0..files[k].nodes.len() {
@@ -255,11 +285,13 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
             let name = "${m.id}/${n.name}"
             let .Some(look) = binds.look(d, w, name, mut r) else { continue }
             let mesh = w.molds[first + j].clone()
+            let color = w.paint(d, look, n.paint, mesh.positions.len())
+            if w.motion.track(m.id) is .Some(track) {
+                w.add(Part { id: name, look, home: mesh, color, metric_uv: m.uv == "meters", mover: .Track { track } }.settled(w.looks[look]))
+                continue
+            }
             to_world(mut mesh, place)
-            w.add(Part {
-                id: name, look, mesh, color: w.paint(d, look, n), metric_uv: m.uv == "meters"
-                stamp: .Some(Stamp { mold: first + j, place })
-            })
+            w.add(Part { id: name, look, mesh, color, metric_uv: m.uv == "meters", stamp: .Some(Stamp { mold: first + j, place }) })
         }
     }
     for i in 0..d.bind.len() {
@@ -267,18 +299,23 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     }
     for o in d.objects {
         let mesh = shape_mesh(o.shape)
-        to_world(mut mesh, placement(o.at, o.turn))
         let .Some(look) = look_index(w.looks, o.material) else { continue }
         let own: Option<bloodshot.V3> = if o.color is .Some(c) { color(c) } else { .None }
         let tint = own ?? w.looks[look].tint
         let n = mesh.positions.len()
+        if w.motion.track(o.id) is .Some(track) {
+            w.add(Part { id: o.id.clone(), look, home: mesh, color: Vec.filled(n, tint), metric_uv: w.metric_uv, mover: .Track { track } }.settled(w.looks[look]))
+            continue
+        }
+        to_world(mut mesh, placement(o.at, o.turn))
         w.add(Part { id: o.id.clone(), look, mesh, color: Vec.filled(n, tint), metric_uv: w.metric_uv })
     }
+    if r.ok { w.pose(0.0) }
     w
 }
 
 /// Add a part. A GLB may repeat a node name, and the package must still tell the parts apart.
-priv fn World.add(mut w: World, move part: Part) {
+fn World.add(mut w: World, move part: Part) {
     let name = part.id.clone()
     let n = 2u64
     while w.ids.contains(part.id) { part.id = "$name#$n"; n += 1 }
@@ -293,23 +330,35 @@ priv fn look_index(looks: [Look], id: str) -> Option<u64> {
 
 /// One node of a file with its mesh where the file puts it.
 priv struct GlbNode { name: str, mesh: bloodshot.Mesh3D, paint: Vec<bloodshot.V3> }
-priv struct GlbFile { path: str, nodes: Vec<GlbNode> }
+/// Either `nodes`, or a place in the list of bodies: a file with a skeleton comes in one piece.
+priv struct GlbFile { path: str, nodes: Vec<GlbNode>, body: Option<u64> }
 
 /// The place of a file in `files`. It is read when it is met for the first time.
-priv fn open_glb(mut files: Vec<GlbFile>, dir: str, glb: str, at: str, mut r: Report) -> Option<u64> needs { std.sys.Fs } {
+priv fn open_glb(mut files: Vec<GlbFile>, mut bodies: Vec<Body>, dir: str, glb: str, at: str, mut r: Report) -> Option<u64> needs { std.sys.Fs } {
     let path = if glb.starts_with("/") { glb.clone() } else { std.path.join(dir, glb) }
     for i in 0..files.len() { if files[i].path == path { return .Some(i) } }
-    let nodes = try { read_glb(path)? } catch {
+    let file = GlbFile { path: path.clone(), nodes: [], body: .None }
+    try {
+        let data = std.sys.Fs.read(path)?
+        if rigglb.skins(data) == 0 { file.nodes = read_nodes(data)? } else {
+            let body = Body.new(rigglb.read(data, 0)?)?
+            if body.model.apart.len() > 0 {
+                r.error("loose_mesh", at, "$path: the skeleton does not move ${std.text.join(body.model.apart, ", ")}; hang it on a joint or take it out")
+            }
+            file.body = .Some(bodies.len())
+            bodies.push(body)
+        }
+    } catch {
         std.sys.IoError { kind, .. } => { r.error("io", at, "$path: $kind"); return .None }
         bloodshot.Error { detail, .. } => { r.error("bad_glb", at, "$path: $detail"); return .None }
+        rigglb.Problem { at: where, message, .. } => { r.error("bad_glb", at, "$path: $where: $message"); return .None }
     }
-    files.push(GlbFile { path, nodes })
+    files.push(file)
     .Some(files.len() - 1)
 }
 
-priv fn read_glb(path: str) -> Vec<GlbNode> needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+priv fn read_nodes(data: [u8]) -> Vec<GlbNode> fails { bloodshot.Error } {
     let g = bloodshot.Geometry3D {}
-    let data = std.sys.Fs.read(path)?
     let nodes: Vec<GlbNode> = []
     for item in g.glb_scene(data)? {
         let mesh = g.mesh(item.part.mesh)?
@@ -322,10 +371,10 @@ priv fn read_glb(path: str) -> Vec<GlbNode> needs { std.sys.Fs } fails { bloodsh
 }
 
 /// Which rows of `bind` have found a node.
-priv struct Binds { used: Vec<bool> }
+struct Binds { used: Vec<bool> }
 
 /// The look of a node, by the first row that matches its name.
-priv fn Binds.look(mut b: Binds, d: SceneDoc, w: World, name: str, mut r: Report) -> Option<u64> {
+fn Binds.look(mut b: Binds, d: SceneDoc, w: World, name: str, mut r: Report) -> Option<u64> {
     for i in 0..d.bind.len() {
         if !glob(d.bind[i].nodes, name) { continue }
         b.used[i] = true
@@ -336,8 +385,8 @@ priv fn Binds.look(mut b: Binds, d: SceneDoc, w: World, name: str, mut r: Report
 }
 
 /// A colour on the material wins; otherwise the file's vertex colours are the surface.
-priv fn World.paint(w: World, d: SceneDoc, look: u64, n: GlbNode) -> Vec<bloodshot.V3> {
-    if d.materials[look].color.is_some() || n.paint.len() == 0 { Vec.filled(n.mesh.positions.len(), w.looks[look].tint) } else { n.paint.clone() }
+fn World.paint(w: World, d: SceneDoc, look: u64, own: [bloodshot.V3], points: u64) -> Vec<bloodshot.V3> {
+    if d.materials[look].color.is_some() || own.len() == 0 { Vec.filled(points, w.looks[look].tint) } else { Vec.from_fn(points, |i| own[i]) }
 }
 
 /// The first of the file's shapes in `molds`, in this size. `cast` remembers the sizes already made.

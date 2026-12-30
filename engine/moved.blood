@@ -1,0 +1,105 @@
+/// Parts that do not stay where they are. Their own shape is kept beside the one in the world, so
+/// any moment can follow any other.
+namespace engine
+
+pub enum Mover {
+    Nothing
+    /// The whole part goes along a track.
+    Track { track: u64 }
+    /// A skeleton bends it. `points` names the vertex of the body behind each vertex of the part.
+    Skin { actor: u64, points: Vec<u32> }
+}
+
+/// The parts of a model with a skeleton, one for each surface of its file.
+fn World.embody(mut w: World, d: SceneDoc, doc: ModelDoc, actor: u64, mut binds: Binds, mut r: Report) {
+    let body = w.motion.actors[actor].body
+    let k = doc.scale.to_f32()
+    for i in 0..w.motion.bodies[body].model.surfaces.len() {
+        let m = w.motion.bodies[body].model
+        let s = m.surfaces[i]
+        let twins = 0u64
+        for x in m.surfaces { if x.node == s.node { twins += 1 } }
+        let name = if twins > 1 && s.material.len() > 0 { "${doc.id}/${s.node}/${s.material}" } else { "${doc.id}/${s.node}" }
+        let mesh = bloodshot.Mesh3D {}
+        let color: Vec<bloodshot.V3> = []
+        for v in s.vertex..s.vertex + s.vertices {
+            let p = m.vertices[14 * v..14 * v + 6]
+            mesh.positions.push(bloodshot.v3(p[0], p[1], p[2]).mul(k))
+            mesh.normals.push(bloodshot.v3(p[3], p[4], p[5]))
+            mesh.uvs.push(bloodshot.UV3D { u: m.uvs[2 * v] * k, v: m.uvs[2 * v + 1] * k })
+            if s.color { color.push(bloodshot.v3(m.colors[3 * v], m.colors[3 * v + 1], m.colors[3 * v + 2])) }
+        }
+        for j in s.index..s.index + s.indices { mesh.indices.push(m.indices[j] - s.vertex.to_u32()) }
+        let mover = Mover.Skin { actor, points: Vec.from_fn(s.vertices, |j| (s.vertex + j).to_u32()) }
+        let .Some(look) = binds.look(d, w, name, mut r) else { continue }
+        let paint = w.paint(d, look, color, mesh.positions.len())
+        w.add(Part { id: name, look, home: mesh, color: paint, metric_uv: doc.uv == "meters", mover }.settled(w.looks[look]))
+    }
+}
+
+/// A moving part keeps its pattern. The tracer lays a tile over the world, where it would stand
+/// still while the part goes through it, so the part gets texture coordinates of its own.
+fn Part.settled(move p: Part, look: Look) -> Part {
+    if p.metric_uv || look.px == 0 { return p }
+    let from = unwrap(mut p.home)
+    p.color = Vec.from_fn(from.len(), |i| p.color[from[i].to_u64()])
+    if p.mover is .Skin { actor, points } { p.mover = .Skin { actor, points: Vec.from_fn(from.len(), |i| points[from[i].to_u64()]) } }
+    p.metric_uv = true
+    p
+}
+
+/// Texture coordinates in metres of the part's own frame, each triangle seen from the side that it
+/// faces, as the tracer and Roblox lay their tiles. Corners between two sides are doubled. Returns
+/// the old corner of every new one.
+fn unwrap(mut mesh: bloodshot.Mesh3D) -> Vec<u32> {
+    let from: Vec<u32> = []
+    let met: Map<u64, u32> = Map.new()
+    let out = bloodshot.Mesh3D {}
+    for t in 0..mesh.indices.len() / 3 {
+        let i = [mesh.indices[t * 3], mesh.indices[t * 3 + 1], mesh.indices[t * 3 + 2]]
+        let a = mesh.positions[i[0].to_u64()]
+        let n = mesh.positions[i[1].to_u64()].sub(a).cross(mesh.positions[i[2].to_u64()].sub(a))
+        let (x, y, z) = (std.f32.abs(n.x), std.f32.abs(n.y), std.f32.abs(n.z))
+        let axis = if y >= x && y >= z { 1u64 } else if x >= z { 0u64 } else { 2u64 }
+        let side = if coord(n, axis) < 0.0 { -1.0f32 } else { 1.0f32 }
+        for v in i {
+            let key = v.to_u64() * 6 + axis * 2 + (if side < 0.0 { 1u64 } else { 0u64 })
+            if met.get_cloned(key) is .Some(old) { out.indices.push(old); continue }
+            let p = mesh.positions[v.to_u64()]
+            let (u, w) = if axis == 0 { (-side * p.z, p.y) } else if axis == 1 { (p.x, -side * p.z) } else { (side * p.x, p.y) }
+            met.insert(key, from.len().to_u32())
+            out.indices.push(from.len().to_u32())
+            out.positions.push(p)
+            out.normals.push(mesh.normals[v.to_u64()])
+            out.uvs.push(bloodshot.UV3D { u, v: w })
+            from.push(v)
+        }
+    }
+    mesh = out
+    from
+}
+
+/// Put everything that moves where it is at `t`, in seconds of the scene.
+pub fn World.pose(mut w: World, t: f64) {
+    let skins: Vec<Vec<f32>> = []
+    for i in 0..w.motion.actors.len() { skins.push(w.motion.skin(i, t)) }
+    for i in 0..w.parts.len() {
+        match w.parts[i].mover {
+            .Nothing => ()
+            .Track { track } => {
+                let mesh = w.parts[i].home.clone()
+                to_world(mut mesh, w.motion.place(track, t))
+                w.parts[i].mesh = mesh
+            }
+            .Skin { actor, points } => {
+                let mesh = w.parts[i].home.clone()
+                for j in 0..points.len() {
+                    let v = skins[actor][6 * points[j].to_u64()..6 * points[j].to_u64() + 6]
+                    mesh.positions[j] = bloodshot.v3(v[0], v[1], v[2])
+                    mesh.normals[j] = bloodshot.v3(v[3], v[4], v[5])
+                }
+                w.parts[i].mesh = mesh
+            }
+        }
+    }
+}
