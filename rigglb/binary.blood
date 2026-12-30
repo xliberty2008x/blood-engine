@@ -51,7 +51,7 @@ fn span(doc: Document, index: u64, shape: str, lanes: u64, role: str) -> Span fa
     let c = a.component
     let small = c==5121 || c==5123
     let ok = if role=="joints" { small && !a.normalized }
-        else if role=="weights" { (small && a.normalized) || (c==5126 && !a.normalized) }
+        else if role=="weights" || role=="uvs" || role=="colors" { (small && a.normalized) || (c==5126 && !a.normalized) }
         else if role=="indices" { (small || c==5125) && !a.normalized }
         else { c==5126 && !a.normalized }
     if !ok || a.shape!=shape || a.count==0 {
@@ -59,7 +59,7 @@ fn span(doc: Document, index: u64, shape: str, lanes: u64, role: str) -> Span fa
     }
     let bytes = if c==5121 {1u64} else if c==5123 {2u64} else {4u64}
     let width = bytes*lanes
-    let attribute = role=="joints" || role=="weights" || role=="positions" || role=="normals"
+    let attribute = role=="joints" || role=="weights" || role=="positions" || role=="normals" || role=="uvs" || role=="colors"
     if !attribute && v.stride is .Some(_) {
         fail issue("stride",at,"use tightly packed data outside vertex attributes")
     }

@@ -1,6 +1,10 @@
 namespace rigglb
 
-priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, at: str, mut model: Model) fails { Problem } {
+/// Where the points of a mesh go before the skeleton moves them. A skinned mesh is already there.
+/// A mesh that hangs on a joint, such as an eye, follows that joint alone.
+priv enum Seat { Skin, Joint { index: u64, m: [f32;12] } }
+
+priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, seat: Seat, at: str, mut model: Model) fails { Problem } {
     let a=p.attributes
     if p.mode!=4 { fail issue("topology",at,"triangulate the mesh") }
     if p.targets.len()!=0 { fail issue("morph",at,"bake morph targets into the base mesh") }
@@ -9,18 +13,24 @@ priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, at: str, m
     }
     let .Some(pos)=a.position else { fail issue("attribute",at,"missing POSITION") }
     let .Some(nor)=a.normal else { fail issue("attribute",at,"missing NORMAL") }
-    let .Some(ids)=a.joints else { fail issue("attribute",at,"missing JOINTS_0") }
-    let .Some(wts)=a.weights else { fail issue("attribute",at,"missing WEIGHTS_0") }
     let points=span(doc,pos,"VEC3",3,"positions")?
     let normals=span(doc,nor,"VEC3",3,"normals")?
-    let joints=span(doc,ids,"VEC4",4,"joints")?
-    let weights=span(doc,wts,"VEC4",4,"weights")?
     let count=points.count
     let base=model.vertices.len()/14
-    if normals.count!=count || weights.count!=count || joints.count!=count {
+    if normals.count!=count { fail issue("count",at,"all attributes must have the same number of vertices") }
+    if base+count>4294967296u64 { fail issue("index",at,"combined indices must fit in u32") }
+    paint(doc,b,a,count,at,mut model)?
+    if seat is .Joint { index, m } {
+        hang(b,points,normals,index,m,at,mut model)?
+        return faces(doc,b,p,count,base,mirrored(m),at,mut model)?
+    }
+    let .Some(ids)=a.joints else { fail issue("attribute",at,"missing JOINTS_0") }
+    let .Some(wts)=a.weights else { fail issue("attribute",at,"missing WEIGHTS_0") }
+    let joints=span(doc,ids,"VEC4",4,"joints")?
+    let weights=span(doc,wts,"VEC4",4,"weights")?
+    if weights.count!=count || joints.count!=count {
         fail issue("count",at,"all attributes must have the same number of vertices")
     }
-    if base+count>4294967296u64 { fail issue("index",at,"combined indices must fit in u32") }
     for i in 0u64..count {
         let norm=0.0f32
         for j in 0u64..3u64 {
@@ -61,6 +71,11 @@ priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, at: str, m
             model.vertices.push(index.to_f32())
         }
     }
+    faces(doc,b,p,count,base,false,at,mut model)?
+}
+
+priv fn faces(doc: Document, b: [u8], p: Primitive, count: u64, base: u64, flip: bool, at: str, mut model: Model) fails { Problem } {
+    let first=model.indices.len()
     if p.indices is .Some(index) {
         let indices=span(doc,index,"SCALAR",1,"indices")?
         if indices.count%3!=0 { fail issue("triangle",at,"index count must be a multiple of three") }
@@ -76,19 +91,175 @@ priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, at: str, m
         if count%3!=0 { fail issue("triangle",at,"unindexed vertex count must be a multiple of three") }
         for i in 0u64..count { model.indices.push((base+i).to_u32()) }
     }
+    // A mirrored mesh would show its inside.
+    if flip {
+        for i in 0u64..(model.indices.len()-first)/3 {
+            let k=first+3*i+1
+            let second=model.indices[k]
+            model.indices[k]=model.indices[k+1]
+            model.indices[k+1]=second
+        }
+    }
+}
+
+/// UVs and colours do not depend on the skeleton. A primitive without them gets 0 and 1.
+priv fn paint(doc: Document, b: [u8], a: Attributes, count: u64, at: str, mut model: Model) fails { Problem } {
+    if a.uv is .Some(id) {
+        let uvs=span(doc,id,"VEC2",2,"uvs")?
+        if uvs.count!=count { fail issue("count",at,"all attributes must have the same number of vertices") }
+        for i in 0u64..count {
+            for j in 0u64..2 {
+                let x=uvs.number(b,i,j)
+                if !std.f32.is_finite(x) { fail issue("number","$at.TEXCOORD_0[$i]","expected finite coordinates") }
+                model.uvs.push(x)
+            }
+        }
+    } else {
+        for i in 0u64..2*count { model.uvs.push(0.0f32) }
+    }
+    if a.color is .Some(id) {
+        let four=id<doc.accessors.len() && doc.accessors[id].shape=="VEC4"
+        let colors=span(doc,id,if four {"VEC4"} else {"VEC3"},if four {4u64} else {3u64},"colors")?
+        if colors.count!=count { fail issue("count",at,"all attributes must have the same number of vertices") }
+        for i in 0u64..count {
+            for j in 0u64..3 {
+                let x=colors.number(b,i,j)
+                if !(x>=0.0f32 && x<=1.0f32) { fail issue("color","$at.COLOR_0[$i]","expected linear colours in [0,1]") }
+                model.colors.push(x)
+            }
+        }
+    } else {
+        for i in 0u64..3*count { model.colors.push(1.0f32) }
+    }
+}
+
+priv fn minor(m: [f32;12], r: u64, c: u64) -> f32 {
+    let (r1,r2,c1,c2)=((r+1)%3,(r+2)%3,(c+1)%3,(c+2)%3)
+    m[4*r1+c1]*m[4*r2+c2]-m[4*r1+c2]*m[4*r2+c1]
+}
+
+priv fn mirrored(m: [f32;12]) -> bool { m[0]*minor(m,0,0)+m[1]*minor(m,0,1)+m[2]*minor(m,0,2)<0.0f32 }
+
+/// Points of a hanging mesh, with the full weight on its joint. Normals take the cofactors of the
+/// matrix, so an uneven scale keeps them square to the surface.
+priv fn hang(b: [u8], points: Span, normals: Span, joint: u64, m: [f32;12], at: str, mut model: Model) fails { Problem } {
+    if joint.to_f32().to_u64()!=joint { fail issue("joint",at,"joint index loses precision in f32") }
+    let side=if mirrored(m) {-1.0f32} else {1.0f32}
+    for i in 0u64..points.count {
+        for r in 0u64..3 {
+            let x=m[4*r+3]
+            for c in 0u64..3 { x+=m[4*r+c]*points.number(b,i,c) }
+            if !std.f32.is_finite(x) { fail issue("number","$at.POSITION[$i]","expected finite coordinates") }
+            model.vertices.push(x)
+        }
+        let n=[0.0f32;3]
+        let norm=0.0f32
+        for r in 0u64..3 {
+            for c in 0u64..3 { n[r]+=side*minor(m,r,c)*normals.number(b,i,c) }
+            norm+=n[r]*n[r]
+        }
+        if !(norm>0.0f32 && std.f32.is_finite(norm)) { fail issue("normal","$at.NORMAL[$i]","expected a finite nonzero normal") }
+        for r in 0u64..3 { model.vertices.push(n[r]/std.f32.sqrt(norm)) }
+        for w in [1.0f32,0.0,0.0,0.0, joint.to_f32(),0.0,0.0,0.0] { model.vertices.push(w) }
+    }
+}
+
+/// The matrix of one node, 3x4 by rows, with whatever scale it has.
+priv fn local(node: Node, at: str) -> [f32;12] fails { Problem } {
+    let m=[0.0f32;12]
+    if node.matrix is .Some(a) {
+        if a.len()!=16 { fail issue("transform",at,"expected sixteen matrix elements") }
+        for r in 0u64..3 { for c in 0u64..4 { m[4*r+c]=a[4*c+r] } }
+        return m
+    }
+    let (t,q,s)=(node.translation.clone(),node.rotation.clone(),node.scale.clone())
+    if t.len()!=3 || q.len()!=4 || s.len()!=3 { fail issue("transform",at,"export translation, rotation and scale") }
+    let (x,y,z,w)=(q[0],q[1],q[2],q[3])
+    let k=x*x+y*y+z*z+w*w
+    if !(std.f32.abs(k-1.0f32)<=0.01f32) { fail issue("rotation",at,"normalize the quaternion") }
+    k=2.0f32/k
+    let turn=[1.0f32-k*(y*y+z*z),k*(x*y-w*z),k*(x*z+w*y),
+              k*(x*y+w*z),1.0f32-k*(x*x+z*z),k*(y*z-w*x),
+              k*(x*z-w*y),k*(y*z+w*x),1.0f32-k*(x*x+y*y)]
+    for r in 0u64..3 {
+        for c in 0u64..3 { m[4*r+c]=turn[3*r+c]*s[c] }
+        m[4*r+3]=t[r]
+    }
+    m
+}
+
+priv fn after(a: [f32;12], b: [f32;12]) -> [f32;12] {
+    let m=[0.0f32;12]
+    for r in 0u64..3 {
+        for c in 0u64..4 {
+            m[4*r+c]=a[4*r]*b[c]+a[4*r+1]*b[4+c]+a[4*r+2]*b[8+c]+(if c==3 {a[4*r+3]} else {0.0f32})
+        }
+    }
+    m
+}
+
+/// Climb from a mesh without a skin to the joint that carries it. None: no joint does.
+priv fn seat_of(doc: Document, id: u64, order: Order, parent: [u64], model: Model) -> Option<Seat> fails { Problem } {
+    let n=order.slot.len()
+    let m=local(doc.nodes[id],"nodes[$id]")?
+    let i=parent[id]
+    while i<doc.nodes.len() && order.by_node[i]==n {
+        m=after(local(doc.nodes[i],"nodes[$i]")?,m)
+        i=parent[i]
+    }
+    if i>=doc.nodes.len() { return .None }
+    let joint=order.by_node[i]
+    // The palette takes a point from the bind pose, so undo the inverse bind first. It is rigid:
+    // its inverse is the transposed turn, and the move turned back.
+    let undo=[0.0f32;12]
+    for r in 0u64..3 {
+        for c in 0u64..3 {
+            undo[4*r+c]=model.bind[12*joint+4*c+r]
+            undo[4*r+3]-=model.bind[12*joint+4*c+r]*model.bind[12*joint+4*c+3]
+        }
+    }
+    let seat=after(undo,m)
+    for x in seat { if !std.f32.is_finite(x) { fail issue("transform","nodes[$id]","expected finite transforms") } }
+    if minor(seat,0,0)*seat[0]+minor(seat,0,1)*seat[1]+minor(seat,0,2)*seat[2]==0.0f32 {
+        fail issue("transform","nodes[$id]","a scale of zero leaves no surface")
+    }
+    .Some(.Joint { index: joint, m: seat })
 }
 
 fn geometry(doc: Document, bin: [u8], skin: u64, order: Order, mut model: Model) fails { Problem } {
+    let parent=Vec.filled(doc.nodes.len(),doc.nodes.len())
+    for i in 0u64..doc.nodes.len() { for c in doc.nodes[i].children { parent[c]=i } }
     for i in 0u64..doc.nodes.len() {
         let node=doc.nodes[i]
-        let .Some(s)=node.skin else { continue }
-        if s!=skin { continue }
-        let .Some(id)=node.mesh else { fail issue("mesh","nodes[$i]","attach a mesh to the skinned node") }
+        let seat: Seat=.Skin
+        if node.skin is .Some(s) {
+            if s!=skin {
+                if node.mesh.is_some() { model.apart.push(title(node,i)) }
+                continue
+            }
+            if node.mesh.is_none() { fail issue("mesh","nodes[$i]","attach a mesh to the skinned node") }
+        } else {
+            if node.mesh.is_none() { continue }
+            let .Some(own)=seat_of(doc,i,order,parent,model)? else { model.apart.push(title(node,i)); continue }
+            seat=own
+        }
+        let .Some(id)=node.mesh else { continue }
         if id>=doc.meshes.len() { fail issue("mesh","nodes[$i].mesh","invalid mesh index") }
         let mesh=doc.meshes[id]
         if mesh.primitives.len()==0 { fail issue("mesh","meshes[$id]","no primitives") }
         for j in 0u64..mesh.primitives.len() {
-            primitive(doc,bin,mesh.primitives[j],order,"meshes[$id].primitives[$j]",mut model)?
+            let p=mesh.primitives[j]
+            let (vertex,index)=(model.vertices.len()/14,model.indices.len())
+            primitive(doc,bin,p,order,seat,"meshes[$id].primitives[$j]",mut model)?
+            let material=if p.material is .Some(k) {
+                if k>=doc.materials.len() { fail issue("material","meshes[$id].primitives[$j]","invalid material index") }
+                doc.materials[k].name.clone()
+            } else { "" }
+            model.surfaces.push(Surface {
+                node: title(node,i), material
+                vertex, vertices: model.vertices.len()/14-vertex, index, indices: model.indices.len()-index
+                uv: p.attributes.uv.is_some(), color: p.attributes.color.is_some()
+            })
         }
     }
     if model.indices.len()==0 { fail issue("mesh","skins[$skin]","no triangles reference the selected skin") }

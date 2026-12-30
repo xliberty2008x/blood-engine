@@ -3,7 +3,7 @@ namespace rigglb
 // GLB 2.0 with one triangle. The child comes first in both the node list and
 // the skin. The mesh is a separate scene root. The first two buffer views
 // deliberately interleave two attributes each.
-priv const TRIANGLE_DOC: str = r##"{
+const TRIANGLE_DOC: str = r##"{
   "asset":{"version":"2.0"},
   "scene":0,"scenes":[{"nodes":[2,1]}],
   "nodes":[
@@ -45,7 +45,7 @@ priv const TRIANGLE_DOC: str = r##"{
   ]
 }"##
 
-priv fn triangle_bytes(doc: str) -> Vec<u8> {
+fn triangle_bytes(doc: str) -> Vec<u8> {
     triangle_with_keys(doc,[0.0f32,1.0, 1.0,0.0,0.0, 1.0,2.0,0.0, 0.0,0.0,0.0,1.0, 0.0,0.0,1.0,0.0])
 }
 
@@ -116,7 +116,7 @@ test "rigglb: reversed skin, interleaved normalized weights and partial LINEAR t
     assert std.f32.abs(v[20]*child_x+v[21]*root_x-8.0f32/3.0f32) < 0.000001f32
 }
 
-priv fn rejection(bytes: [u8]) -> str {
+fn rejection(bytes: [u8]) -> str {
     try { let _ = read(bytes,0)?; "" } catch { e => e.code.clone() }
 }
 
@@ -300,7 +300,7 @@ test "rigglb: reject dangling accessor, invalid influence, empty weights and dup
     assert rejection(bytes) == "time"
 }
 
-priv fn changed(find: str, replacement: str) -> Vec<u8> {
+fn changed(find: str, replacement: str) -> Vec<u8> {
     assert TRIANGLE_DOC.contains(find)
     triangle_bytes(TRIANGLE_DOC.replace(find,replacement))
 }

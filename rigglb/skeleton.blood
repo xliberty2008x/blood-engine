@@ -118,6 +118,7 @@ fn skeleton(doc: Document, bin: [u8], skin: u64, mut model: Model) -> Order fail
             } else {
                 let index=model.nodes.len()
                 model.nodes.push(id)
+                model.names.push(title(doc.nodes[id],id))
                 model.parents.push(if p==n {-1i32} else {p.to_i32()})
                 for v in key { model.rest.push(v) }
                 bind_row(inv,bin,original[id],mut model.bind)?
