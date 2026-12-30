@@ -138,3 +138,12 @@ test "group: a whole shot runs with contact groups and the switch is checked" {
     let .Err(problem) = try s.play(centers, 0, center_cue(6.0), 1.0/125.0) else { assert false; return }
     assert problem.code == "stiffness"
 }
+
+test "group: an elastic touching rack matches a published break" {
+    // Speeds for a cue ball at 10 units/s, frictionless Hertz contacts:
+    // https://community.wolfram.com/groups/-/m/t/418720
+    let out = break_rack(tight(PHENOLIC, 1.0), 0.0)
+    for (id, speed) in [(0u64, 1.79f64), (1, 1.20), (2, 1.57), (4, 1.42), (5, 0.12), (7, 1.31), (8, 0.25), (11, 5.60), (12, 2.57), (13, 2.63)] {
+        assert std.f64.abs(pair_length(out[id][3], out[id][5])/0.6 - speed) < 0.07
+    }
+}
