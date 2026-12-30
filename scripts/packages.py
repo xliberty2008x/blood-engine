@@ -8,6 +8,7 @@ take is copied, so nothing of private/ reaches a build or a log. What was writte
 its hash. Whatever else turns up in that folder is somebody's work: it is named, nothing is changed,
 and the build stops.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -20,7 +21,7 @@ FOLDER = "blood-engine"
 RECORD = ".blood-engine.json"
 # Blood has no way to embed a file, so the Studio script becomes a constant.
 SCRIPT, CONSTANT = "engine/assemble.luau", "engine/assemble_text.blood"
-WRAP = 'namespace engine\n\n/// Generated from assemble.luau by scripts/packages.py.\npub const ASSEMBLE: str = r##"%s"##\n'
+WRAP = b'namespace engine\n\n/// Generated from assemble.luau by scripts/packages.py.\npub const ASSEMBLE: str = r##"%s"##\n'
 
 
 class Stop(Exception):
@@ -37,8 +38,9 @@ def sources(repo):
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if git.returncode:
         raise Stop("Git cannot list the files of this repository: it has to be a clone")
-    # A file that was deleted and not committed yet is still listed.
-    names = sorted({n for n in os.fsdecode(git.stdout).split("\0") if n and os.path.lexists(repo / n)})
+    # A file that Git knows may be gone by now, or be a folder.
+    listed = {n for n in os.fsdecode(git.stdout).split("\0") if n}
+    names = sorted(n for n in listed if (repo / n).is_symlink() or (repo / n).is_file())
     packages = {n.split("/")[0] for n in names if re.fullmatch(r"[^/]+/package\.blood", n)}
     if not packages:
         raise Stop("no folder here holds a package.blood that Git knows")
@@ -52,14 +54,17 @@ def sources(repo):
                 raise Stop(f"{name} is a link: a package holds files only")
             files[name] = (repo / name).read_bytes()
     if SCRIPT in files:
-        files[CONSTANT] = (WRAP % files[SCRIPT].decode()).encode()
+        files[CONSTANT] = WRAP % files[SCRIPT]
     return files
 
 
 def copy(repo, root):
     files = sources(repo)
     home, record = root / FOLDER, root / RECORD
-    known = json.loads(record.read_text()) if record.exists() else {}
+    try:
+        known = json.loads(record.read_bytes())
+    except (FileNotFoundError, ValueError):
+        known = {}
     have, strange = {}, []
     for path in sorted(home.rglob("*")):
         if path.name == ".DS_Store" or path.is_dir() and not path.is_symlink():
@@ -87,9 +92,13 @@ def copy(repo, root):
     write(record, json.dumps(both).encode())
     for name in have.keys() - files.keys():
         (home / name).unlink()
-        for folder in list(pathlib.Path(name).parents)[:-1]:
-            if not any((home / folder).iterdir()):
-                (home / folder).rmdir()
+    # Every folder left is a package to the compiler, and Finder drops a file of its own into some.
+    for folder in sorted((p for p in home.rglob("*") if p.is_dir()), reverse=True):
+        rest = list(folder.iterdir())
+        if all(p.name == ".DS_Store" for p in rest):
+            for path in rest:
+                path.unlink()
+            folder.rmdir()
     for name, data in files.items():
         if have.get(name) not in new[name]:
             (home / name).parent.mkdir(parents=True, exist_ok=True)
@@ -98,9 +107,12 @@ def copy(repo, root):
 
 
 if __name__ == "__main__":
+    repository, workspace = map(pathlib.Path, sys.argv[1:3])
     try:
-        copy(*map(pathlib.Path, sys.argv[1:3]))
+        # A build and the tests may start together. The lock lasts until this program ends.
+        fcntl.flock(os.open(workspace, os.O_RDONLY), fcntl.LOCK_EX)
+        copy(repository, workspace)
     except Stop as why:
         sys.exit(f"packages: {why}")
     except OSError as error:
-        sys.exit(f"packages: {error.strerror}")
+        sys.exit(f"packages: {os.path.basename(error.filename or '')}: {error.strerror}")

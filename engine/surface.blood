@@ -351,10 +351,17 @@ priv fn Surface.farthest_from(a: Surface, b: Surface) -> Farthest {
     f
 }
 
+/// How far off a point may come out. A coordinate keeps seven digits, so this grows with the distance
+/// from the middle of the world.
+priv fn Surface.rounding(s: Surface) -> f32 {
+    if s.nodes.len() == 0 { return 0.0 }
+    (s.nodes[0].lo.length() + s.nodes[0].hi.length()) * 0.000001
+}
+
 priv fn Surface.drift(a: Surface, b: Surface, points: u64) -> Drift {
     let d = Drift { farthest: a.farthest_from(b) }
     // What is farther off than anything has moved is another surface, however alike it looks.
-    let reach = d.farthest.distance * 2.0 + 0.0001
+    let reach = d.farthest.distance * 2.0 + 0.0001 + a.rounding() + b.rounding()
     for p in a.spots(points) {
         let hit: Option<Hit> = b.nearest(p.at, p.normal, .Some(p.color))
         // When nothing there has a shade or a colour any more, both are as wrong as can be.

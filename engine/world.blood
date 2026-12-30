@@ -170,7 +170,7 @@ priv fn check_aim(mut r: Report, at: str, from: [f64], to: [f64]) {
         largest = std.num.max(largest, std.num.max(std.f64.abs(from[i]), std.f64.abs(to[i])))
     }
     // The difference of two decimal numbers may come out a hair short.
-    if !(std.f64.sqrt(sum) >= largest * 0.000999999) {
+    if !(std.f64.sqrt(sum) >= largest * 0.000999999999) {
         r.error("bad_vector", at, "this point has to be at least $largest mm from the lamp or camera that faces it")
     }
 }

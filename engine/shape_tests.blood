@@ -216,6 +216,16 @@ test "engine: a strip that lost its width has lost its colour too" {
     assert d.painted_steps > 254.0
 }
 
+test "engine: kilometres from the middle of the world nothing changes by itself" {
+    // Two neighbouring heights are a quarter of a millimetre apart there.
+    for far in [2048.0f32, -40000.0] {
+        let s = loose([bloodshot.v3(0.0, 0.0, far), bloodshot.v3(0.25, 0.0, far), bloodshot.v3(0.125, 0.00390625, far)], RED).surface()
+        let c = s.change(s)
+        assert c.painted_steps < 0.01
+        assert c.turned_deg < 0.1
+    }
+}
+
 test "engine: a field is measured as soon as a floor" {
     for (size, gap) in [(0.32f32, 0.01f32), (0.1, 0.003125), (5.0, 0.01), (10.0, 0.01), (700.0, 0.7)] {
         assert near(gap_for(size).to_f64(), gap.to_f64(), 0.0000001)

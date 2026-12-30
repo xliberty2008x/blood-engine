@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The packages of this repository are copied into a folder of Bloodshot. Nothing that Git ignores may
 get there, and nothing that somebody else left there may be lost."""
+import fcntl
 import importlib.util
 import os
 import pathlib
@@ -33,8 +34,10 @@ def main():
         def tree(root):
             return {p.relative_to(root).as_posix(): p.read_text() for p in root.rglob("*") if p.is_file()}
 
+        command = [sys.executable, PACKAGES, repo, shot]
+
         def run():
-            done = subprocess.run([sys.executable, PACKAGES, repo, shot], stderr=subprocess.PIPE, text=True)
+            done = subprocess.run(command, stderr=subprocess.PIPE, text=True)
             assert tmp not in done.stderr, done.stderr
             return done
 
@@ -72,13 +75,48 @@ def main():
         (repo / "engine/b.blood").write_text("new")
         shutil.rmtree(repo / "rig/deep")
         copied({**ENGINE, "engine/a.blood": "changed", "engine/b.blood": "new", "rig/package.blood": "rig"})
+        # Finder drops this file into every folder that somebody looks into.
+        put(home, {"rig/.DS_Store": ""})
         shutil.rmtree(repo / "rig")
         (repo / "engine/b.blood").unlink()
         put(repo, ENGINE)
         copied(ENGINE)
         assert not (home / "rig").exists()
 
-        # Work that was done in the copy by mistake, a package from elsewhere, and a lost record.
+        # A file becomes a folder of the same name, and a file again.
+        put(repo, {"engine/kit": "file"})
+        subprocess.run(["git", "-C", repo, "add", "engine/kit"], check=True)
+        copied({**ENGINE, "engine/kit": "file"})
+        (repo / "engine/kit").unlink()
+        put(repo, {"engine/kit/a.blood": "in it"})
+        copied({**ENGINE, "engine/kit/a.blood": "in it"})
+        shutil.rmtree(repo / "engine/kit")
+        put(repo, {"engine/kit": "file"})
+        copied({**ENGINE, "engine/kit": "file"})
+        (repo / "engine/kit").unlink()
+        # The compiler names the byte that is wrong, so the copy goes through.
+        (repo / "engine/assemble.luau").write_bytes(b"\xff")
+        assert run().returncode == 0
+        put(repo, ENGINE)
+        copied(ENGINE)
+
+        # Of two at once the second waits. Neither sees a half of the other's work.
+        put(repo, {"engine/a.blood": "two at once"})
+        before, lock = tree(shot), os.open(shot, os.O_RDONLY)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        second = subprocess.Popen(command)
+        try:
+            second.wait(1)
+        except subprocess.TimeoutExpired:
+            pass
+        assert second.returncode is None and tree(shot) == before
+        os.close(lock)
+        assert second.wait() == 0
+        copied({**ENGINE, "engine/a.blood": "two at once"})
+        put(repo, ENGINE)
+        copied(ENGINE)
+
+        # Work that was done in the copy by mistake, a package from elsewhere, a lost and a broken record.
         put(home, {"engine/a.blood": "by hand"})
         put(repo, {"engine/a.blood": "newer"})
         refused("engine/a.blood")
@@ -87,6 +125,8 @@ def main():
         refused("other/package.blood")
         shutil.rmtree(home / "other")
         (shot / ".blood-engine.json").rename(shot / "aside")
+        refused("engine/a.blood")
+        put(shot, {".blood-engine.json": "{"})
         refused("engine/a.blood")
         (shot / "aside").rename(shot / ".blood-engine.json")
         put(repo, ENGINE)

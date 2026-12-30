@@ -73,8 +73,8 @@ case "$MACHINE" in
   *) echo "setup.sh knows Linux x86_64 and macOS arm64, and this is $MACHINE" >&2; exit 2 ;;
 esac
 
-# The pinned Bloodshot with our patches on top. A changed pin or patch starts it afresh, and what the
-# copy held before, somebody's new patch perhaps, stays on a branch of it.
+# The pinned Bloodshot and our patches, a commit each, on a new branch of the working copy. Git
+# refuses to overwrite what somebody changed there and did not commit, and names those files.
 stamp="$(bloodshot_stamp)"
 if [[ "$(cat "$ROOT/.engine-stamp" 2>/dev/null)" != "$stamp" ]]; then
   if [[ ! -d "$ROOT/.git" ]]; then
@@ -82,16 +82,21 @@ if [[ "$(cat "$ROOT/.engine-stamp" 2>/dev/null)" != "$stamp" ]]; then
     git -C "$ROOT" remote add origin https://github.com/anomalyco/bloodshot
   fi
   git -C "$ROOT" fetch -q --depth 1 origin "$(cat "$REPO/vendor/bloodshot/PIN")"
-  if git -C "$ROOT" rev-parse -q --verify HEAD >/dev/null; then
-    kept="kept-$(date +%Y%m%d-%H%M%S)"
-    git -C "$ROOT" checkout -q -b "$kept"
-    git -C "$ROOT" add -A
-    git -C "$ROOT" -c user.name=setup -c user.email=setup@localhost -c commit.gpgsign=false \
-      commit -q --no-verify --allow-empty -m "Before another pin or patch"
-    echo "the working copy of Bloodshot starts afresh, its former state is on its branch $kept"
-  fi
-  git -C "$ROOT" checkout -q --detach FETCH_HEAD
-  for p in "$REPO"/vendor/bloodshot/patches/*.patch; do git -C "$ROOT" apply "$p"; done
+  commit="$(git -C "$ROOT" rev-parse FETCH_HEAD)"
+  # An index of their own keeps the files of the working copy out of these commits.
+  export GIT_INDEX_FILE="$ROOT/.git/engine-index"
+  git -C "$ROOT" read-tree "$commit"
+  for p in "$REPO"/vendor/bloodshot/patches/*.patch; do
+    git -C "$ROOT" apply --cached "$p"
+    tree="$(git -C "$ROOT" write-tree)"
+    commit="$(git -C "$ROOT" -c user.name=setup -c user.email=setup@localhost \
+      commit-tree -p "$commit" -m "$(basename "$p" .patch)" "$tree")"
+  done
+  unset GIT_INDEX_FILE
+  git -C "$ROOT" checkout --no-overwrite-ignore -b "engine-$(date +%Y%m%d)-${commit:0:8}" "$commit" || {
+    echo "Bloodshot's working copy has unsaved work: commit it there, then run scripts/setup.sh again" >&2
+    exit 1
+  }
   echo "$stamp" > "$ROOT/.engine-stamp"
 fi
 "$ROOT/scripts/install-toolchain.sh"

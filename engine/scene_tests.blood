@@ -63,7 +63,7 @@ test "engine: a camera may stand close to what it faces, unless rounding could t
     // Seven digits of a coordinate are kept, so far from the origin the two have to be farther apart.
     for (eye, target, fine) in [
         ("0.812", "0.813", true)
-        ("0.75", "0.7490005", false)
+        ("0.75", "0.7490000005", false)
         ("1", "1.0011", true)
         ("1", "1.0009", false)
         ("2", "2.001", false)
