@@ -1,0 +1,81 @@
+namespace drive
+
+@derive(Show, std.Json)
+pub struct DriveProblem {
+    pub code: i32
+    pub at: str
+    pub index: u64
+    pub message: str
+}
+
+// Backward Euler for I*q'' = T - k*(q-rest) - b*q'.
+// Solve each component directly. In particular, never subtract the rounded
+// endpoint velocities to estimate a, or subtract a large step from q to
+// recover the residual angle of a very stiff spring.
+priv fn hinge_row(x: [f32], j: u64, h: f64) -> [f64; 4] {
+    let q = x[j].to_f64()
+    let w = x[j+1].to_f64()
+    let rest = x[j+2].to_f64()
+    let inertia = x[j+3].to_f64()
+    let pair = x[j+4].to_f64()*x[j+5].to_f64() - x[j+6].to_f64()*x[j+7].to_f64()
+    let torque = pair + x[j+8].to_f64()
+    let k = x[j+9].to_f64()
+    let b = x[j+10].to_f64() + x[j+11].to_f64()
+    let effective = inertia + h*(b + h*k)
+    let residual = torque - k*(q-rest)
+    let angle = ((inertia+h*b)*q + h*(inertia*w + h*(torque+k*rest))) / effective
+    let speed = (inertia*w + h*residual) / effective
+    let accel = (residual - (b+h*k)*w) / effective
+    [angle, speed, pair, accel]
+}
+
+/// Independent joint rows, 12 inputs and 4 outputs each. See README for units.
+/// Positive and negative pulls both take unsigned forces and unsigned arms.
+pub fn integrate_hinges(input: [f32], dt: f32, mut output: [f32]) fails { DriveProblem } {
+    if input.len() == 0 || input.len()%12 != 0 {
+        fail DriveProblem { code: -1, at: "input", index: input.len(), message: "Supply one or more complete rows of 12 floats." }
+    }
+    if output.len() != input.len()/3 {
+        fail DriveProblem { code: -1, at: "output", index: output.len(), message: "Allocate four output floats for each joint." }
+    }
+    if !std.f32.is_finite(dt) || dt <= 0.0 {
+        fail DriveProblem { code: -2, at: "dt", index: 0, message: "Use a positive finite time step in seconds." }
+    }
+    let count = input.len()/12
+    let limit = std.f32.MAX.to_f64()
+    // Two passes keep failed batches atomic without an allocation.
+    for i in 0u64..count {
+        let j = i*12
+        for c in 0u64..12 {
+            let x = input[j+c]
+            if !std.f32.is_finite(x) {
+                fail DriveProblem { code: -2, at: "input", index: j+c, message: "Use a finite value." }
+            }
+            if c == 3 && x <= 0.0 {
+                fail DriveProblem { code: -2, at: "input", index: j+c, message: "Supply a positive moment of inertia." }
+            }
+            if c >= 4 && c != 8 && x < 0.0 {
+                fail DriveProblem { code: -2, at: "input", index: j+c, message: "Use nonnegative pulls, arms, stiffness and drag." }
+            }
+        }
+        let row = hinge_row(input, j, dt.to_f64())
+        for c in 0u64..4 {
+            if !(row[c] >= -limit && row[c] <= limit) {
+                fail DriveProblem { code: -3, at: "output", index: 4*i+c, message: "Rescale the inputs to keep results within f32 range." }
+            }
+        }
+    }
+    for i in 0u64..count {
+        let row = hinge_row(input, 12*i, dt.to_f64())
+        for c in 0u64..4 { output[4*i+c] = row[c].to_f32() }
+    }
+}
+
+pub fn hinge_step(input: [f32], dt: f32, mut output: [f32]) -> i32 {
+    try { integrate_hinges(input, dt, mut output)?; 1 } catch { e => e.code }
+}
+
+@export("drive_step")
+pub fn ffi_drive_step(input: [f32], dt: f32, mut output: [f32]) -> i32 {
+    hinge_step(input, dt, mut output)
+}

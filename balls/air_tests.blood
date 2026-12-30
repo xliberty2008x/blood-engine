@@ -97,6 +97,40 @@ test "air: a jump shot clears a ball that the level one hits" {
     near(top - r, 0.36*12.5/(2.0*s.gravity), 0.002)
 }
 
+test "air: a jump is the parabola of the bounce" {
+    let r = 0.034f64
+    let s = Shot { bounce: 0.5, gravity: 9.81, ..hall(r) }
+    let track = s.play([0.0, r, 0.0], 0, raised(4.0, [0.0, 0.0], 45.0), 1.0)?
+    let up = 4.0*std.f64.sin(0.25*std.f64.PI)*0.5
+    // Coulomb's 0.2 × 1.5 v sin φ is more than the slip needs, so the ball leaves rolling.
+    let along = 4.0*std.f64.cos(0.25*std.f64.PI)*5.0/7.0
+    let e = track.events[0]
+    assert e.kind == .Land
+    near(e.time, 2.0*up/9.81, 1e-9)
+    near(e.state[0], along*2.0*up/9.81, 1e-9)
+    // The same shot meets a ball whose side it just reaches, never one it clears.
+    let far = e.state[0] + r
+    let c: [f64; 6] = [0.0, r, 0.0, far, r, 0.0]
+    let hit = s.play(c, 0, raised(4.0, [0.0, 0.0], 45.0), 1.0)?
+    assert hit.events[0].kind == .Hit(1) && hit.events[0].time < e.time
+    let t = hit.events[0].time
+    let y = up*t - 4.905*t*t
+    let x = far - along*t
+    near(pair_length(x, y), 2.0*r, 1e-9)
+}
+
+test "air: mirrored side gives the mirrored curve" {
+    let r = 0.034f64
+    let s = hall(r)
+    let a = s.play([0.0, r, 0.0], 0, raised(3.0, [0.3*r, -0.1*r], 60.0), 0.05)?
+    let b = s.play([0.0, r, 0.0], 0, raised(3.0, [-0.3*r, -0.1*r], 60.0), 0.05)?
+    assert a.positions.len() == b.positions.len()
+    for i in 0..a.times.len() {
+        near(a.positions[3*i], b.positions[3*i], 1e-12)
+        near(a.positions[3*i+2], -b.positions[3*i+2], 1e-12)
+    }
+}
+
 test "air: a dropped ball against another keeps momentum and loses energy" {
     let p = Pair { radius: 0.034, mass: 0.281, restitution: 0.95, friction: .Constant(0.05) }
     let d = 0.068/std.f64.sqrt(3.0)

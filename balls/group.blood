@@ -146,6 +146,8 @@ priv fn group(s: Shot, i: u64, j: u64, cue_id: u64, time: f64, gone: Vec<Option<
             }
         }
         if !busy {
+            // Nothing met within the first steps: leave the pair to its own rule.
+            if hits.len() == 0 { return false }
             for m in queue { for k in 3u64..9 { states[m][k] = work[m][k] } }
             for hit in hits { record(mut events, move hit) }
             return true

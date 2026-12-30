@@ -1,0 +1,91 @@
+/// Films: which frames they have, and that each is the same as the one drawn alone.
+namespace engine
+
+test "engine: a film has the frames from one moment up to another" {
+    for (from, to, fps, first, end) in [
+        (0.0f64, 5.0f64, 30u64, 0u64, 150u64), (2.0f64, 3.0f64, 24u64, 48u64, 72u64), (100.0f64 / 30.0f64, 101.0f64 / 30.0f64, 30u64, 100u64, 101u64)
+        (0.0f64, 0.01f64, 30u64, 0u64, 1u64), (0.01f64, 0.04f64, 30u64, 1u64, 2u64)
+    ] {
+        let .Some(k) = Reel.new(from, to, fps) else { assert false; return }
+        assert k.first == first
+        assert k.end == end
+        assert k.time(first) + 0.000001 >= from
+    }
+    assert Reel.new(1.0, 1.0, 30).is_none()
+    assert Reel.new(2.0, 1.0, 30).is_none()
+    assert Reel.new(0.01, 0.02, 30).is_none()
+}
+
+priv const WALKS: str = r##","play":[{"clip":"walk","grip":true}]"##
+priv const WAY: str = r##"{"id":"p","keys":[{"t":0,"at":[-0.3,0,0]},{"t":1,"at":[0.3,0,0]}]},{"id":"ball","keys":[{"t":0,"on":"p/hand"}]},
+{"id":"front","keys":[{"t":0,"at":[0,0.4,2]},{"t":1,"at":[0.4,0.4,1.8]}]}"##
+
+/// How many pictures a video file says it has.
+priv fn pictures_in(mp4: [u8]) -> u64 {
+    for i in 4..mp4.len() - 12 {
+        if mp4[i] == 's' && mp4[i + 1] == 't' && mp4[i + 2] == 's' && mp4[i + 3] == 'z' {
+            return (mp4[i + 14].to_u64() << 8) + mp4[i + 15].to_u64()
+        }
+    }
+    0
+}
+
+test "engine: a frame of a film is the same as the one drawn alone" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("film")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (doc, w, _) = puppet_scene(dir, WALKS, WAY)?
+        let .Some(d) = doc else { assert false; return }
+        let k = Reel { first: 3, end: 8, fps: 10 }
+        let hashes: Vec<str> = []
+        for name in ["one", "two"] {
+            let r = Report.new("film")
+            w.film(d, 0, k, FrameOptions { samples: 2 }, true, std.path.join(dir, name), mut r)?
+            assert r.outputs.len() == 2
+            hashes.push(r.outputs[1].sha256.clone())
+        }
+        assert hashes[0] == hashes[1]
+        assert pictures_in(std.sys.Fs.read(std.path.join(dir, "one/front.mp4"))?) == 5
+        let alone = std.path.join(dir, "alone.png")
+        let before: Vec<u8> = []
+        for n in [7u64, 3] {
+            let t = k.time(n)
+            w.pose(t)
+            let now = w.motion.freeze(d, t)
+            w.render(now, now.cameras[0], FrameOptions { samples: 2 }, alone)?
+            let picture = std.sys.Fs.read(alone)?
+            assert std.sys.Fs.read(std.path.join(dir, "one/front/0000$n.png"))? == picture
+            assert before != picture
+            before = picture
+        }
+        // Without its pictures a film leaves only the video, and a shorter one names what is left over.
+        let r = Report.new("film")
+        w.film(d, 0, k, FrameOptions { samples: 2 }, false, std.path.join(dir, "three"), mut r)?
+        assert std.sys.Fs.list(std.path.join(dir, "three"))?.len() == 1
+        w.film(d, 0, Reel { first: 3, end: 4, fps: 10 }, FrameOptions { samples: 2 }, true, std.path.join(dir, "one"), mut r)?
+        assert r.has("old_frames")
+    }
+}
+
+test "engine: a camera that goes through a body is found before anything is drawn" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("scout")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (doc, w, _) = puppet_scene(dir, "", r##"{"id":"front","keys":[{"t":0,"at":[0,0.13,2],"target":[0,0.13,-9]},{"t":2,"at":[0,0.13,-2],"target":[0,0.13,-9]}]}"##)?
+        let .Some(d) = doc else { assert false; return }
+        let r = Report.new("film")
+        w.scout(d, Reel { first: 0, end: 5, fps: 10 }, mut r)
+        assert r.ok
+        w.scout(d, Reel { first: 0, end: 20, fps: 10 }, mut r)
+        assert r.has("camera_blind")
+        assert r.findings.len() == 1
+        assert r.findings[0].message.starts_with("frame ")
+        // A target that the camera reaches on its way.
+        let (doc, w, _) = puppet_scene(dir, "", r##"{"id":"front","keys":[{"t":0,"at":[0,1,2]},{"t":1,"at":[0,1,0],"target":[0,1,1]}]}"##)?
+        let .Some(d) = doc else { assert false; return }
+        let r = Report.new("film")
+        w.scout(d, Reel { first: 0, end: 10, fps: 10 }, mut r)
+        assert r.findings[0].code == "bad_vector"
+        assert r.findings[0].message.starts_with("frame 5, at 0.5 s")
+    }
+}

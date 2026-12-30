@@ -19,9 +19,10 @@ scripts/blood-engine check  SCENE.json
 scripts/blood-engine render SCENE.json --out DIR --camera ID --samples 8
 scripts/blood-engine export SCENE.json --out DIR
 scripts/blood-engine audit  SCENE.json --out DIR
+scripts/blood-engine film   SCENE.json --out DIR --to 5 --camera ID --samples 16
 ```
 
-З `--time 1.5` кожна команда бере сцену через півтори секунди після початку, `--time 50/30` — це кадр 50 за 30 кадрів на секунду.
+З `--time 1.5` кожна команда бере сцену через півтори секунди після початку, `--time 50/30` — це кадр 50 за 30 кадрів на секунду. Для `film` є `--from` і `--to`.
 
 Кожна команда друкує один JSON-об’єкт. Читай `ok`, потім `findings` (`code` сталий, `at` вказує місце) і `measures` (число, межа, результат). Код виходу: 0 — чисто, 1 — є помилки, 2 — неправильний виклик, підказка тоді теж у `findings`.
 
@@ -84,6 +85,8 @@ scripts/blood-engine audit  SCENE.json --out DIR
 | `sharp_turn` | Річ розвертається за одну мить |
 
 Довжину й тривалість кроку кожного кліпу з `grip` дивись у `measures`: за ними легко підібрати час на шлях.
+
+**Відео.** `film` малює одну камеру від `--from` до `--to` і пише `DIR/<камера>.mp4`, типово 30 кадрів на секунду. З `--frames` поруч лишаються й самі кадри: `DIR/<камера>/00100.png` — той самий кадр, що дає `render --time 100/30`. Перед малюванням команда проходить усі моменти й спиняється, якщо камера заїхала в стіну. Той самий огляд без малювання: `check SCENE.json --to 5`. Номер кадру, який рахується зараз, іде в stderr, а в `measures` потрапляє найгірший кадр фільму.
 
 Файл зі скелетом читає [`rigglb`](../../rigglb/README.md), його межі описано там. Сітка з кількома матеріалами ділиться в `bind` за ними: `fox/body/fur`, `fox/body/nose`. Сітку, якої не рухає скелет, `check` назве кодом `loose_mesh`: підвісь її до суглоба.
 

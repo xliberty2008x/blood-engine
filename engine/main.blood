@@ -8,7 +8,10 @@ const USAGE: str = "blood-engine <command> SCENE.json [options]
   render SCENE.json --out DIR [--camera ID] [--samples 1..1024] [--noise]
   export SCENE.json --out DIR                      write the Roblox package
   audit  SCENE.json --out DIR                      read the package back and compare it with the scene
-  Each takes --time S: the scene S seconds after its beginning. 50/30 is frame 50 at 30 frames a second.
+  film   SCENE.json --out DIR --to S [--from S] [--fps 1..120] [--camera ID] [--samples 1..1024] [--frames]
+                                                   draw a video, and with --frames keep its pictures
+  The first four take --time S: the scene S seconds after its beginning. 50/30 is frame 50 at 30
+  frames a second. check SCENE.json --to S looks through a film without drawing it.
 "
 
 struct Args {
@@ -18,7 +21,12 @@ struct Args {
     camera: str = ""
     samples: u64 = 0
     noise: bool = false
+    /// Where a film begins, or the one moment to show.
     time: f64 = 0.0
+    /// Where a film ends. 0: no film.
+    to: f64 = 0.0
+    fps: u64 = 30
+    frames: bool = false
 }
 
 /// Seconds as a number, or as a frame and a rate, `50/30`, which no decimal number would hit.
@@ -36,11 +44,17 @@ fn parse_args(argv: [str]) -> Option<Args> {
     while i < argv.len() {
         let name = argv[i]
         if name == "--noise" { a.noise = true; i += 1; continue }
+        if name == "--frames" { a.frames = true; i += 1; continue }
         if i + 1 >= argv.len() { return .None }
         let value = argv[i + 1]
         if name == "--out" { a.out = value.clone() }
         else if name == "--camera" { a.camera = value.clone() }
-        else if name == "--time" { let .Some(t) = parse_time(value) else { return .None }; a.time = t }
+        else if name == "--time" || name == "--from" { let .Some(t) = parse_time(value) else { return .None }; a.time = t }
+        else if name == "--to" { let .Some(t) = parse_time(value) else { return .None }; a.to = t }
+        else if name == "--fps" {
+            a.fps = std.num.parse_u64(value) ?? 0
+            if a.fps == 0 || a.fps > 120 { return .None }
+        }
         else if name == "--samples" {
             a.samples = std.num.parse_u64(value) ?? 0
             if a.samples == 0 || a.samples > MAX_SAMPLES { return .None }
@@ -80,9 +94,11 @@ priv fn misuse(command: str) -> u8 needs { std.sys.Stdio } {
 }
 
 priv fn run(a: Args, mut r: Report) -> bool
-needs { std.sys.Fs, ui.WindowHost, bloodshot.Host, std.sys.Clock } fails { bloodshot.Error, std.sys.IoError } {
-    let writes = a.command == "render" || a.command == "export" || a.command == "audit"
+needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Host, std.sys.Clock } fails { bloodshot.Error, std.sys.IoError } {
+    let film = a.command == "film"
+    let writes = film || a.command == "render" || a.command == "export" || a.command == "audit"
     if a.command != "check" && !writes { return false }
+    if film != (a.to > 0.0) && a.command != "check" { return false }
     let text = try { std.sys.Fs.read_text(a.scene)? } catch {
         std.Malformed { .. } => { r.error("json", a.scene, "the file is not UTF-8"); return true }
         e => fail e
@@ -95,6 +111,12 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host, std.sys.Clock } fails { blood
     if writes && a.out.len() == 0 { return false }
     let world = World.load(doc, dir, doc.roblox.texture_px, mut r)?
     if !r.ok { return true }
+    if a.to > 0.0 {
+        let .Some(reel) = Reel.new(a.time, a.to, a.fps) else { r.error("out_of_range", "--to", "no frame between ${a.time} and ${a.to} s"); return true }
+        world.scout(doc, reel, mut r)
+        if r.ok && film { film_one(a, doc, mut world, reel, mut r)? }
+        return true
+    }
     world.pose(a.time)
     let doc = world.motion.freeze(doc, a.time)
     doc.check_views(mut r)
@@ -105,6 +127,19 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host, std.sys.Clock } fails { blood
     if a.command == "export" { world.export(doc, a.out, mut r)? }
     if a.command == "audit" { world.audit(doc, a.out, mut r)? }
     true
+}
+
+priv fn film_one(a: Args, doc: SceneDoc, mut world: World, reel: Reel, mut r: Report)
+needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error, std.sys.IoError } {
+    let names: Vec<str> = []
+    for c in doc.cameras { names.push(c.id.clone()) }
+    for i in 0..names.len() {
+        if names[i] != a.camera && !(a.camera.len() == 0 && names.len() == 1) { continue }
+        let samples = if a.samples > 0 { a.samples } else { doc.render.samples }
+        world.film(doc, i, reel, FrameOptions { samples }, a.frames, a.out, mut r)?
+        return
+    }
+    r.error("unknown_camera", "--camera", "a film needs one of the cameras: ${std.text.join(names, ", ")}")
 }
 
 priv fn render_all(a: Args, doc: SceneDoc, world: World, mut r: Report)
