@@ -1,0 +1,120 @@
+/// How far a clip carries the body, read from its feet. A clip walks on the spot: whatever stands on
+/// the ground goes back exactly as fast as the body goes ahead. Nobody has to write a length of step
+/// down, and a clip that sets off or slows down gives a different length at every moment.
+namespace engine
+
+/// Metres that the body has covered at each moment of a clip. It never goes back.
+pub struct Stride { times: Vec<f64> = [], way: Vec<f64> = [] }
+
+/// Moments looked at between two keys. Joints turn between keys, so a foot runs on a slight arc.
+const FINER: u64 = 4
+/// A foot stands when it is this near to the ground, as a share of the model's height.
+const NEAR: f32 = 0.03
+
+/// The lowest point of one joint on its way from one moment to the next.
+@derive(Copy)
+priv struct Touch { high: f32, x: f32, z: f32 }
+
+pub fn Stride.total(s: Stride) -> f64 { s.way[s.way.len() - 1] }
+
+/// The way covered at a moment of the clip.
+fn Stride.gone(s: Stride, at: f64) -> f64 {
+    let i = 0u64
+    while i + 2 < s.times.len() && s.times[i + 1] <= at { i += 1 }
+    let u = std.num.clamp((at - s.times[i]) / (s.times[i + 1] - s.times[i]), 0.0, 1.0)
+    s.way[i] * (1.0 - u) + s.way[i + 1] * u
+}
+
+/// The first and the last moment when the clip has covered `way`. They differ where the body stands.
+fn Stride.when(s: Stride, way: f64) -> (f64, f64) {
+    let i = 0u64
+    while i + 1 < s.way.len() && s.way[i] < way { i += 1 }
+    let j = i
+    while j + 1 < s.way.len() && s.way[j + 1] <= way { j += 1 }
+    if s.way[i] <= way { return (s.times[i], s.times[std.num.max(i, j)]) }
+    let u = (way - s.way[i - 1]) / (s.way[i] - s.way[i - 1])
+    let at = s.times[i - 1] * (1.0 - u) + s.times[i] * u
+    (at, at)
+}
+
+pub fn Body.stride(b: Body, clip: u64) -> Stride {
+    let v = b.model.vertices
+    let n = v.len() / 14
+    let holder: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let top = 0u64
+        for k in 1u64..4 { if v[14 * i + 6 + k] > v[14 * i + 6 + top] { top = k } }
+        holder.push(v[14 * i + 10 + top].to_u64())
+    }
+    let s = Stride {}
+    let keys = b.model.clips[clip].times
+    for k in 0..keys.len() {
+        let at = keys[k].to_f64() - keys[0].to_f64()
+        s.times.push(at)
+        if k + 1 == keys.len() { break }
+        let step = (keys[k + 1].to_f64() - keys[k].to_f64()) / FINER.to_f64()
+        for i in 1..FINER { s.times.push(at + step * i.to_f64()) }
+    }
+    // One row of joints for each stretch between two moments.
+    let joints = b.model.parents.len()
+    let none = Touch { high: 1.0e30, x: 0.0, z: 0.0 }
+    let touches: Vec<Touch> = Vec.filled((s.times.len() - 1) * joints, none)
+    let was: Vec<f32> = []
+    for k in 0..s.times.len() {
+        let now = b.skin(b.sample(clip, s.times[k]))
+        if k > 0 {
+            for i in 0..n {
+                let j = (k - 1) * joints + holder[i]
+                let mid = (was[6 * i + 1] + now[6 * i + 1]) * 0.5
+                if mid < touches[j].high { touches[j] = Touch { high: mid, x: now[6 * i] - was[6 * i], z: now[6 * i + 2] - was[6 * i + 2] } }
+            }
+        }
+        was = now
+    }
+    s.way = add_up(touches, joints, s.times, b.tall.to_f32() * NEAR)
+    s
+}
+
+priv fn Touch.back(t: Touch, x: f32, z: f32, far: f32) -> f32 { if far > 0.0 { -(t.x * x + t.z * z) / far } else { 0.0 } }
+
+/// Turn what the feet did into metres covered at every moment.
+priv fn add_up(touches: [Touch], joints: u64, times: [f64], near: f32) -> Vec<f64> {
+    let ground = 1.0e30f32
+    for t in touches { ground = std.num.min(ground, t.high) }
+    // How firmly each one stands: 1 on the ground, 0 where a foot no longer counts.
+    let firm = Vec.from_fn(touches.len(), |i| { let w = std.num.max(0.0f32, 1.0 - (touches[i].high - ground) / near); w * w })
+    let (x, z) = (0.0f32, 0.0f32)
+    for i in 0..touches.len() { x -= firm[i] * touches[i].x; z -= firm[i] * touches[i].z }
+    let far = std.f32.sqrt(x * x + z * z)
+    let speeds: Vec<f64> = Vec.filled(times.len() - 1, -1.0)
+    let peak = 0.0f64
+    for k in 0..speeds.len() {
+        let row = k * joints..(k + 1) * joints
+        // A tail that drags along goes with the body. The feet that hold the ground go back the fastest.
+        let fastest = 0.0f32
+        for i in row { if firm[i] > 0.0 { fastest = std.num.max(fastest, touches[i].back(x, z, far)) } }
+        let (sum, all) = (0.0f32, 0.0f32)
+        for i in row {
+            let back = touches[i].back(x, z, far)
+            if back * 2.0 >= fastest { sum += firm[i] * back; all += firm[i] }
+        }
+        if all > 0.0 { speeds[k] = (sum / all).to_f64() / (times[k + 1] - times[k]) }
+        peak = std.num.max(peak, speeds[k])
+    }
+    let way: Vec<f64> = [0.0]
+    for k in 0..speeds.len() {
+        let v = speeds[k]
+        // In the air nobody tells, so the speed passes evenly from the last step to the next one.
+        if v < 0.0 {
+            let (i, j) = (k, k)
+            while i > 0 && speeds[i] < 0.0 { i -= 1 }
+            while j + 1 < speeds.len() && speeds[j] < 0.0 { j += 1 }
+            let (a, b) = (if speeds[i] < 0.0 { speeds[j] } else { speeds[i] }, if speeds[j] < 0.0 { speeds[i] } else { speeds[j] })
+            v = std.num.max(0.0, if i == j { a } else { a + (b - a) * (k - i).to_f64() / (j - i).to_f64() })
+        }
+        // Less than this is a body that sways over feet that stand.
+        if v < peak * 0.02 { v = 0.0 }
+        way.push(way[k] + v * (times[k + 1] - times[k]))
+    }
+    way
+}

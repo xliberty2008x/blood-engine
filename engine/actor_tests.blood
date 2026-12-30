@@ -1,0 +1,257 @@
+/// Clips of a skeleton in a scene: which pose stands there at a given moment.
+namespace engine
+
+fn part(w: World, id: str) -> u64 {
+    for i in 0..w.parts.len() { if w.parts[i].id == id { return i } }
+    0
+}
+
+fn stands(a: bloodshot.V3, x: f32, y: f32, z: f32) -> bool { a.sub(bloodshot.v3(x, y, z)).length() < 0.000003 }
+
+/// The sole of a shoe, left or right, and the way that the nose of the puppet points.
+priv fn sole(w: World, right: u64) -> bloodshot.V3 {
+    Bounds.of(w.parts[part(w, "p/body/shoe")].mesh.positions[24 * right..24 * right + 24]).center().sub(bloodshot.v3(0.0, 0.01, 0.0))
+}
+fn body(w: World) -> bloodshot.V3 { Bounds.of(w.parts[part(w, "p/body/fur")].mesh.positions).center() }
+fn nose(w: World) -> bloodshot.V3 { Bounds.of(w.parts[part(w, "p/eye")].mesh.positions).center().sub(body(w)).mul(20.0) }
+
+/// Every number that the renderer gets from the parts, to the last bit.
+priv fn bits(w: World) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for p in w.parts { for v in p.mesh.positions { for x in [v.x, v.y, v.z] { out.push(x.to_bits()) } } }
+    out
+}
+
+test "engine: a skeleton from a file moves its skin as far as the joints say" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("pose")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (_, w, r) = puppet_scene(dir, r##","play":[{"clip":"wave","loop":false}]"##, "")?
+        assert r.findings.len() == 0
+        assert w.parts.len() == 5
+        let scarf = part(w, "p/body/scarf")
+        assert stands(w.parts[scarf].mesh.positions[1], 0.0, 0.15, 0.11)
+        // The hand holds the tip of the scarf by two thirds, 6 cm ahead of itself, and turns it down.
+        w.pose(0.5)
+        assert stands(w.parts[scarf].mesh.positions[1], 0.0, 0.1217157, 0.0982843)
+        for t in [1.0f64, 7.0] {
+            w.pose(t)
+            assert stands(w.parts[scarf].mesh.positions[1], 0.0, 0.11, 0.07)
+            // Two thirds of a normal that points ahead and a third of one that points up.
+            assert stands(w.parts[scarf].mesh.normals[1], 0.0, 0.4472136, 0.8944272)
+        }
+        // The eye hangs on the root and keeps its colour from the file.
+        let eye = part(w, "p/eye")
+        assert stands(Bounds.of(w.parts[eye].mesh.positions).center(), 0.0, 0.17, 0.05)
+        assert stands(w.parts[eye].color[0], 0.6, 0.3, 0.1)
+    }
+}
+
+test "engine: a clip begins where it is told, at its own speed, and repeats or stays at its end" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("clip")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        // Where the left shoe has to be: height and the way ahead.
+        for (play, t, y, z) in [
+            (r##"{"clip":"walk"}"##, 0.0f64, 0.0f32, 0.1f32)
+            (r##"{"clip":"walk"}"##, 0.05f64, 0.0f32, 0.075f32)
+            (r##"{"clip":"walk"}"##, 0.5f64, 0.015f32, -0.05f32)
+            (r##"{"clip":"walk"}"##, 8.05f64, 0.0f32, 0.075f32)
+            (r##"{"clip":"walk","loop":false}"##, 8.05f64, 0.0f32, 0.1f32)
+            (r##"{"clip":"walk","from":1}"##, 0.5f64, 0.0f32, 0.1f32)
+            (r##"{"clip":"walk","from":1}"##, 1.05f64, 0.0f32, 0.075f32)
+            (r##"{"clip":"walk","start":0.2,"speed":0.5}"##, 0.2f64, 0.0f32, -0.05f32)
+            (r##"{"clip":"walk","start":0.2,"speed":0}"##, 9.0f64, 0.0f32, 0.0f32)
+            (r##"{"clip":"walk"},{"clip":"run","from":2}"##, 2.05f64, 0.0f32, 0.075f32)
+        ] {
+            let (_, w, r) = puppet_scene(dir, ",\"play\":[$play]", "")?
+            assert r.ok
+            w.pose(t)
+            assert stands(sole(w, 0), 0.03, y, z)
+        }
+        // Without a clip it keeps the pose of its file.
+        let (_, w, _) = puppet_scene(dir, "", "")?
+        assert stands(sole(w, 0), 0.03, 0.0, 0.0)
+    }
+}
+
+test "engine: a moment is the same whatever was looked at before it" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("order")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let play = r##","play":[{"clip":"walk","grip":true},{"clip":"run","from":1,"blend":0.3,"grip":true,"sync":true},{"clip":"wave","from":2,"blend":0.2}]"##
+        let moves = r##"{"id":"p","path":"smooth","along":true,"keys":[{"t":0,"at":[0,0,0]},{"t":1,"at":[0.3,0,0.5]},{"t":2,"at":[1,0,0.7]}]},
+{"id":"ball","keys":[{"t":0,"at":[0,0.02,0.5]},{"t":1,"on":"p/hand"}]}"##
+        let (_, w, r) = puppet_scene(dir, play, moves)?
+        assert r.ok
+        for t in [2.05f64, 0.0, 1.1, 0.4, 1.1] { w.pose(t) }
+        let seen = bits(w)
+        let fresh = puppet_scene(dir, play, moves)?.1
+        assert bits(fresh) != seen
+        fresh.pose(1.1)
+        assert bits(fresh) == seen
+    }
+}
+
+test "engine: one clip passes into another, and a third into both, without a jump" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("blend")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        // Halfway between the end of the stance, 10 cm behind, and a foot right under the body.
+        let (_, w, _) = puppet_scene(dir, r##","play":[{"clip":"walk"},{"clip":"stand","from":1,"blend":0.4}]"##, "")?
+        w.pose(1.2)
+        assert stands(sole(w, 0), 0.03, 0.0, -0.05)
+        w.pose(1.4)
+        assert stands(sole(w, 0), 0.03, 0.0, 0.0)
+        // The third takes over while the second has not come through yet.
+        let (_, w, _) = puppet_scene(dir, r##","play":[{"clip":"walk"},{"clip":"stand","from":1,"blend":0.8},{"clip":"run","from":1.3,"blend":0.5}]"##, "")?
+        for t in [1.0f64, 1.3, 1.8] {
+            w.pose(t - 0.0000005)
+            let before = sole(w, 0)
+            w.pose(t)
+            assert sole(w, 0).sub(before).length() < 0.000005
+        }
+        // A walk becomes a run at the same share of the step: a quarter of it is 0.2 s and 0.1 s.
+        let (_, w, _) = puppet_scene(dir, r##","play":[{"clip":"walk"},{"clip":"run","from":1,"sync":true}]"##, "")?
+        w.pose(1.05)
+        assert stands(sole(w, 0), 0.03, 0.0, -0.075)
+    }
+}
+
+/// The puppet between two moments, looked at 240 times a second. First, how far a shoe slips that
+/// stands: a step of a clip and the way ahead have to cancel out. Second, the longest leap of any
+/// point from one look to the next. Third, the share of looks where a shoe stood.
+priv fn watch(mut w: World, from: f64, to: f64) -> (f32, f32, f32) {
+    let (slip, leap, stood, looks) = (0.0f32, 0.0f32, 0u64, ((to - from) * 240.0 + 0.5).to_u64())
+    let was: Vec<Vec<bloodshot.V3>> = []
+    for i in 0..=looks {
+        w.pose(from + i.to_f64() / 240.0)
+        let now: Vec<Vec<bloodshot.V3>> = []
+        let held = false
+        for p in w.parts {
+            if !p.id.starts_with("p/") { continue }
+            if i > 0 { for j in 0..p.mesh.positions.len() {
+                let (a, b) = (was[now.len()][j], p.mesh.positions[j])
+                let far = b.sub(a).length()
+                leap = std.num.max(leap, far)
+                if p.id == "p/body/shoe" && std.num.max(a.y, b.y) < 0.000001 { held = true; slip = std.num.max(slip, far) }
+            } }
+            now.push(p.mesh.positions.clone())
+        }
+        if held { stood += 1 }
+        was = now
+    }
+    (slip, leap, stood.to_f32() / looks.to_f32())
+}
+
+test "engine: a foot that stands keeps its place while the path carries the body" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("grip")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let far = r##"{"id":"p","path":"PATH","keys":[{"t":0,"at":[0,0,0]},{"t":1,"at":[0,0,0.3]},{"t":2.5,"at":[0,0,1.6]},{"t":3,"at":[0,0,1.6]},{"t":4,"at":[0,0,1.8]}]}"##
+        for (model, path, way) in [
+            (r##","play":[{"clip":"walk","grip":true}]"##, "straight", 0.4f32)
+            (r##","play":[{"clip":"walk","grip":true}]"##, "smooth", 0.4f32)
+            (r##","scale":2,"play":[{"clip":"walk","grip":true,"start":0.3}]"##, "smooth", 0.8f32)
+            (r##","play":[{"clip":"run","grip":true}]"##, "smooth", 0.6f32)
+        ] {
+            let (_, w, r) = puppet_scene(dir, model, far.replace("PATH", path))?
+            assert r.ok
+            let (slip, leap, stood) = watch(mut w, 0.0, 4.0)
+            assert slip < 0.00001
+            assert stood > 0.9
+            assert leap < 0.05
+            // Nobody wrote down how long the step is: it comes from the clip.
+            let .Some(s) = w.motion.bodies[0].strides[w.motion.actors[0].cues[0].clip] else { assert false; return }
+            assert std.f32.abs(s.total().to_f32() * w.motion.actors[0].scale.to_f32() - way) < 0.000002
+        }
+        // The same walk by the clock goes as fast as it was made, and slips on this path.
+        let (_, w, _) = puppet_scene(dir, r##","play":[{"clip":"walk"}]"##, far.replace("PATH", "straight"))?
+        assert watch(mut w, 0.0, 1.0).0 > 0.0005
+    }
+}
+
+test "engine: a clip that sets off stands until the body goes, and the walk goes on from its last step" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("set-off")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let play = r##","play":[{"clip":"set_off","loop":false,"grip":true},{"clip":"walk","from":1.5,"start":0.4,"grip":true}]"##
+        let (_, w, r) = puppet_scene(dir, play, r##"{"id":"p","keys":[{"t":1,"at":[0,0,0]},{"t":1.5,"at":[0,0,0.1]},{"t":3,"at":[0,0,1]}]}"##)?
+        assert r.findings.len() == 0
+        let (slip, leap, stood) = watch(mut w, 0.0, 3.0)
+        assert slip < 0.00001
+        assert leap < 0.01
+        assert stood > 0.95
+        // The hand moves in the first 0.2 s, although the body waits for its first step.
+        let scarf = part(w, "p/body/scarf")
+        for (t, y, z) in [(0.0f64, 0.15f32, 0.11f32), (0.05f64, 0.1217157f32, 0.0982843f32), (0.1f64, 0.11f32, 0.07f32), (0.2f64, 0.15f32, 0.11f32), (1.0f64, 0.15f32, 0.11f32)] {
+            w.pose(t)
+            assert stands(w.parts[scarf].mesh.positions[1], 0.0, y, z)
+        }
+        assert stands(sole(w, 0), 0.03, 0.0, 0.0)
+        let (_, late, _) = puppet_scene(dir, play.replace("\"grip\":true},{", "\"grip\":true,\"start\":0.1},{"), r##"{"id":"p","keys":[{"t":1,"at":[0,0,0]},{"t":1.5,"at":[0,0,0.1]}]}"##)?
+        assert stands(late.parts[scarf].mesh.positions[1], 0.0, 0.11, 0.07)
+        // A model that has stood for two seconds begins the clip when it is told to, not before.
+        let (_, stop, _) = puppet_scene(dir, play.replace("{\"clip\":\"set_off\"", "{\"clip\":\"stand\"},{\"clip\":\"set_off\",\"from\":3").replace("1.5", "6.5"), r##"{"id":"p","keys":[{"t":0,"at":[0,0,0]},{"t":1,"at":[0,0,1]},{"t":6,"at":[0,0,1]},{"t":6.5,"at":[0,0,1.1]}]}"##)?
+        for (t, y, z) in [(3.0f64, 0.15f32, 1.11f32), (3.05f64, 0.1217157f32, 1.0982843f32), (3.1f64, 0.11f32, 1.07f32), (5.0f64, 0.15f32, 1.11f32)] {
+            stop.pose(t)
+            assert stands(stop.parts[scarf].mesh.positions[1], 0.0, y, z)
+        }
+        // The left shoe stays where it stood, and the right one is 10 cm ahead of the body.
+        w.pose(1.5)
+        assert stands(sole(w, 0), 0.03, 0.0, 0.0)
+        assert stands(sole(w, 1), -0.03, 0.0, 0.2)
+    }
+}
+
+test "engine: a turn on the spot stays with the model, and the next clip goes on from there" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("keep")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        // A quarter turn to the left, from +Z to +X, and 10 cm to that side. Twice in a row.
+        let (_, w, r) = puppet_scene(dir, r##","play":[{"clip":"turn","loop":false,"keep":true},{"clip":"stand","from":1},
+{"clip":"turn","from":2,"blend":0.1,"loop":false,"keep":true},{"clip":"stand","from":3,"blend":0.3}]"##, "")?
+        assert r.findings.len() == 0
+        for (t, x, z, nx, nz) in [(0.0f64, 0.0f32, 0.0f32, 0.0f32, 1.0f32), (0.9f64, 0.1f32, 0.0f32, 1.0f32, 0.0f32), (1.5f64, 0.1f32, 0.0f32, 1.0f32, 0.0f32), (2.9f64, 0.1f32, -0.1f32, 0.0f32, -1.0f32), (9.0f64, 0.1f32, -0.1f32, 0.0f32, -1.0f32)] {
+            w.pose(t)
+            assert stands(body(w), x, 0.13, z)
+            assert stands(nose(w).sub(bloodshot.v3(0.0, 0.8, 0.0)), nx, 0.0, nz)
+        }
+        assert watch(mut w, 0.0, 3.5).1 < 0.005
+        // One that leans over while it turns gets up in the direction it has turned to.
+        let (_, w, r) = puppet_scene(dir, r##","play":[{"clip":"reel","loop":false,"keep":true},{"clip":"stand","from":0.6,"blend":0.5}]"##, "")?
+        assert r.findings.len() == 0
+        assert watch(mut w, 0.0, 1.5).1 < 0.005
+        w.pose(1.5)
+        assert stands(nose(w).sub(bloodshot.v3(0.0, 0.8, 0.0)), 1.0, 0.0, 0.0)
+        // Over and over: after four turns it is back.
+        let (_, w, _) = puppet_scene(dir, r##","play":[{"clip":"turn","keep":true}]"##, "")?
+        assert watch(mut w, 0.0, 2.1).1 < 0.005
+        w.pose(1.25)
+        assert stands(nose(w).sub(bloodshot.v3(0.0, 0.8, 0.0)), -0.7071068, 0.0, -0.7071068)
+        w.pose(2.0)
+        assert stands(body(w), 0.0, 0.13, 0.0)
+        // Without `keep` the next clip starts from the old place.
+        let (_, w, _) = puppet_scene(dir, r##","play":[{"clip":"turn","loop":false},{"clip":"stand","from":1}]"##, "")?
+        w.pose(1.0)
+        assert stands(body(w), 0.0, 0.13, 0.0)
+    }
+}
+
+test "engine: a model that has turned by itself walks on along its path" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("turn-walk")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let play = r##","play":[{"clip":"stand"},{"clip":"turn","from":0.5,"loop":false,"keep":true},{"clip":"walk","from":1.2,"blend":0.2,"grip":true}]"##
+        let (_, w, r) = puppet_scene(dir, play, r##"{"id":"p","along":true,"keys":[{"t":1.2,"at":[0,0,0]},{"t":3,"at":[1,0,0]}]}"##)?
+        assert r.findings.len() == 0
+        // The path goes to +X. The model faces +Z until the clip turns it, and never turns twice.
+        for (t, x, nx, nz) in [(0.2f64, 0.0f32, 0.0f32, 1.0f32), (1.1f64, 0.1f32, 1.0f32, 0.0f32), (2.1f64, 0.6f32, 1.0f32, 0.0f32)] {
+            w.pose(t)
+            assert stands(body(w), x, 0.13, 0.0)
+            assert stands(nose(w).sub(bloodshot.v3(0.0, 0.8, 0.0)), nx, 0.0, nz)
+        }
+        assert watch(mut w, 0.0, 3.0).1 < 0.02
+        assert watch(mut w, 1.5, 3.0).0 < 0.00001
+    }
+}

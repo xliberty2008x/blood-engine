@@ -1,0 +1,144 @@
+/// An invented puppet with a skeleton. Its clips are exact, so the numbers in the tests are counted
+/// by hand.
+namespace engine
+
+/// Bytes, views and accessors of a small GLB.
+priv struct Bag { bin: Vec<u8> = [], views: Vec<str> = [], accessors: Vec<str> = [] }
+
+priv fn Bag.view(mut b: Bag, count: u64, component: u64, shape: str, bytes: u64) -> u64 {
+    b.accessors.push("{\"bufferView\":${b.views.len()},\"componentType\":$component,\"count\":$count,\"type\":\"$shape\"}")
+    b.views.push("{\"buffer\":0,\"byteOffset\":${b.bin.len()},\"byteLength\":$bytes}")
+    b.views.len() - 1
+}
+
+priv fn Bag.put(mut b: Bag, shape: str, lanes: u64, values: [f32]) -> u64 {
+    let id = b.view(values.len() / lanes, 5126, shape, values.len() * 4)
+    for v in values { b.bin.push_u32_le(v.to_bits()) }
+    id
+}
+
+/// One primitive. Each corner is held by a joint, and by the root with what is left of its weight.
+/// Without `held` it is a plain mesh.
+priv fn Bag.surface(mut b: Bag, m: bloodshot.Mesh3D, held: [(u16, f32)], material: u64) -> str {
+    let (points, normals, colors, weights): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [], [])
+    for i in 0..m.positions.len() {
+        for x in [m.positions[i].x, m.positions[i].y, m.positions[i].z] { points.push(x) }
+        for x in [m.normals[i].x, m.normals[i].y, m.normals[i].z] { normals.push(x) }
+        for x in [0.6f32, 0.3, 0.1] { colors.push(x) }
+        if held.len() > 0 { for x in [held[i].1, 1.0 - held[i].1, 0.0, 0.0] { weights.push(x) } }
+    }
+    let list = "\"POSITION\":${b.put("VEC3", 3, points)},\"NORMAL\":${b.put("VEC3", 3, normals)},\"COLOR_0\":${b.put("VEC3", 3, colors)}"
+    if held.len() > 0 {
+        let joints = b.view(held.len(), 5123, "VEC4", held.len() * 8)
+        for h in held { for x in [h.0, 0u16, 0u16, 0u16] { b.bin.push_u16_le(x) } }
+        list = "$list,\"JOINTS_0\":$joints,\"WEIGHTS_0\":${b.put("VEC4", 4, weights)}"
+    }
+    let indices = b.view(m.indices.len(), 5125, "SCALAR", m.indices.len() * 4)
+    for i in m.indices { b.bin.push_u32_le(i) }
+    "{\"attributes\":{$list},\"indices\":$indices,\"material\":$material}"
+}
+
+/// A clip from rows of a joint, what changes, and its values at `times`.
+priv fn Bag.clip(mut b: Bag, name: str, times: [f32], rows: [(u64, str, Vec<f32>)]) -> str {
+    let input = b.put("SCALAR", 1, times)
+    let (channels, samplers): (Vec<str>, Vec<str>) = ([], [])
+    for row in rows {
+        let turns = row.1 == "rotation"
+        let output = if turns { b.put("VEC4", 4, row.2) } else { b.put("VEC3", 3, row.2) }
+        channels.push("{\"sampler\":${samplers.len()},\"target\":{\"node\":${row.0},\"path\":\"${row.1}\"}}")
+        samplers.push("{\"input\":$input,\"output\":$output}")
+    }
+    "{\"name\":\"$name\",\"channels\":[${std.text.join(channels, ",")}],\"samplers\":[${std.text.join(samplers, ",")}]}"
+}
+
+/// Where the sole of a foot goes, `[height, ahead]` at each time, as moves of its joint under the root.
+priv fn foot(side: f32, path: [(f32, f32)]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for p in path { for x in [side * 0.03, p.0 - 0.1, p.1] { out.push(x) } }
+    out
+}
+
+const HALF: f32 = 0.70710678
+
+/// 20 cm high. Joints: `root` 10 cm up, `foot.L` and `foot.R` on the floor 3 cm to the sides, `hand`
+/// 15 cm up and 5 cm ahead. The surfaces: a body, two shoes, a scarf that the hand pulls along by two
+/// thirds, and an eye that hangs on the root.
+///
+/// walk: 40 cm in 0.8 s. run: 60 cm in 0.4 s. set_off: stands for 0.2 s while the hand turns down
+/// and up again, then 10 cm in 0.4 s. turn: a quarter turn to its left and 10 cm to that side in
+/// 0.5 s. reel: the same quarter turn on the spot while it leans over by 30 degrees. wave: the hand
+/// turns down in 1 s.
+fn puppet() -> Vec<u8> {
+    let b = Bag {}
+    let (body, shoes, scarf, eye) = (bloodshot.Mesh3D {}, bloodshot.Mesh3D {}, bloodshot.Mesh3D {}, bloodshot.Mesh3D {})
+    body.push_box(bloodshot.v3(-0.04, 0.06, -0.05), bloodshot.v3(0.04, 0.2, 0.05), 1.0)
+    shoes.push_box(bloodshot.v3(0.02, 0.0, -0.01), bloodshot.v3(0.04, 0.02, 0.01), 1.0)
+    shoes.push_box(bloodshot.v3(-0.04, 0.0, -0.01), bloodshot.v3(-0.02, 0.02, 0.01), 1.0)
+    scarf.positions = [bloodshot.v3(-0.01, 0.15, 0.05), bloodshot.v3(0.0, 0.15, 0.11), bloodshot.v3(0.01, 0.15, 0.05)]
+    scarf.normals = Vec.filled(3, bloodshot.v3(0.0, 1.0, 0.0))
+    scarf.indices = [0u32, 1u32, 2u32]
+    eye.push_box(bloodshot.v3(-0.01, -0.01, -0.01), bloodshot.v3(0.01, 0.01, 0.01), 1.0)
+    let skinned = [
+        b.surface(body, Vec.filled(24, (0u16, 1.0f32)), 0)
+        b.surface(shoes, Vec.from_fn(48, |i| if i < 24 { (1u16, 1.0f32) } else { (2u16, 1.0f32) }), 1)
+        b.surface(scarf, [(3u16, 0.0f32), (3u16, 2.0f32 / 3.0f32), (3u16, 0.0f32)], 2)
+    ]
+    let own = b.surface(eye, [], 3)
+    let bind: Vec<f32> = []
+    for p in [bloodshot.v3(0.0, 0.1, 0.0), bloodshot.v3(0.03, 0.0, 0.0), bloodshot.v3(-0.03, 0.0, 0.0), bloodshot.v3(0.0, 0.15, 0.05)] {
+        for x in [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -p.x, -p.y, -p.z, 1.0] { bind.push(x) }
+    }
+    let bind = b.put("MAT4", 16, bind)
+    let move_ = "translation"
+    let clips = [
+        b.clip("walk", [0.0f32, 0.2, 0.4, 0.6, 0.8], [
+            (1u64, move_.clone(), foot(1.0, [(0.0f32, 0.1f32), (0.0f32, 0.0f32), (0.0f32, -0.1f32), (0.03f32, 0.0f32), (0.0f32, 0.1f32)]))
+            (2u64, move_.clone(), foot(-1.0, [(0.0f32, -0.1f32), (0.03f32, 0.0f32), (0.0f32, 0.1f32), (0.0f32, 0.0f32), (0.0f32, -0.1f32)]))])
+        b.clip("run", [0.0f32, 0.1, 0.2, 0.3, 0.4], [
+            (1u64, move_.clone(), foot(1.0, [(0.0f32, 0.15f32), (0.0f32, 0.0f32), (0.0f32, -0.15f32), (0.04f32, 0.0f32), (0.0f32, 0.15f32)]))
+            (2u64, move_.clone(), foot(-1.0, [(0.0f32, -0.15f32), (0.04f32, 0.0f32), (0.0f32, 0.15f32), (0.0f32, 0.0f32), (0.0f32, -0.15f32)]))])
+        b.clip("set_off", [0.0f32, 0.1, 0.2, 0.4, 0.6], [
+            (1u64, move_.clone(), foot(1.0, [(0.0f32, 0.0f32), (0.0f32, 0.0f32), (0.0f32, 0.0f32), (0.0f32, -0.05f32), (0.0f32, -0.1f32)]))
+            (2u64, move_.clone(), foot(-1.0, [(0.0f32, 0.0f32), (0.0f32, 0.0f32), (0.0f32, 0.0f32), (0.03f32, 0.05f32), (0.0f32, 0.1f32)]))
+            (3u64, "rotation", [0.0f32, 0.0, 0.0, 1.0, HALF, 0.0, 0.0, HALF, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])])
+        b.clip("turn", [0.0f32, 0.25, 0.5], [
+            (0u64, "rotation", [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.38268343, 0.0, 0.92387953, 0.0, HALF, 0.0, HALF])
+            (0u64, move_.clone(), [0.0f32, 0.1, 0.0, 0.05, 0.1, 0.0, 0.1, 0.1, 0.0])])
+        b.clip("reel", [0.0f32, 0.5], [(0u64, "rotation", [0.25881905f32, 0.0, 0.0, 0.96592583, 0.1830127, 0.6830127, -0.1830127, 0.6830127])])
+        b.clip("wave", [0.0f32, 1.0], [(3u64, "rotation", [0.0f32, 0.0, 0.0, 1.0, HALF, 0.0, 0.0, HALF])])
+        b.clip("stand", [0.0f32, 1.0], [(0u64, move_.clone(), [0.0f32, 0.1, 0.0, 0.0, 0.1, 0.0])])
+    ]
+    let json: Vec<u8> = []
+    json.push_str(r##"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,5]}],"nodes":[
+{"name":"root","translation":[0,0.1,0],"children":[1,2,3,4]},{"name":"foot.L","translation":[0.03,-0.1,0]},{"name":"foot.R","translation":[-0.03,-0.1,0]},
+{"name":"hand","translation":[0,0.05,0.05]},{"name":"eye","mesh":1,"translation":[0,0.07,0.05]},{"name":"body","mesh":0,"skin":0}],
+"materials":[{"name":"fur"},{"name":"shoe"},{"name":"scarf"},{"name":"eye"}],"##)
+    json.push_str("\"skins\":[{\"joints\":[0,1,2,3],\"inverseBindMatrices\":$bind}],\"meshes\":[{\"primitives\":[${skinned[0]},${skinned[1]},${skinned[2]}]},{\"primitives\":[$own]}],")
+    json.push_str("\"animations\":[${std.text.join(Vec.from_fn(clips.len(), |i| clips[i].clone()), ",")}],")
+    json.push_str("\"accessors\":[${std.text.join(b.accessors, ",")}],\"bufferViews\":[${std.text.join(b.views, ",")}],\"buffers\":[{\"byteLength\":${b.bin.len()}}]}")
+    while json.len() % 4 != 0 { json.push(' ') }
+    let out: Vec<u8> = []
+    for x in [GLB_MAGIC, 2, 28 + json.len() + b.bin.len(), json.len(), JSON_CHUNK] { out.push_u32_le(x.to_u32()) }
+    out.push_bytes(json)
+    for x in [b.bin.len(), BIN_CHUNK] { out.push_u32_le(x.to_u32()) }
+    out.push_bytes(b.bin)
+    out
+}
+
+/// A scene with the puppet `p`, a ball, two lamps and a camera. `model` is what else the scene says
+/// about the puppet, in JSON.
+fn puppet_scene(dir: str, model: str, moves: str) -> (Option<SceneDoc>, World, Report) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write(std.path.join(dir, "puppet.glb"), puppet())?
+    let text = r##"{"format":"blood.scene/1","name":"stage","materials":[{"id":"own","recipe":"plain"},{"id":"wood","recipe":"oak_quartersawn"}],
+"models":[{"id":"p","glb":"puppet.glb"MODEL}],"moves":[MOVES],"bind":[{"nodes":"*","material":"own"}],
+"objects":[{"id":"ball","shape":{"kind":"sphere","radius":0.02},"at":[0,0.02,0.5],"material":"wood"}],"roblox":{"max_error_mm":0,"texture_px":256},
+"lights":[{"id":"lamp","at":[0,2,2],"power":30,"kind":{"kind":"point"}},{"id":"window","at":[2,2,2],"power":30,"kind":{"kind":"area","size":[1,1],"target":[0,0,0]}}],
+"cameras":[{"id":"front","eye":[0,0.4,2],"target":[0,0.2,0]}],"render":{"width":96,"height":54,"samples":2}}"##.replace("MODEL", model).replace("MOVES", moves)
+    let r = Report.new("test")
+    let d = SceneDoc.parse(text, mut r)
+    let .Some(doc) = d else { return (.None, World {}, r) }
+    doc.check(mut r)
+    let w = if r.ok { World.load(doc, dir, 256, mut r)? } else { World {} }
+    (d, w, r)
+}

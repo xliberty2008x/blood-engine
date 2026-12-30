@@ -1,0 +1,180 @@
+/// `play` and `moves` of a scene: what is wrong with them, said before anything is drawn, and the
+/// tracks and clips that they become.
+namespace engine
+
+/// Scene time in seconds. Longer than any film, and still exact to a microsecond.
+const LONGEST: f64 = 36000.0
+
+fn SceneDoc.model(d: SceneDoc, id: str) -> Option<u64> {
+    for i in 0..d.models.len() { if d.models[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// `cat/paw` as the model and the name of its joint.
+priv fn joint_of(on: str) -> (str, str) {
+    for i in 0..on.len() { if on.byte(i) == '/' { return (on[0..i].clone(), on[i + 1..on.len()].clone()) } }
+    (on.clone(), "")
+}
+
+/// Everything about the motion that needs no file.
+fn SceneDoc.check_motion(d: SceneDoc, mut r: Report) {
+    let moved: Set<str> = Set.new()
+    for m in d.moves { moved.insert(m.id.clone()) }
+    for i in 0..d.models.len() {
+        let play = d.models[i].play
+        for j in 0..play.len() {
+            let c = play[j]
+            let at = "models[$i].play[$j]"
+            check_range(mut r, "$at.from", c.from, 0.0, LONGEST)
+            check_range(mut r, "$at.start", c.start, 0.0, LONGEST)
+            check_range(mut r, "$at.blend", c.blend, 0.0, LONGEST)
+            check_range(mut r, "$at.speed", c.speed, 0.0, 100.0)
+            if j > 0 && !(c.from > play[j - 1].from) { r.error("bad_time", "$at.from", "each clip takes over later than the one before") }
+            if j == 0 && (c.blend > 0.0 || c.sync) { r.error("bad_value", at, "the first clip has none before it to pass from") }
+            if c.sync && c.start > 0.0 { r.error("bad_value", "$at.start", "sync already says where the clip begins") }
+            if c.grip && c.keep { r.error("bad_value", at, "grip lets the path carry the model, keep lets the clip: choose one") }
+            if c.grip && !moved.contains(d.models[i].id) { r.error("bad_value", "$at.grip", "nothing in moves carries ${d.models[i].id}, so its feet have no way to go") }
+        }
+    }
+    let seen: Set<str> = Set.new()
+    for i in 0..d.moves.len() { d.check_move(i, mut seen, mut r) }
+    for i in 0..d.moves.len() { if d.rides(d.moves[i].id, d.moves[i].id, d.moves.len()) { r.error("cycle", "moves[$i].keys", "${d.moves[i].id} would carry itself") } }
+}
+
+priv fn SceneDoc.check_move(d: SceneDoc, i: u64, mut seen: Set<str>, mut r: Report) {
+    let m = d.moves[i]
+    let at = "moves[$i]"
+    // Things that turn, and things that face a point.
+    let (turns, aims) = (false, false)
+    for x in d.models { if x.id == m.id { turns = true } }
+    for x in d.objects { if x.id == m.id { turns = true } }
+    for x in d.cameras { if x.id == m.id { aims = true } }
+    let lamp = false
+    for x in d.lights { if x.id == m.id { lamp = true; aims = x.kind is .Area { .. } } }
+    if !turns && !aims && !lamp { r.error("unknown_id", "$at.id", "no model, object, lamp or camera ${m.id}") }
+    if !seen.insert(m.id.clone()) { r.error("duplicate_id", "$at.id", "${m.id} already has its moves") }
+    if m.path != "straight" && m.path != "smooth" { r.error("bad_value", "$at.path", "expected straight or smooth, found ${m.path}") }
+    if m.along && !turns { r.error("bad_value", "$at.along", "only a model or an object has a nose") }
+    if m.keys.len() == 0 { r.error("bad_value", "$at.keys", "nothing to do without a key") }
+    for j in 0..m.keys.len() {
+        let k = m.keys[j]
+        let at = "$at.keys[$j]"
+        check_range(mut r, "$at.t", k.t, 0.0, LONGEST)
+        if j > 0 && !(k.t > m.keys[j - 1].t) { r.error("bad_time", "$at.t", "each key comes later than the one before") }
+        if k.at.len() > 0 { check_vec(mut r, "$at.at", k.at) }
+        if k.turn.len() > 0 { check_vec(mut r, "$at.turn", k.turn) }
+        if k.target.len() > 0 { check_vec(mut r, "$at.target", k.target) }
+        if k.at.len() + k.turn.len() + k.target.len() + k.on.len() == 0 { r.error("bad_value", at, "a key gives a place, a turn, a target or a joint") }
+        if k.turn.len() > 0 && !turns { r.error("bad_value", "$at.turn", "${m.id} faces its target") }
+        if k.target.len() > 0 && !aims { r.error("bad_value", "$at.target", "${m.id} faces no point") }
+        if k.on.len() == 0 { continue }
+        let (model, joint) = joint_of(k.on)
+        if d.model(model).is_none() || joint.len() == 0 { r.error("unknown_joint", "$at.on", "expected model/joint with one of the models, found ${k.on}") }
+    }
+}
+
+/// Does `id` ride on `carrier`, on whatever that rides on, and so on for `deep` steps?
+priv fn SceneDoc.rides(d: SceneDoc, id: str, carrier: str, deep: u64) -> bool {
+    for m in d.moves {
+        if m.id != id { continue }
+        for k in m.keys {
+            if k.on.len() == 0 { continue }
+            let next = joint_of(k.on).0
+            if next == carrier || (deep > 0 && d.rides(next, carrier, deep - 1)) { return true }
+        }
+    }
+    false
+}
+
+/// Turn the description into tracks and clips. `worn` tells which body each model has. What the
+/// scene names and the file does not have becomes a finding.
+fn Motion.plan(d: SceneDoc, move bodies: Vec<Body>, worn: [Option<u64>], mut r: Report) -> Motion {
+    let m = Motion { bodies: move bodies }
+    for i in 0..d.models.len() {
+        if worn[i] is .Some(body) { m.actors.push(Actor { id: d.models[i].id.clone(), body, track: 0, scale: d.models[i].scale }) }
+    }
+    for i in 0..d.models.len() {
+        let x = d.models[i]
+        if worn[i].is_none() && x.play.len() > 0 { r.error("no_skeleton", "models[$i].play", "${x.glb} has no skeleton to play a clip with") }
+        if worn[i].is_some() || d.moves_of(x.id).is_some() { m.follow(d, x.id, x.at, x.turn, mut r) }
+    }
+    for x in d.objects { if d.moves_of(x.id).is_some() { m.follow(d, x.id, x.at, x.turn, mut r) } }
+    for x in d.cameras { if d.moves_of(x.id).is_some() { m.follow(d, x.id, x.eye, [], mut r) } }
+    for x in d.lights { if d.moves_of(x.id).is_some() { m.follow(d, x.id, x.at, [], mut r) } }
+    let next = 0u64
+    for i in 0..d.models.len() {
+        if worn[i].is_none() { continue }
+        m.actors[next].track = m.track(d.models[i].id) ?? 0
+        m.learn(next, d.models[i], "models[$i].play", mut r)
+        next += 1
+    }
+    m
+}
+
+fn SceneDoc.moves_of(d: SceneDoc, id: str) -> Option<u64> {
+    for i in 0..d.moves.len() { if d.moves[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn three(v: [f64]) -> [f64; 3] { if v.len() == 3 { [v[0], v[1], v[2]] } else { [0.0f64, 0.0, 0.0] } }
+
+/// The track of one thing: its keys, or the one place that the scene gives it.
+priv fn Motion.follow(mut m: Motion, d: SceneDoc, id: str, at: [f64], turn: [f64], mut r: Report) {
+    let k = Track { id: id.clone() }
+    if d.moves_of(id) is .Some(i) {
+        let doc = d.moves[i]
+        k.smooth = doc.path == "smooth"
+        k.along = doc.along
+        for j in 0..doc.keys.len() {
+            let key = doc.keys[j]
+            let on: Option<Hook> = if key.on.len() > 0 { m.hook_of(key.on, "moves[$i].keys[$j].on", mut r) } else { .None }
+            // What rides on a joint and says no more sits right on it.
+            let whole = on.is_some() && key.target.len() == 0
+            if key.at.len() > 0 || whole { k.at.push(Stop { t: key.t, v: three(key.at), on }) }
+            if key.turn.len() > 0 || whole { k.turn.push(Stop { t: key.t, v: three(key.turn), on }) }
+            if key.target.len() > 0 { k.target.push(Stop { t: key.t, v: three(key.target), on }) }
+        }
+    }
+    if k.at.len() == 0 { k.at.push(Stop { t: 0.0, v: three(at), on: .None }) }
+    if k.turn.len() == 0 { k.turn.push(Stop { t: 0.0, v: three(turn), on: .None }) }
+    m.tracks.push(k)
+}
+
+priv fn Motion.hook_of(m: Motion, on: str, at: str, mut r: Report) -> Option<Hook> {
+    let (model, name) = joint_of(on)
+    for i in 0..m.actors.len() {
+        if m.actors[i].id != model { continue }
+        let names = m.bodies[m.actors[i].body].model.names
+        for j in 0..names.len() { if names[j] == name { return .Some(Hook { actor: i, joint: j }) } }
+        r.error("unknown_joint", at, "$model has no joint $name; it has ${std.text.join(names, ", ")}")
+        return .None
+    }
+    r.error("no_skeleton", at, "the file of $model has no skeleton to hold anything with")
+    .None
+}
+
+/// Find the clips of one model and where each of them leaves it.
+priv fn Motion.learn(mut m: Motion, actor: u64, doc: ModelDoc, at: str, mut r: Report) {
+    let body = m.actors[actor].body
+    for j in 0..doc.play.len() {
+        let c = doc.play[j]
+        let clips = m.bodies[body].model.clips
+        let clip: Option<u64> = .None
+        let names: Vec<str> = []
+        for k in 0..clips.len() { names.push(clips[k].name.clone()); if clip.is_none() && clips[k].name == c.clip { clip = .Some(k) } }
+        let .Some(k) = clip else {
+            r.error("unknown_clip", "$at[$j].clip", "${doc.glb} has no clip ${c.clip}; it has ${std.text.join(names, ", ")}")
+            return
+        }
+        if c.start > m.bodies[body].length(k) { r.error("out_of_range", "$at[$j].start", "clip ${c.clip} is ${m.bodies[body].length(k)} seconds long") }
+        if c.grip && m.bodies[body].strides[k].is_none() { m.bodies[body].strides[k] = .Some(m.bodies[body].stride(k)) }
+        let base = if j > 0 { m.reached(actor, j - 1, c.from) } else { Shift {} }
+        m.actors[actor].cues.push(Cue {
+            clip: k, from: c.from, blend: c.blend, start: c.start, speed: c.speed
+            repeat: c.repeat, sync: c.sync, grip: c.grip, keep: c.keep, base
+        })
+        if c.grip && m.bodies[body].strides[k] is .Some(s) && !(s.total() > 0.0) {
+            r.error("no_steps", "$at[$j].grip", "the feet of clip ${c.clip} never carry the body anywhere")
+        }
+    }
+}

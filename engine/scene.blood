@@ -11,6 +11,7 @@ pub struct SceneDoc {
     pub name: str
     pub source: Option<SourceDoc>
     pub models: Vec<ModelDoc> = []
+    pub moves: Vec<MoveDoc> = []
     pub materials: Vec<MaterialDoc> = []
     pub bind: Vec<BindDoc> = []
     pub objects: Vec<ObjectDoc> = []
@@ -47,6 +48,66 @@ pub struct ModelDoc {
     /// Degrees around X, then Y, then Z.
     pub turn: Vec<f64> = []
     pub scale: f64 = 1.0
+    /// Clips of its skeleton in the order they take over. Without them a model with a skeleton keeps
+    /// the pose that its file rests in.
+    pub play: Vec<CueDoc> = []
+}
+
+/// One clip of a model and the moment it takes over from the clip before.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct CueDoc {
+    /// Name of the clip in the file.
+    pub clip: str
+    /// Scene time in seconds.
+    pub from: f64 = 0.0
+    /// Seconds of passing from the pose of the clip before.
+    pub blend: f64 = 0.0
+    /// Where in the clip to begin, in seconds.
+    pub start: f64 = 0.0
+    /// 2 plays twice as fast, 0 holds the pose at `start`.
+    pub speed: f64 = 1.0
+    /// Begin again at the end. Otherwise the last pose stays.
+    @std.Json(rename: "loop") pub repeat: bool = true
+    /// The feet that stand hold the ground: the clip follows the distance that `moves` carries the
+    /// model, not the time. How far a step goes is taken from the clip itself.
+    pub grip: bool = false
+    /// Begin at the same share of the step as the clip before: a walk that becomes a run.
+    pub sync: bool = false
+    /// The way that the root of the skeleton has gone and the angle it has turned over the level
+    /// plane stay with the model when the next clip takes over: a turn on the spot.
+    pub keep: bool = false
+}
+
+/// How one thing moves: a model, an object, a lamp or a camera. Before the first key it stands where
+/// that key puts it, and after the last one it stays.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct MoveDoc {
+    pub id: str
+    /// `straight`: from key to key at an even pace. `smooth`: through every key without a jerk, with a
+    /// bend at a corner. It sets off and arrives gently.
+    pub path: str = "straight"
+    /// The nose of a model, +Z, follows the path, and `turn` is counted from there. While the model
+    /// stands, it turns towards the next stretch.
+    pub along: bool = false
+    pub keys: Vec<KeyDoc> = []
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct KeyDoc {
+    /// Scene time in seconds.
+    pub t: f64
+    /// The place, for a camera its eye. A key without it leaves the place to its neighbours.
+    pub at: Vec<f64> = []
+    /// Degrees around X, then Y, then Z. For a model or an object.
+    pub turn: Vec<f64> = []
+    /// The point that a camera or an area lamp faces.
+    pub target: Vec<f64> = []
+    /// `cat/paw`: the numbers of this key are counted from joint `paw` of model `cat`, which carries
+    /// the thing from here on. A model or an object without `at` sits right on the joint.
+    pub on: str = ""
 }
 
 /// A look, not a texture: the same recipe drives the traced frame and the Roblox maps.

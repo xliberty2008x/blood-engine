@@ -88,40 +88,22 @@ pub struct FrameOptions {
     pub seed: u64 = 1
 }
 
-/// Render one camera to a PNG.
-pub fn World.render(w: World, d: SceneDoc, c: CameraDoc, opt: FrameOptions, path: str)
-needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
-    let g = bloodshot.Geometry3D {}
-    let looks: Vec<bloodshot.Material3D> = []
-    for l in w.looks { looks.push(l.trace(mut g, w.metric_uv)?) }
-    // A model may read its UVs the other way than the rest of the scene.
-    let turned: Vec<Option<bloodshot.Material3D>> = Vec.filled(w.looks.len(), .None)
-    let draws: Vec<Draw> = []
-    for p in w.parts {
-        let look = w.looks[p.look]
-        let doubled = look.translucency > 0.0 && p.two_sided()
-        // Vertex paint reaches neither the glow nor the light that goes through. The first takes a
-        // draw for each colour, the second the mean colour of the part.
-        if p.metric_uv != w.metric_uv && turned[p.look].is_none() { turned[p.look] = .Some(look.trace(mut g, p.metric_uv)?) }
-        let m = if p.metric_uv != w.metric_uv && turned[p.look] is .Some(t) { t.clone() } else { looks[p.look].clone() }
-        if doubled { m.diffuse_transmission = side_share(mean_paint(p.color), look.translucency) }
-        let groups: Vec<(bloodshot.V3, Painted)> = []
-        if look.glow > 0.0 { groups = p.shape().by_color() } else { groups.push((look.tint, p.shape())) }
-        for (own, piece) in groups {
-            let paint: Vec<bloodshot.Paint3D> = Vec.with_capacity(piece.color.len())
-            for i in 0..piece.color.len() {
-                let c = if doubled { two_sides(piece.color[i], look.translucency) } else { piece.color[i] }
-                paint.push(bloodshot.Paint3D { tint: look.paint(c), source: piece.mesh.positions[i] })
-            }
-            let shone = m.clone()
-            if look.glow > 0.0 { shone.emission = look.paint(own).mul(look.glow) }
-            draws.push(Draw { mesh: g.painted_mesh(piece.mesh.clone(), paint)?, look: shone })
-        }
-    }
-    let card = g.add(bloodshot.Mesh3D.panel())
+/// A world handed to the renderer. What stands still goes over once, however many moments follow.
+pub struct Stage {
+    scene: bloodshot.Scene<Shot>
+    looks: Vec<bloodshot.Material3D>
+    /// A part may read its UVs the other way than most of the scene.
+    turned: Vec<Option<bloodshot.Material3D>>
+    still: bloodshot.Geometry3DMark
+    draws: u64
+}
+
+pub fn Stage.new(w: World, d: SceneDoc, opt: FrameOptions) -> Stage fails { bloodshot.Error } {
     let ambient = (color(d.render.ambient) ?? bloodshot.v3(0.0, 0.0, 0.0)).mul(d.render.ambient_power.to_f32())
+    let zero = bloodshot.v3(0.0, 0.0, 0.0)
     let shot = Shot {
-        draws, lights: d.lights.clone(), card, camera: c.lens()
+        draws: [], lights: [], card: bloodshot.MeshId { index: 0u32 }
+        camera: bloodshot.Camera3D { eye: zero, target: zero, focus_distance: 1.0, fov_y_deg: 50.0 }
         trace: bloodshot.Trace3D {
             spp: opt.samples.to_u32(), bounces: d.render.bounces.to_u32()
             sample_key: .Some(opt.seed), denoise_passes: 4u32
@@ -134,12 +116,59 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
     let _ = seq.beat("frame")
     let wide = bloodshot.EvenPx(d.render.width.to_u32())
     let high = bloodshot.EvenPx(d.render.height.to_u32())
-    let spec = bloodshot.CanvasSpec.hd1080p60().with_size_px(wide, high)
     let scene = bloodshot.Scene<Shot> {
-        title: d.name.clone(), duration_ns: bloodshot.ms(100), rig: move shot, geometry: move g
-        spec, tl: seq.compile_timeline()?, audio: []
+        title: d.name.clone(), duration_ns: bloodshot.ms(100), rig: move shot, geometry: bloodshot.Geometry3D {}
+        spec: bloodshot.CanvasSpec.hd1080p60().with_size_px(wide, high), tl: seq.compile_timeline()?, audio: []
     }
-    bloodshot.render_still(scene, scene.spec, 0, path)?
+    let s = Stage { scene, looks: [], turned: Vec.filled(w.looks.len(), .None), still: bloodshot.Geometry3DMark {}, draws: 0 }
+    for l in w.looks { s.looks.push(l.trace(mut s.scene.geometry, w.metric_uv)?) }
+    for p in w.parts {
+        if p.metric_uv != w.metric_uv && s.turned[p.look].is_none() { s.turned[p.look] = .Some(w.looks[p.look].trace(mut s.scene.geometry, p.metric_uv)?) }
+        if p.mover is .Nothing { s.add(w, p)? }
+    }
+    s.scene.rig.card = s.scene.geometry.add(bloodshot.Mesh3D.panel())
+    s.still = s.scene.geometry.mark()
+    s.draws = s.scene.rig.draws.len()
+    s
+}
+
+priv fn Stage.add(mut s: Stage, w: World, p: Part) fails { bloodshot.Error } {
+    let look = w.looks[p.look]
+    let doubled = look.translucency > 0.0 && p.two_sided()
+    // Vertex paint reaches neither the glow nor the light that goes through. The first takes a
+    // draw for each colour, the second the mean colour of the part.
+    let m = if p.metric_uv != w.metric_uv && s.turned[p.look] is .Some(t) { t.clone() } else { s.looks[p.look].clone() }
+    if doubled { m.diffuse_transmission = side_share(mean_paint(p.color), look.translucency) }
+    let groups: Vec<(bloodshot.V3, Painted)> = []
+    if look.glow > 0.0 { groups = p.shape().by_color() } else { groups.push((look.tint, p.shape())) }
+    for (own, piece) in groups {
+        let paint: Vec<bloodshot.Paint3D> = Vec.with_capacity(piece.color.len())
+        for i in 0..piece.color.len() {
+            let c = if doubled { two_sides(piece.color[i], look.translucency) } else { piece.color[i] }
+            paint.push(bloodshot.Paint3D { tint: look.paint(c), source: piece.mesh.positions[i] })
+        }
+        let shone = m.clone()
+        if look.glow > 0.0 { shone.emission = look.paint(own).mul(look.glow) }
+        s.scene.rig.draws.push(Draw { mesh: s.scene.geometry.painted_mesh(piece.mesh.clone(), paint)?, look: shone })
+    }
+}
+
+/// Render one camera to a PNG, with everything that moves where the world has it now. `d` gives the
+/// lamps, and the camera is one of its own.
+pub fn Stage.shoot(mut s: Stage, w: World, d: SceneDoc, c: CameraDoc, path: str)
+needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
+    let _ = s.scene.geometry.rewind(s.still)
+    s.scene.rig.draws.truncate(s.draws)
+    for p in w.parts { if !(p.mover is .Nothing) { s.add(w, p)? } }
+    s.scene.rig.lights = d.lights.clone()
+    s.scene.rig.camera = c.lens()
+    bloodshot.render_still(s.scene, s.scene.spec, 0, path)?
+}
+
+pub fn World.render(w: World, d: SceneDoc, c: CameraDoc, opt: FrameOptions, path: str)
+needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
+    let s = Stage.new(w, d, opt)?
+    s.shoot(w, d, c, path)?
 }
 
 /// Numbers that say whether a frame is worth looking at.

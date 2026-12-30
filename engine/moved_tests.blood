@@ -1,0 +1,107 @@
+/// Parts that move, as the frame and the package show them.
+namespace engine
+
+priv fn scene(objects: str, moves: str, camera: str) -> str {
+    r##"{"format":"blood.scene/1","name":"moved","materials":[{"id":"glow","recipe":"plain","color":"#ffffff","glow":1},{"id":"stone","recipe":"terrazzo_waxed"}],
+"objects":[OBJECTS],"moves":[MOVES],"cameras":[{"id":"front",CAMERA}],"roblox":{"texture_px":256},
+"render":{"width":96,"height":54,"samples":16,"bounces":2,"ambient":"#ffffff","ambient_power":AMBIENT}}"##
+        .replace("OBJECTS", objects).replace("MOVES", moves).replace("CAMERA", camera).replace("AMBIENT", if objects.contains("glow") { "0" } else { "1" })
+}
+
+priv fn loaded(text: str) -> (SceneDoc, World, Report) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(text, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: r.findings[0].message.clone() } }
+    d.check(mut r)
+    (d.clone(), World.load(d, ".", 256, mut r)?, r)
+}
+
+/// Column and row of the middle of what shines, in pixels.
+priv fn middle_of(rgb: [u8]) -> (f64, f64) {
+    let (x, y, sum) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..rgb.len() / 3 {
+        let w = rgb[3 * i].to_f64()
+        x += w * (i % 96).to_f64()
+        y += w * (i / 96).to_f64()
+        sum += w
+    }
+    (x / sum, y / sum)
+}
+
+test "engine: a ball that goes a metre in a second is in the middle of its way after half of it" {
+    provide { bloodshot.FilmHost } {
+        let objects = r##"{"id":"ball","shape":{"kind":"sphere","radius":0.1},"material":"glow"}"##
+        let text = scene(objects, r##"{"id":"ball","keys":[{"t":0,"at":[0,0,0]},{"t":1,"at":[1,0,0]}]}"##, r##""eye":[0.5,0,3],"target":[0.5,0,0],"fov_deg":40"##)
+        let (d, w, r) = loaded(text)?
+        assert r.ok
+        // At three metres a metre takes 27 pixels / tan 20 degrees / 3 = 24.7 of them.
+        let trial = Trial { scene: "" }
+        for (t, x) in [(0.0f64, 35.14f64), (0.5f64, 47.5f64), (1.0f64, 59.86f64)] {
+            w.pose(t)
+            let rgb = w.shoot(d, trial, "ball")?
+            let (column, row) = middle_of(rgb)
+            assert std.f64.abs(column - x) < 1.0
+            assert std.f64.abs(row - 26.5) < 1.0
+            assert w.shoot(d, trial, "ball")? == rgb
+        }
+        // What does not move is the same at any time.
+        let (d, w, _) = loaded(scene(objects, "", r##""eye":[0,0,3],"target":[0,0,0]"##))?
+        let rgb = w.shoot(d, trial, "still")?
+        w.pose(7.5)
+        assert w.shoot(d, trial, "still")? == rgb
+    }
+}
+
+/// How far two frames are apart, in steps of 255: the largest and the mean.
+priv fn steps_apart(a: [u8], b: [u8]) -> (u64, f64) {
+    let (most, sum) = (0u64, 0u64)
+    for i in 0..a.len() {
+        let off = if a[i] > b[i] { (a[i] - b[i]).to_u64() } else { (b[i] - a[i]).to_u64() }
+        most = std.num.max(most, off)
+        sum += off
+    }
+    (most, sum.to_f64() / a.len().to_f64())
+}
+
+test "engine: stone that moves keeps the pattern that it has when it stands" {
+    provide { bloodshot.FilmHost } {
+        let tile = r##"{"id":"tile","shape":{"kind":"box","size":[0.2,0.12,0.16]},"material":"stone"}"##
+        let trial = Trial { scene: "" }
+        // Between them the two corners show all six sides.
+        for (eye, later) in [("[0.24,0.18,0.3]", "[0.61,0.18,0.3]"), ("[-0.24,-0.18,-0.3]", "[0.13,-0.18,-0.3]")] {
+            let camera = r##""eye":EYE,"target":[0,0,0],"fov_deg":25"##.replace("EYE", eye)
+            let (d, w, _) = loaded(scene(tile, "", camera))?
+            let still = w.shoot(d, trial, "tile")?
+            // The camera goes along, so the frame must not change.
+            let (d, w, r) = loaded(scene(tile, r##"{"id":"tile","keys":[{"t":0,"at":[0,0,0]},{"t":1,"at":[0.37,0,0]}]},
+{"id":"front","keys":[{"t":0,"at":EYE,"target":[0,0,0]},{"t":1,"at":LATER,"target":[0.37,0,0]}]}"##.replace("EYE", eye).replace("LATER", later), camera))?
+            assert r.ok
+            for t in [0.0f64, 1.0] {
+                w.pose(t)
+                let (most, mean) = steps_apart(w.shoot(w.motion.freeze(d, t), trial, "tile")?, still)
+                assert most < 8
+                assert mean < 0.2
+            }
+        }
+    }
+}
+
+test "engine: the package holds the moment that was asked for" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("moment")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (doc, w, _) = puppet_scene(dir, r##","play":[{"clip":"wave","loop":false}]"##, r##"{"id":"ball","keys":[{"t":0,"on":"p/hand"}]},
+{"id":"lamp","keys":[{"t":0,"at":[0,2,2]},{"t":2,"at":[0,1,2]}]}"##)?
+        let .Some(d) = doc else { assert false; return }
+        let out = std.path.join(dir, "out")
+        for (t, good) in [(1.0f64, true), (0.5f64, false)] {
+            // The package is made at 1 s, and read back as if it were from `t`.
+            let r = Report.new("audit")
+            w.pose(1.0)
+            w.export(w.motion.freeze(d, 1.0), out, mut r)?
+            assert r.ok
+            w.pose(t)
+            w.audit(w.motion.freeze(d, t), out, mut r)?
+            assert r.ok == good
+        }
+    }
+}

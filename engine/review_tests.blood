@@ -1,0 +1,51 @@
+/// Faults of motion that are named without looking at a film.
+namespace engine
+
+priv const WALK: str = r##"{"clip":"walk","grip":true}"##
+
+/// The puppet goes 1 m ahead from 0 s to `end`.
+priv fn ahead(end: str) -> str { "{\"id\":\"p\",\"keys\":[{\"t\":0,\"at\":[0,0,0]},{\"t\":$end,\"at\":[0,0,1]}]}" }
+
+test "engine: steps that slip, hurry or leap are named, and clean ones are not" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("review")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let corner = r##"{"id":"p","along":true,EXTRA"keys":[{"t":0,"at":[0,0,0]},{"t":2,"at":[0,0,1]},PAUSE{"t":4,"at":[1,0,1]}]}"##
+        for (play, moves, code, at) in [
+            (WALK, ahead("2"), "", "")
+            (r##"{"clip":"walk"}"##, ahead("2"), "feet_slide", "models[0].play[0]")
+            (r##"{"clip":"set_off","loop":false,"grip":true}"##, ahead("2"), "feet_slide", "models[0].play[0]")
+            // The walk is made for half a metre a second.
+            (WALK, ahead("1.01"), "", "")
+            (WALK, ahead("0.9"), "hurried", "models[0].play[0]")
+            // A run begins 10 cm away from where the walk has its feet after half a step.
+            ("$WALK,{\"clip\":\"run\",\"grip\":true,\"from\":1}", ahead("2"), "leap", "models[0].play[1]")
+            ("$WALK,{\"clip\":\"run\",\"grip\":true,\"from\":1,\"blend\":0.2}", ahead("2"), "", "")
+            (r##"{"clip":"turn"}"##, "", "leap", "models[0].play[0]")
+            (r##"{"clip":"turn","keep":true}"##, "", "", "")
+            (r##"{"clip":"turn","loop":false}"##, "", "", "")
+            // Only the tip of the scarf leaps here: the joint turns on the spot.
+            (r##"{"clip":"wave"}"##, "", "leap", "models[0].play[0]")
+            (WALK, corner.replace("EXTRA", "").replace("PAUSE", ""), "sharp_turn", "moves[0]")
+            (WALK, corner.replace("EXTRA", "").replace("PAUSE", r##"{"t":2.5,"at":[0,0,1]},"##), "", "")
+            (WALK, corner.replace("EXTRA", "\"path\":\"smooth\",").replace("PAUSE", ""), "", "")
+        ] {
+            let r = puppet_scene(dir, ",\"play\":[$play]", moves)?.2
+            assert r.ok
+            assert r.findings.len() == (if code.len() > 0 { 1u64 } else { 0u64 })
+            if code.len() > 0 {
+                assert r.findings[0].code == code
+                assert r.findings[0].at == at
+            }
+        }
+        // The numbers are short enough to read.
+        let hurry = puppet_scene(dir, ",\"play\":[$WALK]", ahead("0.83"))?.2
+        assert hurry.findings[0].message.contains("asks walk for 2.4 times its own speed")
+        // How far a step goes is said, so a path can be made to fit it.
+        let r = puppet_scene(dir, ",\"scale\":2,\"play\":[$WALK]", ahead("2"))?.2
+        assert r.measures[0].name == "p.walk.stride_m"
+        assert std.f64.abs(r.measures[0].value - 0.8) < 0.000001
+        assert r.measures[1].name == "p.walk.stride_s"
+        assert std.f64.abs(r.measures[1].value - 0.8) < 0.000001
+    }
+}
