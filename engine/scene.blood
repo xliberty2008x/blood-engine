@@ -10,6 +10,7 @@ pub struct SceneDoc {
     pub format: str
     pub name: str
     pub source: Option<SourceDoc>
+    pub models: Vec<ModelDoc> = []
     pub materials: Vec<MaterialDoc> = []
     pub bind: Vec<BindDoc> = []
     pub objects: Vec<ObjectDoc> = []
@@ -29,6 +30,23 @@ pub struct SourceDoc {
     /// `auto`: ignore UVs and project from the world axes. The grain then stands upright on walls
     /// and lies along Z on level surfaces.
     pub uv: str = "auto"
+}
+
+/// A finished model with a place of its own: a character, a chair. The file stays as it is.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ModelDoc {
+    /// Stands before the names of its nodes: `bind` knows node `body` of model `cat` as `cat/body`.
+    pub id: str
+    /// Path to a `.glb`, relative to the scene file. Many models may share one: it is read once.
+    pub glb: str
+    /// `auto` or `meters`, as for `source`.
+    pub uv: str = "auto"
+    /// Where the file's own origin goes.
+    pub at: Vec<f64> = []
+    /// Degrees around X, then Y, then Z.
+    pub turn: Vec<f64> = []
+    pub scale: f64 = 1.0
 }
 
 /// A look, not a texture: the same recipe drives the traced frame and the Roblox maps.

@@ -94,13 +94,16 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
     let g = bloodshot.Geometry3D {}
     let looks: Vec<bloodshot.Material3D> = []
     for l in w.looks { looks.push(l.trace(mut g, w.metric_uv)?) }
+    // A model may read its UVs the other way than the rest of the scene.
+    let turned: Vec<Option<bloodshot.Material3D>> = Vec.filled(w.looks.len(), .None)
     let draws: Vec<Draw> = []
     for p in w.parts {
         let look = w.looks[p.look]
         let doubled = look.translucency > 0.0 && p.two_sided()
         // Vertex paint reaches neither the glow nor the light that goes through. The first takes a
         // draw for each colour, the second the mean colour of the part.
-        let m = looks[p.look].clone()
+        if p.metric_uv != w.metric_uv && turned[p.look].is_none() { turned[p.look] = .Some(look.trace(mut g, p.metric_uv)?) }
+        let m = if p.metric_uv != w.metric_uv && turned[p.look] is .Some(t) { t.clone() } else { looks[p.look].clone() }
         if doubled { m.diffuse_transmission = side_share(mean_paint(p.color), look.translucency) }
         let groups: Vec<(bloodshot.V3, Painted)> = []
         if look.glow > 0.0 { groups = p.shape().by_color() } else { groups.push((look.tint, p.shape())) }
