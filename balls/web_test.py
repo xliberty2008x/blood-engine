@@ -11,7 +11,9 @@ CENTERS = [.8, .03, .75, 1.8, .03, .75, 2.4, .03, .4, 2.4, .03, .461]
 SHOTS = [dict(table=TABLE, pockets=POCKETS, centers=CENTERS, cue=0, stick=s, step=.02) for s in STICKS]
 
 def build(out, *target):
-    subprocess.run(["blood", "build", "balls", *target, "--emit", "cdylib", "-o", out], cwd=HERE, check=True, stdout=subprocess.DEVNULL)
+    # Blood refuses a cache inside the checkout, which is where scripts/env.sh keeps it.
+    env = {**os.environ, "BLOOD_CACHE_DIR": f"{os.path.dirname(out)}/cache"}
+    subprocess.run(["blood", "build", "balls", *target, "--emit", "cdylib", "-o", out], cwd=HERE, env=env, check=True, stdout=subprocess.DEVNULL)
 
 def native(path, shot):
     call = ctypes.CDLL(path).balls_shot
