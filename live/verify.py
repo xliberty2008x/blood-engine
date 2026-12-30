@@ -101,6 +101,51 @@ def verify_color(ppm):
     print("edge: 0, 1, 2, 3, 4 samples")
 
 
+def verify_input(folder):
+    source = Path(__file__).with_name("example.json")
+    scene = json.loads(source.read_text())
+    path = Path(folder) / "input.json"
+
+    def run(data, error=None):
+        path.write_text(json.dumps(data))
+        result = subprocess.run([EXE, "--scene", path], cwd=folder, capture_output=True)
+        if error:
+            assert result.returncode == 1, (error, result.stderr)
+            reason = json.loads(result.stderr.splitlines()[-1])
+            assert reason["code"] == error and reason["at"] and reason["message"], reason
+            return
+        assert result.returncode == 0, result.stderr
+        rgb = (Path(folder) / "frame.ppm").read_bytes().split(b"\n", 3)[3]
+        z = struct.unpack(f"<{W*H}f", (Path(folder) / "depth.f32").read_bytes())
+
+        def sample(x, channel, distance):
+            # +Z normals. Compare flat colour and projected depth, not a previous run.
+            i = W*(H//2) + x
+            value = 255*(0.3 + 0.7*3/math.sqrt(29))
+            for k in range(3):
+                assert abs(rgb[3*i+k] - (value if k == channel else 0)) <= 1, (x, k)
+            assert abs(z[i] - (1 - 1/distance)) < 1e-6
+
+        return sample
+
+    # The two outer triangles share a mesh. A square is one metre closer.
+    sample = run(scene)
+    sample(int(W/2 - 270*1.25/4), 0, 4)
+    sample(int(W/2 + 270*1.25/4), 2, 4)
+    sample(W//2, 1, 3)
+    # One mesh, just the second copy, camera translated by 1.25 m in X.
+    moved = dict(scene, meshes=[0, 3, 1, 1], camera=scene["camera"].copy())
+    moved["camera"][3] = -1.25
+    run(moved)(W//2, 2, 4)
+    run(dict(scene, meshes=[]), "empty")
+    run(dict(scene, meshes=[0, 0, 0, 1]), "triangles")
+    run(dict(scene, meshes=[0, 3, 0, 4]), "range")
+    run(dict(scene, indices=[10] + scene["indices"][1:]), "index")
+    run(dict(scene, colors=[]), "length")
+    run(dict(scene, camera=[math.nan]*12), "json")
+    print("custom scene: transformed instances, camera, colour, depth and input errors OK")
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=EXE.parent) as folder:
         def render(n):
@@ -112,6 +157,7 @@ def main():
         assert all(a != b for a, b in zip(render(2), frame))
         verify_depth(frame[1])
         verify_color(frame[0])
+        verify_input(folder)
         if sys.platform.startswith("linux"):
             env = dict(os.environ, VK_DRIVER_FILES=str(Path(folder)/"absent.json"),
                        VK_ICD_FILENAMES=str(Path(folder)/"absent.json"))
