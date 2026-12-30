@@ -1,0 +1,260 @@
+/// The audit reads a finished package back from disk and compares it with the scene it came from.
+/// Meshes and maps come back through other code than the one that wrote them, so a mistake in one
+/// does not hide in the other.
+namespace engine
+
+/// Roblox's published limits: one mesh, one EditableMesh, one uploaded file, one texture.
+const MESH_TRIANGLES: f64 = 20000.0
+const MESH_VERTICES: f64 = 60000.0
+const FILE_MB: f64 = 20.0
+const TEXTURE_PX: f64 = 1024.0
+/// Files keep 32-bit studs, so a point may come back this far from where it was: half a hair.
+const ROUNDING_MM: f64 = 0.05
+/// The step across a tile's edge, compared with the usual step between neighbours.
+const SEAM: f64 = 3.0
+
+/// A mesh as it came back from the package, in studs around `center`.
+struct Loaded { node: str, mesh: bloodshot.Mesh3D, paint: Vec<bloodshot.V3>, center: bloodshot.V3 }
+
+/// One measurement over all parts. Every part is held to the limit by itself: among a hundred
+/// good ones an average would hide a chair of the wrong colour.
+struct Held { name: str, limit: f64, value: f64 = 0.0, over: Vec<(f64, str)> = [] }
+
+priv fn Held.see(mut h: Held, value: f64, at: str) {
+    h.value = std.num.max(h.value, value)
+    if !(value <= h.limit) { h.over.push((value, at.clone())) }
+}
+
+/// Findings of one kind that are written out. The rest are only counted.
+const NAMED: u64 = 12
+
+/// One row for the measure and one finding for everything over the limit.
+priv fn Held.tell(h: Held, mut r: Report) {
+    for i in 0..std.num.min(h.over.len(), NAMED) {
+        r.error("limit", h.over[i].1, "${h.name} is ${h.over[i].0} here, the max is ${h.limit}")
+    }
+    if h.over.len() > NAMED { r.error("limit", h.name, "${h.over.len() - NAMED} more are over the limit") }
+    r.measures.push(Measure { name: h.name.clone(), value: h.value, limit: h.limit, rule: "max", ok: h.over.len() == 0 })
+}
+
+pub fn World.audit(w: World, d: SceneDoc, dir: str, mut r: Report)
+needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let .Some(doc) = w.read_description(d, dir, mut r)? else { return }
+    let back = read_meshes(doc.files, dir, mut r)?
+    let slots: Map<str, u64> = Map.new()
+    for i in 0..back.len() {
+        if slots.contains(back[i].node) { r.error("duplicate_node", back[i].node, "two meshes share this name") }
+        slots.insert(back[i].node.clone(), i)
+    }
+    let known: Set<str> = Set.new()
+    for p in w.parts { known.insert(p.id.clone()) }
+
+    let placed: Set<str> = Set.new()
+    let fullest = 0u64
+    let widest = 0u64
+    let total = 0u64
+    let misplaced = 0.0f32
+    for p in doc.pieces {
+        if !known.contains(p.part) { r.error("unknown_part", p.node, "the scene has no part ${p.part}") }
+        if !placed.insert(p.node.clone()) { r.error("duplicate_node", p.node, "two rows place this mesh") }
+        let .Some(i) = slots.get_cloned(p.node) else {
+            r.error("missing_node", p.node, "package.json names a mesh that no file holds")
+            continue
+        }
+        let n = back[i].mesh.indices.len() / 3
+        if n != p.triangles { r.error("wrong_count", p.node, "package.json says ${p.triangles} triangles, the file has $n") }
+        fullest = std.num.max(fullest, n)
+        widest = std.num.max(widest, back[i].mesh.positions.len())
+        total += n
+        if p.center.len() != 3 || p.size.len() != 3 {
+            r.error("bad_vector", p.node, "center and size need three numbers each")
+            continue
+        }
+        // Studio places a mesh by its row, so the row counts. The file has to agree with it, and the
+        // mesh has to stand around its own middle, where Studio puts the middle of a MeshPart.
+        let box = Bounds.of(back[i].mesh.positions)
+        let center = bloodshot.v3(p.center[0], p.center[1], p.center[2])
+        let size = bloodshot.v3(p.size[0], p.size[1], p.size[2])
+        for miss in [box.center(), center.sub(back[i].center), box.size().sub(size)] { misplaced = std.num.max(misplaced, miss.length()) }
+        back[i].center = center
+    }
+    if doc.triangles != total { r.error("wrong_count", "triangles", "package.json says ${doc.triangles} in all, the files have $total") }
+    r.at_most("extra_meshes", back.len().to_f64() - placed.len().to_f64(), 0.0)
+    r.at_most("mesh_triangles", fullest.to_f64(), std.num.min(MESH_TRIANGLES, d.roblox.mesh_triangles.to_f64()))
+    r.at_most("mesh_vertices", widest.to_f64(), MESH_VERTICES)
+    r.at_most("place_error_mm", misplaced.to_f64() / d.roblox.studs_per_meter * 1000.0, ROUNDING_MM)
+    d.roblox.check_budget(total, mut r)
+    w.check_parts(d, doc, back, slots, mut r)
+    w.check_maps(dir, mut r)?
+}
+
+/// Read package.json. Whatever follows from the scene alone must stand there as the scene gives it.
+priv fn World.read_description(w: World, d: SceneDoc, dir: str, mut r: Report) -> Option<PackageDoc>
+needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = try { std.sys.Fs.read_text(std.path.join(dir, "package.json"))? } catch {
+        std.Malformed { .. } => { r.error("json", "package.json", "the file is not UTF-8"); return .None }
+        e => fail e
+    }
+    let apart: Vec<(str, str)> = []
+    let doc = try {
+        let doc = std.json.decode<PackageDoc>(text)?
+        let want = w.outline(d)
+        // These follow from the meshes, which are measured one by one.
+        want.triangles = doc.triangles
+        want.files = doc.files.clone()
+        want.pieces = doc.pieces.clone()
+        let a = std.json.Doc.parse(std.json.encode(want))?
+        let b = std.json.Doc.parse(text)?
+        differ(a.root(), b.root(), "", mut apart)
+        doc
+    } catch {
+        bad => { r.error("json", bad.path() ?? "package.json", bad.format_in(text)); return .None }
+    }
+    for i in 0..std.num.min(apart.len(), NAMED) { r.error("differs", apart[i].0, apart[i].1) }
+    if apart.len() > NAMED { r.error("differs", "package.json", "${apart.len() - NAMED} more values are not what the scene gives") }
+    .Some(doc)
+}
+
+/// Every place where two JSON values part ways. Numbers may differ in the last digits, because
+/// another machine may round a root another way; `check_aim` keeps a lamp and its target so far
+/// apart that this turns it by a quarter of a degree at most. Zero is exact: it says that a surface
+/// lets no light through or that a lamp is off, and the Studio script takes another path for it.
+fn differ(want: std.json.DocNode, have: std.json.DocNode, at: str, mut out: Vec<(str, str)>) {
+    if want.is_array() && have.is_array() && want.len() == have.len() {
+        for i in 0..want.len() {
+            if want.at(i) is .Some(a) && have.at(i) is .Some(b) { differ(a, b, "$at[$i]", mut out) }
+        }
+        return
+    }
+    if want.is_object() && have.is_object() && want.len() == have.len() {
+        let it = want.fields()
+        while it.next(want) is .Some(f) {
+            let key = f.key_str()
+            let path = if at.len() > 0 { "$at.$key" } else { key.clone() }
+            if have.get(key) is .Some(b) { differ(f.value, b, path, mut out) }
+            else { out.push((path, "the package lacks this field")) }
+        }
+        return
+    }
+    if want.as_f64() is .Some(a) && have.as_f64() is .Some(b) {
+        if (a == 0.0) == (b == 0.0) && std.f64.abs(a - b) <= 0.000001 * std.num.max(MIN_STUDS, std.f64.abs(a)) { return }
+    } else if want.is_str() && have.is_str() {
+        if want.as_str() == have.as_str() { return }
+    } else if want.raw_bytes() == have.raw_bytes() { return }
+    out.push((at.clone(), "the scene gives ${short(want)}, the package has ${short(have)}"))
+}
+
+priv fn short(n: std.json.DocNode) -> str {
+    if n.is_array() || n.is_object() { return "${n.len()} entries" }
+    let raw = n.raw_bytes()
+    std.text.from_utf8_lossy(raw[0..std.num.min(raw.len(), 60)])
+}
+
+priv fn read_meshes(files: [str], dir: str, mut r: Report) -> Vec<Loaded>
+needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let back: Vec<Loaded> = []
+    let biggest = 0u64
+    for name in files {
+        let data = std.sys.Fs.read(std.path.join(dir, name))?
+        biggest = std.num.max(biggest, data.len())
+        if glb_fault(data) is .Some(why) { r.error("bad_glb", name, "the Studio script cannot read this file: $why"); continue }
+        let g = bloodshot.Geometry3D {}
+        for item in g.glb_scene(data)? {
+            let mesh = g.mesh(item.part.mesh)?
+            let paint: Vec<bloodshot.V3> = []
+            for p in g.mesh_paint(item.part.mesh)? { paint.push(p.tint) }
+            if paint.len() != mesh.positions.len() {
+                r.error("unpainted_mesh", item.name, "the mesh has no vertex colours, so it would be white")
+                continue
+            }
+            back.push(Loaded { node: item.name.clone(), mesh, paint, center: item.world.origin })
+        }
+    }
+    r.at_most("file_mb", biggest.to_f64() / 1000000.0, FILE_MB)
+    back
+}
+
+/// Every source part against its own pieces, in both directions: what is gone, and what is new.
+priv fn World.check_parts(w: World, d: SceneDoc, doc: PackageDoc, back: [Loaded], slots: Map<str, u64>, mut r: Report) {
+    let moved = Held { name: "surface_mm", limit: std.num.max(d.roblox.max_error_mm, ROUNDING_MM) }
+    let turned = Held { name: "normal_deg_p95", limit: TURNED_DEG }
+    let painted = Held { name: "paint_steps_p99", limit: PAINTED_STEPS }
+    for part in w.parts {
+        let look = w.looks[part.look]
+        let before = Surface {}
+        let wanted: Vec<bloodshot.V3> = []
+        for c in part.color { wanted.push(look.paint(c)) }
+        before.add(part.mesh, wanted, bloodshot.v3(0.0, 0.0, 0.0), 1.0)
+        if before.triangles() == 0 { continue }
+        let after = Surface {}
+        for p in doc.pieces {
+            if p.part != part.id { continue }
+            if p.material != look.id { r.error("wrong_material", p.node, "expected ${look.id}, found ${p.material}") }
+            let .Some(i) = slots.get_cloned(p.node) else { continue }
+            after.add(back[i].mesh, back[i].paint, back[i].center, (1.0 / d.roblox.studs_per_meter).to_f32())
+        }
+        if after.triangles() == 0 { r.error("missing_part", part.id, "nothing in the package came from this part"); continue }
+        before.build()
+        after.build()
+        let c = before.change(after)
+        moved.see(c.moved_mm, "${part.id} at ${c.moved_at.x}, ${c.moved_at.y}, ${c.moved_at.z}")
+        turned.see(c.turned_deg, part.id)
+        painted.see(c.painted_steps, part.id)
+    }
+    moved.tell(mut r)
+    turned.tell(mut r)
+    painted.tell(mut r)
+}
+
+/// Every map holds the texels that the look has, and its tile meets itself at the edges.
+priv fn World.check_maps(w: World, dir: str, mut r: Report) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let changed = Held { name: "map_steps", limit: 1.0 }
+    let broken = Held { name: "seam", limit: SEAM }
+    let widest = 0u64
+    for l in w.looks {
+        for kind in l.map_kinds() {
+            let file = l.map_file(kind)
+            let want = l.map(kind)
+            let .Some(have) = read_png(std.sys.Fs.read(std.path.join(dir, file))?) else {
+                r.error("bad_map", file, "not the plain square 8-bit gray or RGB PNG that export writes")
+                continue
+            }
+            if have.px != want.px || have.channels != want.channels {
+                r.error("bad_map", file, "expected ${want.px} px with ${want.channels} channels, found ${have.px} with ${have.channels}")
+                continue
+            }
+            widest = std.num.max(widest, have.px)
+            let most = 0u8
+            for i in 0..want.bytes.len() {
+                let (a, b) = (want.bytes[i], have.bytes[i])
+                most = std.num.max(most, if a > b { a - b } else { b - a })
+            }
+            changed.see(most.to_f64(), file)
+            if have.channels == 3 { broken.see(have.seam(), file) }
+        }
+    }
+    r.at_most("texture_px", widest.to_f64(), TEXTURE_PX)
+    changed.tell(mut r)
+    broken.tell(mut r)
+}
+
+/// Step across the tile's edge divided by the usual step between neighbours. About 1 is seamless.
+priv fn Pixels.seam(p: Pixels) -> f64 {
+    let n = p.px
+    let edge = 0u64
+    let inside = 0u64
+    for y in 0..n {
+        for x in 0..n {
+            for c in 0..p.channels {
+                let here = p.bytes[(y * n + x) * p.channels + c].to_i64()
+                let right = std.i64.abs(p.bytes[(y * n + (x + 1) % n) * p.channels + c].to_i64() - here).to_u64()
+                let down = std.i64.abs(p.bytes[((y + 1) % n * n + x) * p.channels + c].to_i64() - here).to_u64()
+                if x + 1 == n { edge += right } else { inside += right }
+                if y + 1 == n { edge += down } else { inside += down }
+            }
+        }
+    }
+    // The edge is one row and one column, the inside is n - 1 of each.
+    let usual = inside.to_f64() / (n - 1).to_f64()
+    if usual > 0.01 * n.to_f64() { edge.to_f64() / usual } else { edge.to_f64() / n.to_f64() }
+}

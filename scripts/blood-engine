@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Run the engine: scripts/blood-engine check SCENE.json. Build it first with scripts/setup.sh.
+source "$(dirname "$0")/env.sh"
+[[ -x "$ENGINE_BIN" ]] || { echo "the engine is not built: run scripts/setup.sh" >&2; exit 2; }
+exec "$ENGINE_BIN" "$@"

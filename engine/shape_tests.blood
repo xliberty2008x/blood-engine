@@ -1,0 +1,340 @@
+/// Measuring surfaces, and simplifying them without losing colour or shading.
+namespace engine
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+priv const GREY: bloodshot.V3 = bloodshot.V3 { x: 0.2, y: 0.2, z: 0.2 }
+priv const RED: bloodshot.V3 = bloodshot.V3 { x: 0.6, y: 0.05, z: 0.05 }
+
+/// A ball of `steps` rings, red above the middle and grey below.
+priv fn two_tone(steps: u64) -> Painted {
+    let m = bloodshot.Mesh3D.sphere(0.1, steps)
+    let p = Painted {}
+    for t in 0..m.indices.len() / 3 {
+        let i = [m.indices[t * 3].to_u64(), m.indices[t * 3 + 1].to_u64(), m.indices[t * 3 + 2].to_u64()]
+        let mid = m.positions[i[0]].y + m.positions[i[1]].y + m.positions[i[2]].y
+        for k in i { p.mesh.indices.push(p.vertex(m.positions[k], m.normals[k], if mid > 0.0 { RED } else { GREY })) }
+    }
+    p
+}
+
+priv fn quad(a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, d: bloodshot.V3, color: bloodshot.V3) -> Painted {
+    let n = b.sub(a).cross(c.sub(a)).unit()
+    let p = Painted {}
+    let i = [p.vertex(a, n, color), p.vertex(b, n, color), p.vertex(c, n, color), p.vertex(d, n, color)]
+    for k in [0u64, 1, 2, 0, 2, 3] { p.mesh.indices.push(i[k]) }
+    p
+}
+
+test "engine: a long thin triangle is measured to a hundredth of a millimetre" {
+    // The edge of a tall shelf: 8 m long and 3 cm high. 32-bit products lose such points.
+    let p = quad(bloodshot.v3(0.0, 3.1, 0.0), bloodshot.v3(0.0, 3.1, 8.0), bloodshot.v3(0.0, 3.13, 8.0), bloodshot.v3(0.0, 3.13, 0.0), GREY)
+    let s = p.surface()
+    for i in 0u64..400 {
+        let z = 0.01 + i.to_f32() * 0.01993
+        for y in [3.1001f32, 3.1073, 3.1211, 3.1299] {
+            let hit: Option<Hit> = s.nearest(bloodshot.v3(0.0, y, z), p.mesh.normals[0], .Some(GREY))
+            let .Some(h) = hit else { assert false; return }
+            assert h.distance < 0.00001
+        }
+    }
+}
+
+test "engine: the far side of thin cloth does not answer for the near side" {
+    let s = Surface {}
+    let up = quad(bloodshot.v3(0.0, 0.001, 1.0), bloodshot.v3(1.0, 0.001, 1.0), bloodshot.v3(1.0, 0.001, 0.0), bloodshot.v3(0.0, 0.001, 0.0), RED)
+    let down = quad(bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(1.0, 0.0, 1.0), bloodshot.v3(0.0, 0.0, 1.0), GREY)
+    s.add(up.mesh, up.color, bloodshot.v3(0.0, 0.0, 0.0), 1.0)
+    s.add(down.mesh, down.color, bloodshot.v3(0.0, 0.0, 0.0), 1.0)
+    s.build()
+    let hit: Option<Hit> = s.nearest(bloodshot.v3(0.5, 0.0, 0.5), bloodshot.v3(0.0, 1.0, 0.0), .Some(GREY))
+    let .Some(h) = hit else { assert false; return }
+    assert near(h.distance.to_f64(), 0.001, 0.0000001)
+    assert near(h.color.x.to_f64(), RED.x.to_f64(), 0.00001)
+}
+
+test "engine: of two surfaces in one place the one with the same colour answers" {
+    let s = Surface {}
+    for c in [RED, GREY] {
+        let q = quad(bloodshot.v3(0.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(0.0, 0.0, 0.0), c)
+        s.add(q.mesh, q.color, bloodshot.v3(0.0, 0.0, 0.0), 1.0)
+    }
+    s.build()
+    for c in [RED, GREY] {
+        let hit: Option<Hit> = s.nearest(bloodshot.v3(0.3, 0.0, 0.4), bloodshot.v3(0.0, 1.0, 0.0), .Some(c))
+        let .Some(h) = hit else { assert false; return }
+        assert near(h.color.x.to_f64(), c.x.to_f64(), 0.00001)
+    }
+}
+
+test "engine: simplifying keeps the shape, the shading and the colour edge" {
+    let ball = two_tone(5)
+    let out = ball.coarse(0.001, 40.0)
+    assert out.triangles() * 2 < ball.triangles()
+    assert out.color.len() == out.mesh.positions.len()
+    let c = ball.surface().change(out.surface())
+    assert c.moved_mm < 1.0
+    assert c.turned_deg < 12.0
+    assert c.painted_steps < 1.6
+    for v in out.color { assert v.x == RED.x || v.x == GREY.x }
+}
+
+test "engine: a colour too fine for the allowed error is left alone" {
+    // A red print 0.1 mm above grey paper. One millimetre of error could swap the two layers.
+    let p = Painted {}
+    for i in 0u64..12 {
+        for j in 0u64..12 {
+            let x = i.to_f32() * 0.004
+            let z = j.to_f32() * 0.004
+            let red = (i + j) % 2 == 0
+            let y: f32 = if red { 0.0001 } else { 0.0 }
+            p.append(quad(bloodshot.v3(x, y, z + 0.004), bloodshot.v3(x + 0.004, y, z + 0.004), bloodshot.v3(x + 0.004, y, z), bloodshot.v3(x, y, z), if red { RED } else { GREY }))
+        }
+    }
+    let c = p.surface().change(p.coarse(0.001, 40.0).surface())
+    assert c.painted_steps < 1.6
+    assert c.moved_mm < 1.0
+}
+
+test "engine: what was added is seen as well as what is gone" {
+    let one = quad(bloodshot.v3(0.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(0.0, 0.0, 0.0), GREY)
+    let dyed = one.duplicate()
+    dyed.append(quad(one.mesh.positions[0], one.mesh.positions[1], one.mesh.positions[2], one.mesh.positions[3], RED))
+    let bent = one.duplicate()
+    let copy = one.duplicate()
+    for n in mut copy.mesh.normals { n = bloodshot.v3(0.6, 0.8, 0.0) }
+    for c in mut copy.color { c = bloodshot.v3(GREY.x + 0.0001, GREY.y, GREY.z) }
+    bent.append(copy)
+    for (a, b) in [(one.surface(), dyed.surface()), (dyed.surface(), one.surface())] { assert a.change(b).painted_steps > 50.0 }
+    for (a, b) in [(one.surface(), bent.surface()), (bent.surface(), one.surface())] { assert near(a.change(b).turned_deg, 36.87, 0.1) }
+}
+
+test "engine: a small thing beside a large one is measured like the large one" {
+    // A share of the points would never land on a square centimetre beside a square metre.
+    let board = quad(bloodshot.v3(0.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(0.0, 0.0, 0.0), GREY)
+    let chip = quad(bloodshot.v3(1.2, 0.0, 0.01), bloodshot.v3(1.21, 0.0, 0.01), bloodshot.v3(1.21, 0.0, 0.0), bloodshot.v3(1.2, 0.0, 0.0), GREY)
+    let both = board.duplicate()
+    both.append(chip)
+    let far = chip.duplicate()
+    for p in mut far.mesh.positions { p = p.add(bloodshot.v3(0.0, 0.05, 0.0)) }
+    let moved = board.duplicate()
+    moved.append(far)
+    assert near(both.surface().change(moved.surface()).moved_mm, 50.0, 0.001)
+    // Gone, or added: 21 cm from its far corner to the board, whatever the direction.
+    assert near(both.surface().change(board.surface()).moved_mm, 210.0, 0.001)
+    assert near(board.surface().change(both.surface()).moved_mm, 210.0, 0.001)
+}
+
+test "engine: a hole in a surface is seen although every corner is still there" {
+    let floor = Painted {}
+    let torn = Painted {}
+    for i in 0u64..20 {
+        for j in 0u64..20 {
+            let (x, z) = (i.to_f32() * 0.02, j.to_f32() * 0.02)
+            let tile = quad(bloodshot.v3(x, 0.0, z + 0.02), bloodshot.v3(x + 0.02, 0.0, z + 0.02), bloodshot.v3(x + 0.02, 0.0, z), bloodshot.v3(x, 0.0, z), GREY)
+            floor.append(tile)
+            if i != 7 || j != 11 { torn.append(tile) }
+        }
+    }
+    assert floor.surface().change(torn.surface()).moved_mm > 4.0
+    assert torn.surface().change(floor.surface()).moved_mm > 4.0
+}
+
+/// Triangles from the corners given, three for each, around their own normals.
+priv fn loose(corners: [bloodshot.V3], color: bloodshot.V3) -> Painted {
+    let p = Painted {}
+    for t in 0..corners.len() / 3 {
+        let (a, b, c) = (corners[t * 3], corners[t * 3 + 1], corners[t * 3 + 2])
+        for q in [a, b, c] { p.mesh.indices.push(p.vertex(q, b.sub(a).cross(c.sub(a)).unit(), color)) }
+    }
+    p
+}
+
+priv fn moved(corners: [bloodshot.V3], by: bloodshot.V3) -> Vec<bloodshot.V3> { Vec.from_fn(corners.len(), |i| corners[i].add(by)) }
+
+test "engine: the middle of a triangle is looked at, whatever its size" {
+    // 60 by 30 cm. The hole around the middle is two hundredths of that and lies between two rows.
+    let big = [bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(0.6, 0.0, 0.0), bloodshot.v3(0.3, 0.295, 0.0)]
+    let mid = big[0].add(big[1]).add(big[2]).mul(1.0 / 3.0)
+    let ring: Vec<bloodshot.V3> = []
+    for i in 0u64..3 {
+        let (a, b) = (big[i], big[(i + 1) % 3])
+        let (c, d) = (mid.add(b.sub(mid).mul(0.02)), mid.add(a.sub(mid).mul(0.02)))
+        for q in [a, b, c, a, c, d] { ring.push(q) }
+    }
+    let c = loose(big, GREY).surface().change(loose(ring, GREY).surface())
+    assert near(c.moved_mm, 1.967, 0.001)
+}
+
+test "engine: a triangle without a width still has a place" {
+    // A board, and half a millionth of a metre of something 3 cm above it.
+    let board = [bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(0.0, 0.0, 1.0), bloodshot.v3(1.0, 0.0, 0.0)]
+    let (a, b) = (bloodshot.v3(0.1, 0.03, 0.1), bloodshot.v3(0.5, 0.03, 0.1))
+    let (up, mid) = (bloodshot.v3(0.3, 0.03, 0.1000005), bloodshot.v3(0.3, 0.03, 0.1))
+    let bare = loose(board, GREY)
+    // High by a hair, not at all, with two corners in one place, and with all three.
+    for thin in [[a, b, up], [a, b, mid], [a, mid, b], [mid, a, b], [a, a, b], [a, b, b], [a, b, a], [a, a, a]] {
+        let both = loose(board, GREY)
+        both.append(loose(thin, RED))
+        assert near(both.surface().change(bare.surface()).moved_mm, 30.0, 0.01)
+        assert near(bare.surface().change(both.surface()).moved_mm, 30.0, 0.01)
+        // Which way it faces is chance, so neither its shading nor its colour is judged.
+        let turned = loose(board, GREY)
+        turned.append(loose([thin[1], thin[0], thin[2]], GREY))
+        let c = both.surface().change(turned.surface())
+        assert c.moved_mm < 0.01
+        assert c.turned_deg < 0.1
+        assert c.painted_steps < 0.001
+        assert loose(thin, RED).surface().change(loose(thin, GREY).surface()).moved_mm < 0.01
+    }
+}
+
+test "engine: a triangle is too thin when rounding could turn it over" {
+    for (long, high, thin) in [
+        (1.0f32, 0.0000005f32, true)
+        (1.0, 0.000002, false)
+        (100.0, 0.000005, true)
+        (100.0, 0.00002, false)
+    ] {
+        let s = loose([bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(long, 0.0, 0.0), bloodshot.v3(long * 0.5, high, 0.0)], GREY).surface()
+        assert s.thin[0] == thin
+    }
+}
+
+test "engine: a strip that lost its width has lost its colour too" {
+    // The place is within half a millimetre, so only the colour can tell.
+    let strip = [bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(0.6, 0.0, 0.0), bloodshot.v3(0.3, 0.0004, 0.0)]
+    let thread = [strip[0], strip[1], bloodshot.v3(0.3, 0.0000005, 0.0)]
+    let c = loose(strip, RED).surface().change(loose(thread, GREY).surface())
+    assert c.moved_mm < 0.5
+    assert c.painted_steps > 254.0
+    assert c.turned_deg > 179.0
+    // Nor does a red strip beside it answer for it, wherever the two stand.
+    for (x, aside) in [
+        (0.0f32, bloodshot.v3(0.0, 1.0, 0.0))
+        (0.0, bloodshot.v3(0.0, 0.0, 0.0015))
+        (256.0, bloodshot.v3(0.0, 0.0, 0.0015))
+    ] {
+        let to = bloodshot.v3(x, 0.0, 0.0)
+        let (before, after) = (loose(moved(strip, to), RED), loose(moved(thread, to), GREY))
+        let other = loose(moved(strip, to.add(aside)), RED)
+        before.append(other)
+        after.append(other)
+        let d = before.surface().change(after.surface())
+        assert d.moved_mm < 0.5
+        assert d.painted_steps > 254.0
+    }
+}
+
+test "engine: kilometres from the middle of the world nothing changes by itself" {
+    // Two neighbouring heights are a quarter of a millimetre apart there.
+    for far in [2048.0f32, -40000.0] {
+        let s = loose([bloodshot.v3(0.0, 0.0, far), bloodshot.v3(0.25, 0.0, far), bloodshot.v3(0.125, 0.00390625, far)], RED).surface()
+        let c = s.change(s)
+        assert c.painted_steps < 0.01
+        assert c.turned_deg < 0.1
+    }
+}
+
+test "engine: a field is measured as soon as a floor" {
+    for (size, gap) in [(0.32f32, 0.01f32), (0.1, 0.003125), (5.0, 0.01), (10.0, 0.01), (700.0, 0.7)] {
+        assert near(gap_for(size).to_f64(), gap.to_f64(), 0.0000001)
+    }
+    let field = [bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(0.0, 0.0, 500.0), bloodshot.v3(500.0, 0.0, 0.0)]
+    let sunk = [field[0], field[1], bloodshot.v3(500.0, -0.003, 0.0)]
+    let c = loose(field, GREY).surface().change(loose(sunk, GREY).surface())
+    assert near(c.moved_mm, 3.0, 0.01)
+    assert near(c.moved_at.x.to_f64(), 500.0, 0.01)
+}
+
+test "engine: no place of a triangle is farther than a gap from one that is looked at" {
+    let gap = 0.01f32
+    let shapes = [(0.3f32, 0.004f32), (0.3, 0.0099), (0.3, 0.52), (0.02, 0.004), (0.59, 0.3), (0.004, 0.0002)]
+    for n in 0..shapes.len() * 3 {
+        let (x, y) = shapes[n / 3]
+        let named = [bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(0.6, 0.0, 0.0), bloodshot.v3(x, y, 0.0)]
+        // Whichever corner comes first.
+        let p = [named[n % 3], named[(n + 1) % 3], named[(n + 2) % 3]]
+        let points: Vec<bloodshot.V3> = []
+        cover(p, gap, mut points)
+        for i in 0u64..1500 {
+            let (u, v) = (frac(i.to_f64() * 0.7548776662466927).to_f32(), frac(i.to_f64() * 0.5698402909980532).to_f32())
+            if u + v > 1.0 { u = 1.0 - u; v = 1.0 - v }
+            let at = p[0].mul(1.0 - u - v).add(p[1].mul(u)).add(p[2].mul(v))
+            let least = 1.0f32
+            for q in points { least = std.num.min(least, q.sub(at).length()) }
+            assert least <= gap
+        }
+    }
+}
+
+/// A black sheet, and a blue one behind it.
+priv fn sheets(black: f32, blue: f32) -> Surface {
+    let p = Painted {}
+    for (z, c) in [(black, bloodshot.v3(0.0, 0.0, 0.0)), (blue, bloodshot.v3(0.0, 0.0, 0.92))] {
+        p.append(loose([bloodshot.v3(0.0, 0.0, z), bloodshot.v3(0.1, 0.0, z), bloodshot.v3(0.0, 0.1, z)], c))
+    }
+    p.surface()
+}
+
+test "engine: how far a surface moved does not depend on its colour" {
+    // The two come closer by 0.495 mm each. The blue one is then 0.505 mm from the old black one.
+    assert near(sheets(0.0, 0.001).change(sheets(0.000495, 0.000505)).moved_mm, 0.495, 0.0005)
+}
+
+test "engine: what shines alike is grouped, and black stays black" {
+    // Half black, half a red that a strong glow makes as bright as a lamp.
+    let dim = bloodshot.v3(0.00005, 0.0, 0.0)
+    let p = loose([bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(0.0, 1.0, 0.0)], bloodshot.v3(0.0, 0.0, 0.0))
+    p.append(loose([bloodshot.v3(2.0, 0.0, 0.0), bloodshot.v3(3.0, 0.0, 0.0), bloodshot.v3(2.0, 1.0, 0.0)], dim))
+    let two = p.by_color()
+    assert two.len() == 2
+    assert two[0].0.x == 0.0
+    assert std.f32.abs(two[1].0.x / dim.x - 1.0) < 0.001
+
+    // Many colours: every triangle is in one group, and none is far from the group's own.
+    let many = Painted {}
+    for i in 0u64..30_000 {
+        let x = i.to_f32()
+        let c = bloodshot.v3((i % 37 + 1).to_f32() / 37.0, (i % 41 + 1).to_f32() / 41.0, (i % 43 + 1).to_f32() / 43.0)
+        many.append(loose([bloodshot.v3(x, 0.0, 0.0), bloodshot.v3(x + 1.0, 0.0, 0.0), bloodshot.v3(x, 1.0, 0.0)], c))
+    }
+    let sum = 0u64
+    for (own, group) in many.by_color() {
+        sum += group.triangles()
+        assert group.color.len() == group.mesh.positions.len()
+        for c in group.color {
+            for (a, b) in [(c.x, own.x), (c.y, own.y), (c.z, own.z)] { assert std.f32.abs(a / b - 1.0) <= 0.0313 }
+        }
+    }
+    assert sum == many.triangles()
+}
+
+priv fn wave(i: u64, j: u64) -> bloodshot.V3 {
+    let (x, z) = (i.to_f32() * 0.002, j.to_f32() * 0.002)
+    bloodshot.v3(x, 0.0012 * std.f32.sin(x * 260.0) * std.f32.sin(z * 260.0), z)
+}
+
+test "engine: no point moves farther than allowed" {
+    // Waves about as high as the largest error, so there is something to lose.
+    let p = Painted {}
+    for i in 0u64..40 {
+        for j in 0u64..40 { p.append(quad(wave(i, j + 1), wave(i + 1, j + 1), wave(i + 1, j), wave(i, j), GREY)) }
+    }
+    for mm in [0.2f32, 0.5, 1.0] {
+        let out = p.coarse(mm * 0.001, 40.0)
+        assert out.triangles() < p.triangles()
+        assert p.surface().change(out.surface()).moved_mm <= mm.to_f64()
+    }
+}
+
+test "engine: cutting keeps every triangle and respects the limit" {
+    let ball = two_tone(4)
+    let pieces = ball.split(300)
+    let sum = 0u64
+    for p in pieces {
+        assert p.triangles() <= 300
+        assert p.color.len() == p.mesh.positions.len()
+        sum += p.triangles()
+    }
+    assert sum == ball.triangles()
+}

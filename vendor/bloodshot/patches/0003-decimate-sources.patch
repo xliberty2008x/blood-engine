@@ -1,0 +1,97 @@
+diff --git a/src/geometry/mesh/decimate.blood b/src/geometry/mesh/decimate.blood
+index 3c7fdcd..73df495 100644
+--- a/src/geometry/mesh/decimate.blood
++++ b/src/geometry/mesh/decimate.blood
+@@ -628,15 +628,35 @@ priv fn Decimator.inputs_finite(m: Mesh3D) -> bool {
+ /// on part boundaries and pin multi-part junctions. A mismatched non-empty
+ /// `part_ids` length returns a clone.
+ pub fn Mesh3D.decimated(m: Mesh3D, spec: DecimateSpec, part_ids: Vec<u32> = []) -> Mesh3D {
+-    if !mesh_has_valid_layout(m) || !Decimator.inputs_finite(m) { return mops_clone(m) }
++    m.decimated_with_sources(spec, part_ids).mesh
++}
++
++/// A simplified mesh and, for every surviving triangle, the input triangle it came from.
++/// Per-triangle data the mesh itself cannot carry (paint, material, part) follows this list.
++pub struct DecimatedMesh {
++    pub mesh: Mesh3D
++    /// One input triangle index per output triangle, in ascending order.
++    pub sources: Vec<u32>
++}
++
++priv fn decimated_clone(m: Mesh3D) -> DecimatedMesh {
++    let n = m.indices.len() / 3
++    let sources = Vec.with_capacity<u32>(n)
++    for t in 0..n { sources.push(t.to_u32()) }
++    DecimatedMesh { mesh: mops_clone(m), sources }
++}
++
++/// `Mesh3D.decimated`, also reporting which input triangle each output triangle came from.
++pub fn Mesh3D.decimated_with_sources(m: Mesh3D, spec: DecimateSpec, part_ids: Vec<u32> = []) -> DecimatedMesh {
++    if !mesh_has_valid_layout(m) || !Decimator.inputs_finite(m) { return decimated_clone(m) }
+     let nt = m.indices.len() / 3
+-    if !part_ids.is_empty() && part_ids.len() != nt { return mops_clone(m) }
++    if !part_ids.is_empty() && part_ids.len() != nt { return decimated_clone(m) }
+     let target = spec.target_tris.to_u64()
+-    if target >= nt { return mops_clone(m) }
++    if target >= nt { return decimated_clone(m) }
+     let max_err: Option<f64> = match spec.max_error {
+         .None => .None
+         .Some(e) => {
+-            if !std.f32.is_finite(e) || e < 0.0 { return mops_clone(m) }
++            if !std.f32.is_finite(e) || e < 0.0 { return decimated_clone(m) }
+             .Some(e.to_f64())
+         }
+     }
+@@ -644,7 +664,9 @@ pub fn Mesh3D.decimated(m: Mesh3D, spec: DecimateSpec, part_ids: Vec<u32> = [])
+     let cos_crease = std.f64.cos(crease.to_f64() * (std.f64.PI / 180.0)) - 1.0e-9
+     let bw = if std.f32.is_finite(spec.border_weight) && spec.border_weight > 0.0 { spec.border_weight.to_f64() } else { 0.0 }
+     let d = Decimator.build(m, cos_crease, bw, spec.preserve_border, part_ids.view_of())
+-    if d.live_tris == 0 { return Mesh3D {} }
++    if d.live_tris == 0 { return DecimatedMesh { mesh: Mesh3D {}, sources: [] } }
+     d.run(target, max_err)
+-    d.finish(crease)
++    let sources = Vec.with_capacity<u32>(d.live_tris)
++    for t in 0..d.tris.len() { if d.tris[t].alive { sources.push(t.to_u32()) } }
++    DecimatedMesh { mesh: d.finish(crease), sources }
+ }
+diff --git a/src/geometry/mesh/decimate_tests.blood b/src/geometry/mesh/decimate_tests.blood
+index 18ed768..7c13ad9 100644
+--- a/src/geometry/mesh/decimate_tests.blood
++++ b/src/geometry/mesh/decimate_tests.blood
+@@ -367,3 +367,36 @@ test "bloodshot.decimate: optional part_ids preserves part boundaries and keeps
+     assert std.f64.abs(a1 - 2.0) < 1.0e-4
+     assert std.f64.abs(a2 - 2.0) < 1.0e-4
+ }
++
++test "bloodshot.decimate: decimated_with_sources names one input triangle per output triangle" {
++    let grid = mesh_grid(12, 10, 4.0, 2.0)
++    let nt = grid.indices.len() / 3
++    let parts = Vec.with_capacity<u32>(nt)
++    for t in 0..nt {
++        let p0 = grid.positions[grid.indices[3 * t].to_u64()]
++        let p1 = grid.positions[grid.indices[3 * t + 1].to_u64()]
++        let p2 = grid.positions[grid.indices[3 * t + 2].to_u64()]
++        parts.push(if p0.x + p1.x + p2.x < 0.0 { 0u32 } else { 1u32 })
++    }
++    let spec = DecimateSpec { target_tris: 8u32, preserve_border: true }
++    let dec = grid.decimated_with_sources(spec, parts)
++    let tris = dec.mesh.indices.len() / 3
++    assert tris > 0 && tris < nt
++    assert dec.sources.len() == tris
++    assert decimate_test_bit_identical(dec.mesh, grid.decimated(spec, parts))
++    for t in 0..tris {
++        assert t == 0 || dec.sources[t] > dec.sources[t - 1]
++        // The source sits in the same part as the triangle that survived it.
++        let p0 = dec.mesh.positions[dec.mesh.indices[3 * t].to_u64()]
++        let p1 = dec.mesh.positions[dec.mesh.indices[3 * t + 1].to_u64()]
++        let p2 = dec.mesh.positions[dec.mesh.indices[3 * t + 2].to_u64()]
++        let part = if p0.x + p1.x + p2.x < 0.0 { 0u32 } else { 1u32 }
++        assert parts[dec.sources[t].to_u64()] == part
++    }
++
++    // Nothing to simplify: every triangle is its own source.
++    let same = grid.decimated_with_sources(DecimateSpec { target_tris: nt.to_u32() }, parts)
++    assert decimate_test_bit_identical(same.mesh, grid)
++    assert same.sources.len() == nt
++    for t in 0..nt { assert same.sources[t].to_u64() == t }
++}

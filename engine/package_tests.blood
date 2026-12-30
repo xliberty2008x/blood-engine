@@ -1,0 +1,371 @@
+/// The Roblox package, end to end: a sound one passes the audit, and every way of spoiling it is
+/// caught. The spoiled package comes from a changed world, the audit compares with the true one.
+namespace engine
+
+priv const SHELF: str = r##"{"format":"blood.scene/1","name":"shelf","source":{"glb":"source.glb"},
+"materials":[
+ {"id":"wood","recipe":"oak_quartersawn","color":"#a9784a"},
+ {"id":"paint","recipe":"plain","roughness":0.4},
+ {"id":"cloth","recipe":"linen_natural","color":"#7d93a6"},
+ {"id":"pane","recipe":"glass_clear"}],
+"bind":[{"nodes":"toy","material":"paint"}],
+"objects":[
+ {"id":"board","shape":{"kind":"box","size":[1.2,0.04,0.3],"round":0.004},"at":[0,0.7,0],"material":"wood"},
+ {"id":"vase","shape":{"kind":"lathe","profile":[[0,0],[0.05,0],[0.09,0.1],[0.04,0.24],[0.05,0.28],[0,0.27]]},"at":[-0.3,0.72,0],"material":"paint","color":"#b8321f"},
+ {"id":"runner","shape":{"kind":"box","size":[0.4,0.006,0.2],"round":0.002},"at":[0.3,0.723,0],"material":"cloth"},
+ {"id":"cover","shape":{"kind":"box","size":[0.3,0.3,0.004]},"at":[0,1,0.2],"material":"pane"}],
+"lights":[
+ {"id":"window","at":[1,2,1],"power":30,"kind":{"kind":"area","size":[1,1],"target":[0,0.7,0]}},
+ {"id":"lamp","at":[0,1.5,0.4],"power":4,"kind":{"kind":"point"}}],
+"cameras":[{"id":"front","eye":[0,1,1.6],"target":[0,0.8,0]}],
+"roblox":{"max_error_mm":0.5,"texture_px":256}}"##
+
+/// The scene above with its source mesh, a ball in two colours, in a folder of its own.
+priv fn shelf(dir: str) -> (SceneDoc, World) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let toy = Painted {}
+    let ball = bloodshot.Mesh3D.sphere(0.06, 3)
+    for t in 0..ball.indices.len() / 3 {
+        let i = [ball.indices[t * 3].to_u64(), ball.indices[t * 3 + 1].to_u64(), ball.indices[t * 3 + 2].to_u64()]
+        let mid = ball.positions[i[0]].x + ball.positions[i[1]].x + ball.positions[i[2]].x
+        let c = if mid > 0.0 { bloodshot.v3(0.7, 0.6, 0.1) } else { bloodshot.v3(0.05, 0.1, 0.4) }
+        for k in i { toy.mesh.indices.push(toy.vertex(ball.positions[k], ball.normals[k], c)) }
+    }
+    // Two nodes share a name, as glTF allows.
+    let twin = toy.duplicate()
+    let part = GlbPart { name: "toy", mesh: toy.mesh, paint: toy.color, center: bloodshot.v3(0.1, 0.78, 0.0), material: 0 }
+    let second = GlbPart { name: "toy", mesh: twin.mesh, paint: twin.color, center: bloodshot.v3(-0.5, 0.78, 0.0), material: 0 }
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write(std.path.join(dir, "source.glb"), write_glb([part, second], [GlbMaterial { name: "toy", roughness: 0.5, metallic: 0.0 }]))?
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(SHELF, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: "the test scene does not parse" } }
+    d.check(mut r)
+    let w = World.load(d, dir, d.roblox.texture_px, mut r)?
+    if !r.ok { fail bloodshot.Error { kind: .InvalidInput, detail: r.findings[0].message.clone() } }
+    (d, w)
+}
+
+/// Export `made`, then hold the package against `want`.
+priv fn judged(made: World, want: World, d: SceneDoc, dir: str) -> Report
+needs { std.sys.Fs, bloodshot.Host, ui.WindowHost } fails { bloodshot.Error, std.sys.IoError } {
+    let out = std.path.join(dir, "package")
+    let wrote = Report.new("export")
+    made.export(d, out, mut wrote)?
+    let r = Report.new("audit")
+    want.audit(d, out, mut r)?
+    r
+}
+
+priv fn failed(r: Report, measure: str) -> bool {
+    for m in r.measures { if m.name == measure { return !m.ok } }
+    false
+}
+
+/// A finding with this code, or at this place.
+priv fn names(r: Report, what: str) -> bool {
+    for f in r.findings { if f.code == what || f.at == what { return true } }
+    false
+}
+
+/// A folder that no other run of these tests shares.
+priv fn folder(name: str) -> str needs { std.sys.Env, std.sys.Process } {
+    std.path.join(std.sys.temp_dir(), "blood-engine-${std.sys.Process.pid()}-$name")
+}
+
+test "engine: a package holds the scene and repeats byte for byte" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("sound")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (d, w) = shelf(dir)?
+        let r = judged(w, w, d, dir)?
+        for f in r.findings { dbg(f.message) }
+        assert r.ok
+        let a = Report.new("export")
+        let b = Report.new("export")
+        w.export(d, std.path.join(dir, "a"), mut a)?
+        w.export(d, std.path.join(dir, "b"), mut b)?
+        assert a.outputs.len() == b.outputs.len()
+        assert a.outputs.len() > 8
+        for i in 0..a.outputs.len() { assert a.outputs[i].sha256 == b.outputs[i].sha256 }
+    }
+}
+
+test "engine: the audit catches a spoiled part" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("spoiled")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (d, good) = shelf(dir)?
+
+        // The two toys from the file come first, then the objects in order.
+        let gone = good.clone()
+        assert gone.parts[1].id == "toy#2"
+        assert gone.parts[3].id == "vase"
+        let _ = gone.parts.remove(3)?
+        assert judged(gone, good, d, dir)?.has("missing_part")
+
+        let moved = good.clone()
+        for p in mut moved.parts[3].mesh.positions { p = p.add(bloodshot.v3(0.003, 0.0, 0.0)) }
+        assert failed(judged(moved, good, d, dir)?, "surface_mm")
+
+        let dyed = good.clone()
+        for c in mut dyed.parts[3].color { c = bloodshot.v3(c.x, c.y + 0.05, c.z) }
+        assert failed(judged(dyed, good, d, dir)?, "paint_steps_p99")
+
+        let inside_out = good.clone()
+        for t in 0..inside_out.parts[3].mesh.indices.len() / 3 {
+            let keep = inside_out.parts[3].mesh.indices[t * 3]
+            inside_out.parts[3].mesh.indices[t * 3] = inside_out.parts[3].mesh.indices[t * 3 + 1]
+            inside_out.parts[3].mesh.indices[t * 3 + 1] = keep
+        }
+        for n in mut inside_out.parts[3].mesh.normals { n = n.mul(-1.0) }
+        assert !judged(inside_out, good, d, dir)?.ok
+
+        let faceted = good.clone()
+        for n in mut faceted.parts[3].mesh.normals { n = n.add(bloodshot.v3(0.0, 0.7, 0.0)).unit() }
+        assert failed(judged(faceted, good, d, dir)?, "normal_deg_p95")
+
+        // A second copy in the same place looks right from one side of the comparison only.
+        let doubled = good.clone()
+        let copy = good.parts[3].clone()
+        for c in mut copy.color { c = bloodshot.v3(0.02, 0.4, 0.02) }
+        let base = doubled.parts[3].mesh.positions.len().to_u32()
+        doubled.parts[3].mesh.positions.append_copy(copy.mesh.positions)
+        doubled.parts[3].mesh.normals.append_copy(copy.mesh.normals)
+        doubled.parts[3].mesh.uvs.append_copy(copy.mesh.uvs)
+        doubled.parts[3].color.append_copy(copy.color)
+        for i in copy.mesh.indices { doubled.parts[3].mesh.indices.push(base + i) }
+        assert failed(judged(doubled, good, d, dir)?, "paint_steps_p99")
+
+        let added = good.clone()
+        added.parts.push(good.parts[3].clone())
+        added.parts[added.parts.len() - 1].id = "ghost"
+        assert judged(added, good, d, dir)?.has("unknown_part")
+
+        let restyled = good.clone()
+        restyled.parts[3].look = 0
+        assert judged(restyled, good, d, dir)?.has("wrong_material")
+
+        // Half a millionth of a metre high: no camera sees it, but a part may not vanish unnamed.
+        let hair = good.clone()
+        hair.parts.push(good.parts[3].clone())
+        let last = hair.parts.len() - 1
+        hair.parts[last].id = "hair"
+        hair.parts[last].mesh.indices.truncate(3)
+        for i in 0u64..3 {
+            let corner = [bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(0.5, 0.0000005, 0.0)][i]
+            hair.parts[last].mesh.positions[hair.parts[last].mesh.indices[i].to_u64()] = corner
+        }
+        assert judged(good, hair, d, dir)?.has("missing_part")
+        assert judged(hair, hair, d, dir)?.ok
+    }
+}
+
+test "engine: the audit catches a package that contradicts its scene" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("contradicts")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (d, w) = shelf(dir)?
+        let out = std.path.join(dir, "package")
+        let wrote = Report.new("export")
+
+        // A package may not grant itself a coarser surface than the scene allows.
+        let coarse = d.clone()
+        coarse.roblox.max_error_mm = 5.0
+        w.export(coarse, out, mut wrote)?
+        let loose = Report.new("audit")
+        w.audit(d, out, mut loose)?
+        assert failed(loose, "surface_mm")
+
+        w.export(d, out, mut wrote)?
+        let path = std.path.join(out, "package.json")
+        let sound = try { std.json.decode<PackageDoc>(std.sys.Fs.read_text(path)?)? } catch { _ => { assert false; return } }
+        let cases = 21u64
+        for n in 0..cases {
+            let p = sound.clone()
+            let lamp = p.lights[0].clone()
+            let row = p.pieces[0].clone()
+            let expected = match n {
+                0 => { p.materials.clear(); "materials" }
+                1 => { p.materials[0].base = "Slate"; "materials[0].base" }
+                2 => { p.materials[1].studs_per_tile *= 2.0; "materials[1].studs_per_tile" }
+                3 => { p.studs_per_meter *= 2.0; "studs_per_meter" }
+                4 => { p.ambient[0] = 1.0; "ambient[0]" }
+                5 => { p.set_lighting = false; "set_lighting" }
+                6 => { p.cameras[0].fov_deg = 90.0; "cameras[0].fov_deg" }
+                7 => { p.lights[1].brightness = 0.0; "lights[1].brightness" }
+                8 => { p.lights[1].at[1] += 0.01; "lights[1].at[1]" }
+                9 => { p.lights[1].class = "SpotLight"; "lights[1].class" }
+                10 => { p.lights[0].target[0] += 1.0; "lights[0].target[0]" }
+                11 => { p.lights[0].color[1] = 0.0; "lights[0].color[1]" }
+                12 => { p.lights[0].size[1] = 9.0; "lights[0].size[1]" }
+                13 => { p.lights.push(lamp); "lights" }
+                // Studio places a mesh by this row, so the surface moves although the file is right.
+                14 => { p.pieces[0].center[1] += 0.2; "surface_mm" }
+                15 => { p.pieces[0].size[0] += 0.2; "place_error_mm" }
+                16 => { p.pieces[0].center.truncate(2); "bad_vector" }
+                17 => { p.pieces.push(row); "duplicate_node" }
+                18 => { p.triangles += 1; "wrong_count" }
+                // Next to nothing, but the Studio script leaves out the textures of all that lets light through.
+                19 => { p.materials[0].transparency = 0.0000005; "materials[0].transparency" }
+                _ => { p.pieces[0].node = "gone"; "missing_node" }
+            }
+            std.sys.write_text(path, std.json.encode(p))?
+            let r = Report.new("audit")
+            w.audit(d, out, mut r)?
+            assert !r.ok
+            assert names(r, expected) || failed(r, expected)
+        }
+
+        std.sys.write_text(path, std.json.encode(sound))?
+        let strict = d.clone()
+        strict.roblox.mesh_triangles = 200
+        let r = Report.new("audit")
+        w.audit(strict, out, mut r)?
+        assert failed(r, "mesh_triangles")
+    }
+}
+
+test "engine: rounding may change a last digit, but never turn a lamp or light one" {
+    // A lamp and what it faces, a millimetre apart in the smallest scale, then a large and a zero number.
+    let want = std.json.Doc.parse("[0.01,0.01001,2000,0]")?
+    for (text, same) in [
+        ("[0.01,0.010010000000001,2000.001,0]", true)
+        ("[0.01,0.0100105,2000,0]", false)
+        ("[0.01,0.01001,2000.01,0]", false)
+        ("[0.01,0.01001,2000,0.0000000001]", false)
+    ] {
+        let have = std.json.Doc.parse(text)?
+        let apart: Vec<(str, str)> = []
+        differ(want.root(), have.root(), "", mut apart)
+        assert (apart.len() == 0) == same
+    }
+}
+
+/// The same GLB with its description changed. Its header fits again.
+priv fn respelled(file: [u8], from: str, to: str) -> Vec<u8> fails { std.Malformed } {
+    let size = file[12].to_u64() | (file[13].to_u64() << 8u64) | (file[14].to_u64() << 16u64)
+    let json: Vec<u8> = []
+    json.push_str(std.text.from_utf8_slice(file[20..20 + size])?.replace(from, to))
+    while json.len() % 4 != 0 { json.push(' ') }
+    let out: Vec<u8> = []
+    out.push_bytes(file[0..8])
+    out.push_u32_le((file.len() - size + json.len()).to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_bytes(file[16..20])
+    out.append_copy(json)
+    out.push_bytes(file[20 + size..file.len()])
+    out
+}
+
+test "engine: the audit refuses a mesh file that Studio would read another way" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("layout")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (d, w) = shelf(dir)?
+        let out = std.path.join(dir, "package")
+        let wrote = Report.new("export")
+        w.export(d, out, mut wrote)?
+        let path = std.path.join(out, "meshes_01.glb")
+        let sound = std.sys.Fs.read(path)?
+        assert glb_fault(respelled(sound, "\"nodes\"", "\"nodes\"")?).is_none()
+        for (from, to) in [
+            // A second node with the name of the first, outside the scene.
+            ("\"nodes\":[{\"name\":", "\"nodes\":[{\"name\":\"BE00002_toy_2\",\"mesh\":0,\"translation\":[0,0,0]},{\"name\":")
+            ("\"translation\"", "\"scale\":[2,2,2],\"translation\"")
+            ("\"TEXCOORD_0\"", "\"TEXCOORD_1\"")
+            ("\"count\":", "\"byteOffset\":12,\"count\":")
+            ("\"byteLength\":", "\"byteStride\":16,\"byteLength\":")
+            ("\"componentType\":5123,\"normalized\"", "\"componentType\":5121,\"normalized\"")
+            ("\"byteOffset\":0,", "\"byteOffset\":999999999,")
+        ] {
+            std.sys.Fs.write(path, respelled(sound, from, to)?)?
+            let r = Report.new("audit")
+            w.audit(d, out, mut r)?
+            assert r.has("bad_glb")
+        }
+        assert glb_fault(sound[0..sound.len() - 4]).is_some()
+    }
+}
+
+test "engine: the audit looks into every map" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("maps")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (d, w) = shelf(dir)?
+        let out = std.path.join(dir, "package")
+        for (file, change, expected) in [
+            ("maps/wood_color.png", w.looks[2].map("color").png(), "map_steps")
+            ("maps/wood_color.png", flat(128u8).png(), "bad_map")
+            ("maps/paint_roughness.png", flat(200u8).png(), "map_steps")
+            ("maps/cloth_normal.png", [1u8, 2u8, 3u8], "bad_map")
+        ] {
+            let wrote = Report.new("export")
+            w.export(d, out, mut wrote)?
+            std.sys.Fs.write(std.path.join(out, file), change)?
+            let r = Report.new("audit")
+            w.audit(d, out, mut r)?
+            assert names(r, file)
+            assert names(r, expected) || failed(r, expected)
+        }
+    }
+}
+
+test "engine: a PNG reads back, whichever program wrote it" {
+    provide { bloodshot.FilmHost } {
+        // Python wrote this one, with another filter in each of its five rows.
+        let file: Vec<u8> = []
+        let _ = file.push_hex_decoded("89504e470d0a1a0a0000000d4948445200000005000000050802000000020db1b2000000284944415478da015000afff00a54dca182530bb1d6d132cded6237b012ed91e1199018ca7524c2b23bf05a802c84eb7c200000033494441546f8316214c125505f8e7960c189f7d034b5142008b53af8c6496617a16ce3504b47b7bc7a8c932041956fef3a19e7282831f098b67f6e80000000049454e44ae426082")?
+        let pixels: Vec<u8> = []
+        let _ = pixels.push_hex_decoded("a54dca182530bb1d6d132cded6237b2ed91e3f721fcb1971174494d6493c9d5c3460be31201e69fedaa0eee8b9997f5c7c2999fdafe593253cd654af4dfad71427a0aeb3fee9232f8af221")?
+        let .Some(five) = read_png(file) else { assert false; return }
+        assert five.px == 5
+        assert five.bytes == pixels
+        assert read_png(file[0..80]).is_none()
+        // Cut after the pixels, and a wrong checksum.
+        assert read_png(file[0..file.len() - 12]).is_none()
+        for i in [40u64, 60, file.len() - 1] {
+            let bad = file.clone()
+            bad[i] = bad[i] ^ 1u8
+            assert read_png(bad).is_none()
+        }
+        // Blocks that are no pixels: before them, instead of them, between them, after them. The
+        // first makes one gray see-through, and a reader that skips it would find the same pixels.
+        let odd = Pixels { px: 2, channels: 1, bytes: [7u8, 250u8, 0u8, 31u8] }.png()
+        let pixels_end = odd.len() - 12
+        let body = odd[41..pixels_end - 4]
+        for (n, sound) in [(0u64, true), (1, false), (2, false), (3, false), (4, false), (5, false)] {
+            let made: Vec<u8> = []
+            made.push_bytes(odd[0..33])
+            if n == 1 { png_chunk(mut made, "tRNS", [0u8, 250u8]) }
+            png_chunk(mut made, if n == 2 { "iDAT" } else { "IDAT" }, body[0..5])
+            if n == 3 { png_chunk(mut made, "tEXt", ['k', 0u8, 'v']) }
+            png_chunk(mut made, "IDAT", body[5..body.len()])
+            if n == 4 { png_chunk(mut made, "tIME", [7u8, 234u8, 12u8, 30u8, 1u8, 2u8, 3u8]) }
+            png_chunk(mut made, "IEND", Vec.filled(if n == 5 { 1 } else { 0 }, 0u8))
+            assert read_png(made).is_some() == sound
+        }
+
+        // And the system reads ours.
+        let path = folder("five.png")
+        defer { std.sys.Fs.remove(path) ?? () }
+        std.sys.Fs.write(path, five.png())?
+        assert bloodshot.load_rgb_image(path)?.rgb == pixels
+        let gray = Pixels { px: 2, channels: 1, bytes: [7u8, 250u8, 0u8, 31u8] }
+        let .Some(again) = read_png(gray.png()) else { assert false; return }
+        assert again.channels == 1
+        assert again.bytes == gray.bytes
+    }
+}
+
+test "engine: a triangle budget is a limit, not a licence to spoil the shape" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("budget")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (d, w) = shelf(dir)?
+        d.roblox.total_triangles = 10
+        let r = judged(w, w, d, dir)?
+        assert failed(r, "triangles")
+        assert !failed(r, "surface_mm")
+        d.roblox.total_triangles = 100000
+        assert judged(w, w, d, dir)?.ok
+    }
+}
