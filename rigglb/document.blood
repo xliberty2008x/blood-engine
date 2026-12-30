@@ -1,0 +1,117 @@
+namespace rigglb
+
+/// Location in the GLB and a suggested correction. No filesystem access.
+@derive(Show, std.Json)
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+fn issue(code: str, at: str, message: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
+}
+
+@derive(std.Json)
+pub struct Clip {
+    pub name: str
+    pub times: Vec<f32> = []
+    pub keys: Vec<f32> = []
+}
+
+/// Flat buffers directly consumable by the rig pose and skin routines.
+@derive(std.Json)
+pub struct Model {
+    pub nodes: Vec<u64> = []
+    pub parents: Vec<i32> = []
+    pub bind: Vec<f32> = []
+    pub rest: Vec<f32> = []
+    pub vertices: Vec<f32> = []
+    pub indices: Vec<u32> = []
+    pub clips: Vec<Clip> = []
+}
+
+@derive(std.Json)
+struct Asset { version: str }
+@derive(std.Json)
+struct Buffer {
+    @std.Json(rename: "byteLength") size: u64
+    uri: Option<str>
+}
+@derive(std.Json)
+struct BufferView {
+    buffer: u64
+    @std.Json(rename: "byteOffset") offset: u64 = 0
+    @std.Json(rename: "byteLength") size: u64
+    @std.Json(rename: "byteStride") stride: Option<u64>
+}
+@derive(std.Json)
+struct Sparse { count: u64 }
+@derive(std.Json)
+struct Accessor {
+    @std.Json(rename: "bufferView") view_id: Option<u64>
+    @std.Json(rename: "byteOffset") offset: u64 = 0
+    @std.Json(rename: "componentType") component: u64
+    @std.Json(rename: "type") shape: str
+    count: u64
+    normalized: bool = false
+    sparse: Option<Sparse>
+}
+@derive(std.Json)
+struct Skin {
+    skeleton: Option<u64>
+    joints: Vec<u64>
+    @std.Json(rename: "inverseBindMatrices") inverse: Option<u64>
+}
+@derive(std.Json)
+struct Node {
+    children: Vec<u64> = []
+    translation: Vec<f32> = [0.0,0.0,0.0]
+    rotation: Vec<f32> = [0.0,0.0,0.0,1.0]
+    scale: Vec<f32> = [1.0,1.0,1.0]
+    matrix: Option<Vec<f32>>
+    mesh: Option<u64>
+    skin: Option<u64>
+}
+@derive(std.Json)
+struct Attributes {
+    @std.Json(rename: "POSITION") position: Option<u64>
+    @std.Json(rename: "NORMAL") normal: Option<u64>
+    @std.Json(rename: "JOINTS_0") joints: Option<u64>
+    @std.Json(rename: "WEIGHTS_0") weights: Option<u64>
+    @std.Json(rename: "JOINTS_1") more_joints: Option<u64>
+    @std.Json(rename: "WEIGHTS_1") more_weights: Option<u64>
+}
+@derive(std.Json)
+struct MorphTarget {
+    @std.Json(rename: "POSITION") position: Option<u64>
+}
+@derive(std.Json)
+struct Primitive {
+    targets: Vec<MorphTarget> = []
+    attributes: Attributes
+    indices: Option<u64>
+    mode: u64 = 4
+}
+@derive(std.Json)
+struct Mesh { primitives: Vec<Primitive> }
+@derive(std.Json)
+struct Target { node: Option<u64>, path: str }
+@derive(std.Json)
+struct Channel { sampler: u64, target: Target }
+@derive(std.Json)
+struct Sampler { input: u64, output: u64, interpolation: str = "LINEAR" }
+@derive(std.Json)
+struct Animation {
+    name: str = ""
+    channels: Vec<Channel>
+    samplers: Vec<Sampler>
+}
+@derive(std.Json)
+struct Document {
+    asset: Asset
+    @std.Json(rename: "extensionsRequired") required: Vec<str> = []
+    buffers: Vec<Buffer>
+    @std.Json(rename: "bufferViews") views: Vec<BufferView>
+    accessors: Vec<Accessor>
+    nodes: Vec<Node>
+    meshes: Vec<Mesh>
+    skins: Vec<Skin>
+    animations: Vec<Animation> = []
+}
