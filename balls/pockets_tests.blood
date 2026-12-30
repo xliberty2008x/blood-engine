@@ -202,3 +202,19 @@ test "pockets: angular sweep for the synthetic straight shot in shot.md" {
         }
     }
 }
+
+test "pockets: a slowly narrowing blocked throat avoids repeated weak transverse impacts" {
+    let s = break_table()
+    s.pockets.push(Pocket { site: .Side(1, 0.875), width: 0.0685, depth: 0.032, slope: -0.0154 })
+    let cue = Cue { speed: 4.716, direction: [1.0, 0.05852], tip: [-0.001296, 0.007152], max_offset: .None }
+    let tr = s.play([3.42, 0.034, 0.86995], 0, cue, 0.008)?
+    assert tr.pocketed_at[0] is .None
+    assert tr.events.len() < 5000
+    let energy = total_energy(s, [cue.strike([3.42, 0.034, 0.86995], s.pair.radius)?])
+    for e in tr.events {
+        let now = total_energy(s, [e.state])
+        assert now <= energy + 1e-12
+        energy = now
+    }
+    assert energy == 0.0
+}

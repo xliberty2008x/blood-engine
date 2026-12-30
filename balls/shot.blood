@@ -351,7 +351,24 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
     }
     let out = cushion.bounce(states[i], inward)?
     let wall: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let normal = out[3]*inward[0] + out[5]*inward[1]
     separate(mut out, mut wall, inward, s.pair.radius, true)
+    // In a blocked throat, a transverse separation nudge can send the
+    // centre straight into the opposite face. Redirect only that nudge
+    // towards the bed and cap its kinetic energy at the post-separation value.
+    if !both && edge.impact is .Some(.Jaw(p, _))
+       && std.num.min(0.5*s.pockets[p].width, ms[p].half_exit) <= s.pair.radius {
+        let axis = ms[p].outward
+        let facing = inward[0]*axis[0] + inward[1]*axis[1]
+        let delta = out[3]*inward[0]+out[5]*inward[1]-normal
+        if facing < 0.0 && delta > 0.0 {
+            let cap = pair_length(out[3],out[5])
+            out[3] -= delta*(axis[0]+inward[0])
+            out[5] -= delta*(axis[1]+inward[1])
+            let k = std.num.max(cap,pair_length(out[3],out[5]))
+            if k > 0.0 { out[3] *= cap/k; out[5] *= cap/k }
+        }
+    }
     if both {
         let speed = out[3]*inward[0] + out[5]*inward[1]
         out[3] = speed*inward[0]
