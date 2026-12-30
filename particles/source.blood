@@ -1,0 +1,118 @@
+namespace particles
+
+@derive(Show, std.Json)
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+/// A fixed point emitter at (0, y, 0). The plate extends down from top.
+@derive(Copy)
+pub struct Source {
+    pub rate: u32
+    pub lifetime: f32
+    pub size: f32
+    pub y: f32
+    pub speed_y: f32 = 0.0
+    pub spread: f32 = 0.0
+    pub drag: f32 = 0.0
+    pub top: f32 = 0.0
+    pub restitution: f32 = 0.0
+    pub seed: u64
+}
+
+/// Save by value. The particle ordinal and seed determine the horizontal launch speeds.
+@derive(Copy)
+pub struct State {
+    priv source: Source
+    priv time: f64 = 0.0
+    priv correction: f64 = 0.0
+}
+
+pub struct Frame {
+    pub positions: Vec<f32> = []
+    pub velocities: Vec<f32> = []
+    pub sizes: Vec<f32> = []
+    pub ages: Vec<f32> = []
+}
+
+pub fn Source.start(s: Source) -> Result<State, Problem> {
+    if s.rate == 0 { return .Err(Problem { code: "rate", at: "rate", message: "Set a positive rate per second." }) }
+    if !std.f32.is_finite(s.lifetime) || s.lifetime <= 0.0 {
+        return .Err(Problem { code: "lifetime", at: "lifetime", message: "Set a finite positive lifetime in seconds." })
+    }
+    if !std.f32.is_finite(s.size) || s.size <= 0.0 {
+        return .Err(Problem { code: "size", at: "size", message: "Set a finite positive diameter in metres." })
+    }
+    if !std.f32.is_finite(s.top) || !std.f32.is_finite(s.y) || s.y < s.top {
+        return .Err(Problem { code: "origin", at: "y", message: "Use finite y and top in metres, with y >= top." })
+    }
+    if !std.f32.is_finite(s.speed_y) {
+        return .Err(Problem { code: "speed", at: "speed_y", message: "Set a finite vertical speed in m/s." })
+    }
+    if !std.f32.is_finite(s.spread) || s.spread < 0.0 {
+        return .Err(Problem { code: "spread", at: "spread", message: "Set a finite nonnegative spread in m/s." })
+    }
+    if !std.f32.is_finite(s.drag) || s.drag < 0.0 {
+        return .Err(Problem { code: "drag", at: "drag", message: "Set finite linear drag >= 0 in 1/s." })
+    }
+    if !(s.restitution >= 0.0 && s.restitution <= 1.0) {
+        return .Err(Problem { code: "restitution", at: "restitution", message: "Use a rebound factor from 0 to 1." })
+    }
+    .Ok(State { source: s })
+}
+
+// Snap only machine-level roundoff at a birth boundary (e.g. 77 * (2.5 / 77)).
+priv fn births(time: f64, rate: f64) -> f64 {
+    let x = time * rate
+    let nearest = std.f64.round(x)
+    let tolerance = std.num.min(1e-8, 2.0 * std.f64.EPSILON * x)
+    if std.f64.abs(x - nearest) <= tolerance { nearest } else { x }
+}
+
+pub fn State.emitted(s: State) -> u64 {
+    std.f64.floor(births(s.time, s.source.rate.to_f64())).to_u64()
+}
+
+/// Compensated time sum. Count births in (0, time] and omit expired ordinals.
+pub fn State.step(mut s: State, dt: f64, mut out: Frame) -> Option<Problem> {
+    if !std.f64.is_finite(dt) || dt < 0.0 {
+        return .Some(Problem { code: "step", at: "dt", message: "Supply finite nonnegative seconds." })
+    }
+    let src = s.source
+    let rate = src.rate.to_f64()
+    let delta = dt - s.correction
+    let time = s.time + delta
+    let phase = births(time, rate)
+    if phase >= 9007199254740992.0 {
+        return .Some(Problem { code: "precision", at: "dt", message: "Restart before the f64 birth counter loses integer precision." })
+    }
+    s.correction = (time - s.time) - delta
+    s.time = time
+    let count = s.emitted()
+    let expired = std.f64.floor(std.num.max(0.0, phase - src.lifetime.to_f64() * rate)).to_u64()
+
+    out.positions.clear()
+    out.velocities.clear()
+    out.sizes.clear()
+    out.ages.clear()
+    let top = src.top.to_f64()
+    let arc = Arc { start: 0.0, height: src.y.to_f64() - top, speed: src.speed_y.to_f64() }
+    for i in 0..(count - expired) {
+        let id = count - i
+        let age = (phase - id.to_f64()) / rate
+        let (height, vy) = advance(mut arc, src, age)
+        let rng = std.rand.seeded(std.rand.splitmix_word(src.seed, id))
+        let spread = src.spread.to_f64()
+        let vx = (2.0 * rng.unit() - 1.0) * spread
+        let vz = (2.0 * rng.unit() - 1.0) * spread
+        let (travel, _) = integrals(src.drag.to_f64(), age)
+        let decay = std.f64.exp(-src.drag.to_f64() * age)
+        out.positions.push((vx * travel).to_f32())
+        out.positions.push((top + height).to_f32())
+        out.positions.push((vz * travel).to_f32())
+        out.velocities.push((vx * decay).to_f32())
+        out.velocities.push(vy.to_f32())
+        out.velocities.push((vz * decay).to_f32())
+        out.sizes.push(src.size)
+        out.ages.push(age.to_f32())
+    }
+    .None
+}
