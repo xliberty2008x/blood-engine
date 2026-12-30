@@ -11,7 +11,7 @@ python3 verify.py
 ./run.sh 300 hd
 ```
 
-Перші дві команди потребують лише Blood. Для кадру потрібні також Clang 19 з C23 і `#embed` (на Mac — актуальні Xcode Command Line Tools), Bash, awk, curl, unzip і sha256sum або shasum. Linux x86_64 використовує Vulkan, macOS arm64 — Metal. На Debian/Ubuntu без відеокарти встановіть `libvulkan1` та `mesa-vulkan-drivers`. Щоб вибрати саме lavapipe, перед запуском виконайте
+Перші дві команди потребують лише Blood. Для кадру потрібні також Clang 19 з C23 і `#embed` (на Mac — актуальні Xcode Command Line Tools), Bash, curl, unzip і sha256sum або shasum. Linux x86_64 використовує Vulkan, macOS arm64 — Metal. На Debian/Ubuntu без відеокарти встановіть `libvulkan1` та `mesa-vulkan-drivers`. Щоб вибрати саме lavapipe, перед запуском виконайте
 
 ```sh
 export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)"
@@ -37,7 +37,11 @@ export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print 
 
 На macOS `./run.sh --window` відкриває приклад, `./run.sh --scene example.json --window` — передані сітки. Тягніть лівою кнопкою, щоб обертати камеру навколо початку координат. Заголовок показує мілісекунди від обчислення камери до завершення черги перед показом кадру. Вікно використовує той самий виклик малювання, що й запис у файл.
 
-`./run.sh --shader` формує окремий файл `../.work/live/frame.wgsl` для браузера без компіляції. Через перелік дозволених типів файлів у сторожі вихідний текст зберігаємо в [описі прив’язок](shader.md). Збірка вбудовує отриманий WGSL без змін.
+Збірка вбудовує [frame.wgsl](frame.wgsl) без змін через `#embed`. У браузері передайте текст цього ж файла у `createShaderModule`.
+
+Група 0, прив’язка 0 містить три рядки матриці камери. Атрибути 0 і 1 — положення
+і нормаль вершини. Атрибути 2–4 — рядки матриці копії, 5 — її колір RGB.
+Вектор нормалі перетворюється матрицею алгебраїчних доповнень.
 
 ## Що записується
 

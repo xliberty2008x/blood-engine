@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SOURCE = {".blood", ".c", ".csv", ".gitignore", ".h", ".json", ".luau", ".md", ".metal", ".patch", ".py", ".sh", ".yml"}
+SOURCE = {".blood", ".c", ".csv", ".gitignore", ".h", ".json", ".luau", ".md", ".metal", ".patch", ".py", ".sh", ".wgsl", ".yml"}
 NAMES = {"LICENSE", "PIN", "blood-engine", "pre-push"}
 IMAGE = {".jpg", ".png"}
 LIMIT = 1024 * 1024

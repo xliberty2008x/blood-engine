@@ -1,13 +1,3 @@
-# Шейдер кадру
-
-Браузер може передати текст файла `.work/live/frame.wgsl` у `createShaderModule`.
-`run.sh` дістає єдиний блок WGSL нижче перед збіркою. C23 вбудовує той самий файл без змін.
-
-Група 0, прив’язка 0 містить три рядки матриці камери. Атрибути 0 і 1 — положення
-і нормаль вершини. Атрибути 2–4 — рядки матриці копії, 5 — її колір RGB.
-Вектор нормалі перетворюється матрицею алгебраїчних доповнень.
-
-```wgsl
 // Camera and instance rows match the Blood 3x4 layout. Vertical tan(fov/2)
 // is 0.4. WebGPU depth is 1 - 1/d with a 1 m near plane, infinite far.
 struct Vertex {
@@ -31,4 +21,3 @@ struct Vertex {
   let k = 0.3 + 0.7*max(0.,dot(normalize(v.normal),normalize(vec3f(-2,4,3))));
   return vec4f(v.color*k, 1);
 }
-```
