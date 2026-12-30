@@ -1,0 +1,137 @@
+namespace rings
+
+test "wrap a triangular strip with nonzero base and a reversed diagonal" {
+    let buf=[0u32;18]
+    let positive=[7u32,8,10,10,8,11, 8,9,11,11,9,12, 9,7,12,12,7,10]
+    let negative=[8u32,7,11,11,7,10, 9,8,12,12,8,11, 7,9,10,10,9,12]
+    assert ffi_ring_indices(3,2,7,0,mut buf)==1
+    for i in 0u64..18u64 { assert buf[i]==positive[i] }
+    assert ring_indices(3,2,7,4,mut buf)==1
+    for i in 0u64..18u64 { assert buf[i]==negative[i] }
+}
+
+test "one pole at either end emits one fan per sector" {
+    let buf=[0u32;9]
+    let bottom=[3u32,1,4, 4,2,5, 5,0,3]
+    let top=[0u32,1,3, 1,2,4, 2,0,5]
+    assert ring_indices(3,2,0,1,mut buf)==1
+    for i in 0u64..9u64 { assert buf[i]==bottom[i] }
+    assert ring_indices(3,2,0,2,mut buf)==1
+    for i in 0u64..9u64 { assert buf[i]==top[i] }
+}
+
+test "octahedron has eight directed faces and shared normals at both poles" {
+    let p=[0.0f32;72]
+    for i in 0u64..4u64 {
+        p[i*6+1]=-1.0f32
+        p[(8+i)*6+1]=1.0f32
+    }
+    p[26]=1.0f32
+    p[30]=1.0f32
+    p[38]=-1.0f32
+    p[42]=-1.0f32
+    let index=[0u32;24]
+    for flags in [3u32,7u32] {
+        let sign=if flags==3 { 1.0f32 } else { -1.0f32 }
+        assert ring_indices(4,3,0,flags,mut index)==1
+        assert ffi_ring_normals(4,3,flags,6,mut p)==1
+        for i in 0u64..12u64 {
+            for j in 0u64..3u64 { assert p[6*i+j+3]==p[6*i+j]*sign }
+        }
+        // Each vertex lies on a signed unit axis. The determinant must
+        // therefore be +1 or -1, independent of the triangulation code.
+        for f in 0u64..8u64 {
+            let a=index[3*f].to_u64()*6
+            let b=index[3*f+1].to_u64()*6
+            let c=index[3*f+2].to_u64()*6
+            let det=p[a]*(p[b+1]*p[c+2]-p[b+2]*p[c+1])
+                   +p[a+1]*(p[b+2]*p[c]-p[b]*p[c+2])
+                   +p[a+2]*(p[b]*p[c+1]-p[b+1]*p[c])
+            assert det==sign
+        }
+    }
+    p[0]=0.1f32
+    assert ring_normals(4,3,3,6,mut p)==-4
+}
+
+test "open cylinder retains padding and unit normals at small and large scales" {
+    for scale in [1.0e-21f32,1.0e21f32] {
+        let p=[0.0f32;56]
+        for i in 0u64..2u64 {
+            let k=i*28
+            p[k+2]=scale
+            p[k+7]=scale
+            p[k+16]=-scale
+            p[k+21]=-scale
+            for c in 0u64..4u64 {
+                p[k+c*7+1]=i.to_f32()*scale
+                p[k+c*7+6]=47.0f32
+            }
+        }
+        assert ring_normals(4,2,0,7,mut p)==1
+        for i in 0u64..8u64 {
+            let k=i*7
+            assert p[k+6]==47.0f32
+            assert p[k+3]==p[k]/scale && p[k+4]==0.0f32 && p[k+5]==p[k+2]/scale
+        }
+        p[7]=0.0f32
+        p[9]=scale
+        assert ring_normals(4,2,0,7,mut p)==-4
+    }
+}
+
+test "index bounds include the last address and reject wrapped dimensions" {
+    let index=[0u32;18]
+    assert ring_indices(3,2,4294967290,0,mut index)==1
+    assert index[11]==4294967295u32
+    assert ring_indices(3,2,4294967291,0,mut index)==-1
+    assert ring_indices(3,2,0,8,mut index)==-1
+    assert ring_indices(3,2,0,3,mut index)==-1
+    assert ring_indices(2,3,0,1,mut index)==-1
+    assert ring_indices(18446744073709551615u64,2,0,1,mut index)==-1
+    assert ring_indices(3,2,0,1,mut index)==-2
+    assert index[11]==4294967295u32
+    let p=[0.0f32;36]
+    assert ring_normals(3,2,0,0,mut p)==-2
+    assert ring_normals(3,2,0,7,mut p)==-2
+    assert ring_normals(3,2,0,6,mut p)==-4
+}
+
+test "inclined support keeps tangent and attributes and blends to free space" {
+    let p=[-4.0f32,3.0f32,9.0f32,8.0f32, 6.0f32,8.0f32,2.0f32,7.0f32, 9.0f32,12.0f32,1.0f32,4.0f32]
+    // Project the first point along (3,4,0)/5 by 5. At half the band,
+    // Hermite interpolation maps a distance of 5 to 3.75.
+    assert ffi_ring_contact(3.0f32,4.0f32,0.0f32,5.0f32,10.0f32,4,mut p)==1
+    let expected=[-1.0f32,7.0f32,9.0f32,8.0f32, 5.25f32,7.0f32,2.0f32,7.0f32, 9.0f32,12.0f32,1.0f32,4.0f32]
+    for i in 0u64..12u64 { assert p[i]==expected[i] }
+    assert ring_contact(0.0f32,0.0f32,0.0f32,0.0f32,1.0f32,3,mut p)==-3
+    assert ring_contact(0.0f32,1.0f32,0.0f32,0.0f32,0.0f32,3,mut p)==-3
+    assert ring_contact(0.0f32,1.0f32,0.0f32,0.0f32,1.0f32,0,mut p)==-2
+}
+
+test "projection preserves the plane offset for distant points and reports overflow" {
+    let p=[7.0f32,-1.0e30f32,9.0f32]
+    assert ring_contact(0.0f32,1.0e30f32,0.0f32,2.0f32,1.0f32,3,mut p)==1
+    assert p[0]==7.0f32 && p[1]==2.0f32 && p[2]==9.0f32
+    // The plane constraint x+y=0 projects (3,-3.4) along the normal.
+    // Move the plane farther out until x cannot fit a single precision slot.
+    p[0]=3.0e38f32
+    p[1]=-3.4e38f32
+    assert ring_contact(1.0f32,1.0f32,0.0f32,2.0e38f32,1.0f32,3,mut p)==-5
+}
+
+test "two nearby pole positions cannot masquerade as a closed fan" {
+    let p=[0.0f32;36]
+    p[0]=0.001f32
+    p[18]=1.0f32
+    p[25]=1.0f32
+    p[32]=1.0f32
+    assert ring_normals(3,2,1,6,mut p)==-4
+    p[0]=0.0f32
+    assert ring_normals(3,2,1,6,mut p)==1
+    for i in 0u64..3u64 {
+        for c in 0u64..3u64 {
+            assert std.f32.abs(p[6*i+3+c]+0.57735027f32)<0.000001f32
+        }
+    }
+}
