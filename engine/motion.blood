@@ -24,6 +24,8 @@ pub struct Motion {
     pub bodies: Vec<Body> = []
     pub actors: Vec<Actor> = []
     pub tracks: Vec<Track> = []
+    /// One for each actor whose feet hold the ground.
+    holds: Vec<Option<Hold>> = []
 }
 
 /// The last stop at or before `t`, and the share of the way from it to the next one.
@@ -120,7 +122,7 @@ priv fn Motion.turned(m: Motion, on: Option<Hook>, v: [f64; 3], t: f64) -> blood
 }
 
 /// A turn as one row of keys, with its quaternion from the largest part, which never loses digits.
-priv fn turn_key(t: bloodshot.Transform3D) -> [f32; 10] {
+fn turn_key(t: bloodshot.Transform3D) -> [f32; 10] {
     let (a, b, c) = (t.x.x, t.y.y, t.z.z)
     let q = [0.0f32; 4]
     if a + b + c > 0.0 { q = [t.y.z - t.z.y, t.z.x - t.x.z, t.x.y - t.y.x, 1.0 + a + b + c] }

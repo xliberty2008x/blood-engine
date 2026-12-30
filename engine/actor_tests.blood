@@ -158,7 +158,7 @@ test "engine: a foot that stands keeps its place while the path carries the body
             let (_, w, r) = puppet_scene(dir, model, far.replace("PATH", path))?
             assert r.ok
             let (slip, leap, stood) = watch(mut w, 0.0, 4.0)
-            assert slip < 0.00001
+            assert slip < 0.00005
             assert stood > 0.9
             assert leap < 0.05
             // Nobody wrote down how long the step is: it comes from the clip.

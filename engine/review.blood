@@ -7,14 +7,18 @@ const BLINK: f64 = 0.000001
 /// A twentieth of the model's height is seen, and so is a turn by 20 degrees.
 const LEAP: f64 = 0.05
 const SNAP: f64 = 0.35
+/// A paw that stands is watched more closely than anything else.
+const SLIP: f64 = 0.02
 
 pub fn Motion.review(m: Motion, d: SceneDoc, mut r: Report) {
     for i in 0..m.actors.len() {
         let at = "models[${d.model(m.actors[i].id) ?? 0}].play"
         for j in 0..m.actors[i].cues.len() {
             m.review_steps(i, j, at, mut r)
+            m.review_course(i, j, at, mut r)
             m.review_seams(i, j, at, mut r)
         }
+        m.review_feet(i, at, mut r)
     }
     for i in 0..m.tracks.len() {
         let k = m.tracks[i]
@@ -57,6 +61,47 @@ priv fn Motion.review_steps(m: Motion, actor: u64, cue: u64, at: str, mut r: Rep
     }
     if far - own > LEAP * b.tall * a.scale {
         r.warn("feet_slide", "$at[$cue]", "${a.id} goes ${round(far - own, 1000.0)} m while $name does not step along; use grip with a clip that walks")
+    }
+}
+
+/// Does the body go where its paws step, and not sideways or backwards?
+priv fn Motion.review_course(m: Motion, actor: u64, cue: u64, at: str, mut r: Report) {
+    let a = m.actors[actor]
+    let b = m.bodies[a.body]
+    let q = a.cues[cue]
+    if !q.grip { return }
+    let .Some(s) = b.strides[q.clip] else { return }
+    let keys = m.tracks[a.track].at
+    let (from, to) = (std.num.max(q.from, keys[0].t), std.num.min(a.until(cue), keys[keys.len() - 1].t))
+    if !(to > from) { return }
+    let (off, far) = (0.0f32, 0.0f32)
+    let was = m.place(a.track, from)
+    for i in 1u64..=64 {
+        let now = m.place(a.track, from + (to - from) * i.to_f64() / 64.0)
+        let step = now.origin.sub(was.origin)
+        let (x, z) = (was.x.dot(step), was.z.dot(step))
+        let long = std.f32.sqrt(x * x + z * z)
+        if long > 0.0 { off += long * std.f32.abs(std.f32.atan2(x * s.ahead[1] - z * s.ahead[0], x * s.ahead[0] + z * s.ahead[1])) }
+        far += long
+        was = now
+    }
+    if far > 0.0 && off / far > 0.785 {
+        let name = b.model.clips[q.clip].name
+        r.warn("sideways", "$at[$cue]", "${a.id} goes ${round((off / far).to_f64() * 180.0 / std.f64.PI, 1.0)} degrees off the way that $name steps; turn the model, or let along turn it")
+    }
+}
+
+/// Do the paws stay where they stand, after the legs have done what they can?
+priv fn Motion.review_feet(m: Motion, actor: u64, at: str, mut r: Report) {
+    if m.holds[actor].is_none() { return }
+    let a = m.actors[actor]
+    let b = m.bodies[a.body]
+    let (far, when, foot) = m.slips(actor)
+    r.note("${a.id}.paw_slide_m", far)
+    r.note("${a.id}.paw_floor_m", b.floor.to_f64() * a.scale)
+    if far > SLIP * b.tall * a.scale {
+        let leg = b.feet[foot].chain
+        r.warn("feet_slide", at, "${b.model.names[leg[leg.len() - 1]]} of ${a.id} slides by ${round(far * 1000.0, 1.0)} mm while it stands, until ${round(when, 100.0)} s: the leg cannot reach that far; slow the path down, or change the clip where it stands")
     }
 }
 

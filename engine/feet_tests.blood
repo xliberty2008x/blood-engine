@@ -1,0 +1,211 @@
+/// Feet that hold the ground, on a walker with legs whose steps are known.
+namespace engine
+
+priv const LIMB: f64 = 0.28
+
+priv fn about_x(angle: f64) -> [f32; 4] { [std.f64.sin(angle * 0.5).to_f32(), 0.0f32, 0.0f32, std.f64.cos(angle * 0.5).to_f32()] }
+
+/// Keys of one leg, `[place, turn, size]` of three joints, with the sole `z` ahead of the hip and `y`
+/// above the ground. The hip is 52 cm high and the sole 6 cm under the joint of the paw.
+priv fn leg(side: f64, z: f64, y: f64) -> Vec<f32> {
+    let h = 0.46 - y
+    let (lean, bend) = (std.f64.atan2(z, h), std.f64.acos(std.f64.sqrt(z * z + h * h) / (2.0 * LIMB)))
+    let out: Vec<f32> = []
+    for (x, down, turn) in [(side * 0.1, 0.0f64, -lean - bend), (0.0f64, -LIMB, 2.0 * bend), (0.0f64, -LIMB, lean - bend)] {
+        for v in [x.to_f32(), down.to_f32(), 0.0f32] { out.push(v) }
+        for v in about_x(turn) { out.push(v) }
+        for _ in 0u64..3 { out.push(1.0) }
+    }
+    out
+}
+
+/// Where a paw is at share `p` of a step of 50 cm in 1 s. It stands for 0.6 s. Around that it is
+/// already, or still, faster than the ground by two fifths, as paws are.
+priv fn paw(p: f64) -> (f64, f64) {
+    let p = p - std.f64.floor(p)
+    if p <= 0.6 { return (0.15 - 0.5 * p, 0.0) }
+    let s = (p - 0.6) / 0.4
+    let w = -0.7 * 0.4
+    let z = (2.0 * s * s * s - 3.0 * s * s + 1.0) * -0.15 + (3.0 * s * s - 2.0 * s * s * s) * 0.15 + w * (2.0 * s * s * s - 3.0 * s * s + s)
+    let up = std.f64.sin(std.f64.PI * s)
+    (z, 0.08 * up * up)
+}
+
+priv fn pose_of(left: (f64, f64), right: (f64, f64), sunk: f64 = 0.0) -> Vec<f32> {
+    let out: Vec<f32> = [0.0f32, 0.52 - sunk.to_f32(), 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+    for x in leg(1.0, left.0, left.1) { out.push(x) }
+    for x in leg(-1.0, right.0, right.1) { out.push(x) }
+    out
+}
+
+/// 1 m high. Joints: `hips`, then `thigh`, `shin` and `paw` on both sides, 28 cm from each to the
+/// next. Clips: `walk`, and `stand` with the left paw behind and the right one ahead. The clips have
+/// the whole body `sunk` metres too low.
+priv fn walker(sunk: f64 = 0.0) -> rigglb.Model {
+    let m = rigglb.Model { names: ["hips", "thigh.L", "shin.L", "paw.L", "thigh.R", "shin.R", "paw.R"], parents: [-1, 0, 1, 2, 0, 4, 5] }
+    for (x, y) in [(0.0f32, 0.62f32), (0.1f32, 0.62f32), (0.1f32, 0.34f32), (0.1f32, 0.06f32), (-0.1f32, 0.62f32), (-0.1f32, 0.34f32), (-0.1f32, 0.06f32)] {
+        for v in [1.0f32, 0.0, 0.0, -x, 0.0, 1.0, 0.0, -y, 0.0, 0.0, 1.0, 0.0] { m.bind.push(v) }
+    }
+    for (joint, lo, hi) in [
+        (0.0f32, bloodshot.v3(-0.15, 0.6, -0.1), bloodshot.v3(0.15, 1.0, 0.1)), (3.0f32, bloodshot.v3(0.06, 0.0, -0.05), bloodshot.v3(0.14, 0.08, 0.12))
+        (6.0f32, bloodshot.v3(-0.14, 0.0, -0.05), bloodshot.v3(-0.06, 0.08, 0.12))
+    ] {
+        let box = bloodshot.Mesh3D {}
+        box.push_box(lo, hi, 1.0)
+        for i in 0..box.positions.len() {
+            let (p, n) = (box.positions[i], box.normals[i])
+            for v in [p.x, p.y, p.z, n.x, n.y, n.z, 1.0, 0.0, 0.0, 0.0, joint, 0.0, 0.0, 0.0] { m.vertices.push(v) }
+        }
+    }
+    m.rest = pose_of((0.0, 0.0), (0.0, 0.0))
+    let walk = rigglb.Clip { name: "walk" }
+    for i in 0u64..=20 {
+        walk.times.push(i.to_f32() / 20.0)
+        for x in pose_of(paw(i.to_f64() / 20.0), paw(i.to_f64() / 20.0 + 0.5), sunk) { walk.keys.push(x) }
+    }
+    let stand = rigglb.Clip { name: "stand", times: [0.0, 1.0] }
+    for _ in 0u64..2 { for x in pose_of((-0.12, 0.0), (0.1, 0.0), sunk) { stand.keys.push(x) } }
+    m.clips = [walk, stand]
+    m
+}
+
+priv fn led(play: str, moves: str, sunk: f64 = 0.0) -> (Motion, Report) fails { rigglb.Problem } {
+    let text = "{\"format\":\"blood.scene/1\",\"name\":\"walk\",\"models\":[{\"id\":\"w\",\"glb\":\"none\",\"play\":[$play]}],\"moves\":[{\"id\":\"w\",$moves}]}"
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(text, mut r) else { return (Motion {}, r) }
+    d.check_motion(mut r)
+    let m = Motion.plan(d, [Body.new(walker(sunk))?], [.Some(0u64)], mut r)
+    m.review(d, mut r)
+    (m, r)
+}
+
+/// Looks at the soles 240 times a second. First, the farthest that a point on the ground goes between
+/// two looks, in the stiller one of the two paws: a body that walks always has one that holds. Second,
+/// the share of looks with both of them off the ground. Third, the lowest point of all.
+priv fn hold(m: Motion, from: f64, to: f64) -> (f32, f32, f32) {
+    let (slip, air, low, looks) = (0.0f32, 0u64, 1.0f32, ((to - from) * 240.0 + 0.5).to_u64())
+    let was = m.skin(0, from)
+    for i in 1u64..=looks {
+        let now = m.skin(0, from + i.to_f64() / 240.0)
+        let still = 1.0e30f32
+        for paw in 1u64..3 {
+            let far = -1.0f32
+            for v in 24 * paw..24 * paw + 24 {
+                low = std.num.min(low, now[6 * v + 1])
+                let (x, z) = (now[6 * v] - was[6 * v], now[6 * v + 2] - was[6 * v + 2])
+                if now[6 * v + 1] < 0.001 && was[6 * v + 1] < 0.001 { far = std.num.max(far, std.f32.sqrt(x * x + z * z)) }
+            }
+            if far >= 0.0 { still = std.num.min(still, far) }
+        }
+        if still > 1.0 { air += 1 } else { slip = std.num.max(slip, still) }
+        was = now
+    }
+    (slip, air.to_f32() / looks.to_f32(), low)
+}
+
+/// How many times a paw comes off the ground.
+priv fn lifts(h: Hold, foot: u64, from: f64, to: f64) -> u64 {
+    let out = 0u64
+    for i in (from * 240.0).to_u64() + 1..(to * 240.0).to_u64() { if h.stands[foot][i - 1] && !h.stands[foot][i] { out += 1 } }
+    out
+}
+
+test "engine: a step is as long as the paw that stands says, not the ones that lift and land" {
+    let (m, r) = led(r##"{"clip":"walk","grip":true}"##, r##""keys":[{"t":0,"at":[0,0,0]},{"t":4,"at":[0,0,2]}]"##)?
+    assert r.findings.len() == 0
+    let .Some(s) = m.bodies[0].strides[0] else { assert false; return }
+    assert std.f64.abs(s.total() - 0.5) < 0.0005
+    assert s.ahead[1] > 0.9999
+    // Halfway through the time it is halfway along.
+    assert std.f64.abs(s.gone(0.25) - 0.125) < 0.0005
+    assert m.bodies[0].feet.len() == 2
+    assert m.bodies[0].feet[0].chain.len() == 3
+    assert m.bodies[0].feet[0].chain[2] == 3
+}
+
+test "engine: a paw keeps its place at the start, at the stop, on a bend and in a turn on the spot" {
+    for (play, moves) in [
+        // From rest to full speed at once, and back.
+        (r##"{"clip":"stand"},{"clip":"walk","from":1,"blend":0.2,"grip":true}"##, r##""keys":[{"t":1,"at":[0,0,0]},{"t":4,"at":[0,0,1.5]}]"##)
+        (r##"{"clip":"walk","grip":true},{"clip":"stand","from":3,"blend":0.2}"##, r##""keys":[{"t":0,"at":[0,0,0]},{"t":3,"at":[0,0,1.5]}]"##)
+        (r##"{"clip":"walk","grip":true}"##, r##""path":"smooth","along":true,"keys":[{"t":0,"at":[0,0,0]},{"t":2,"at":[0.3,0,0.9]},{"t":4,"at":[1.2,0,1.2]},{"t":6,"at":[2.1,0,0.9]}]"##)
+        (r##"{"clip":"walk","grip":true},{"clip":"stand","from":1,"blend":0.2}"##, r##""keys":[{"t":0,"at":[0,0,0],"turn":[0,0,0]},{"t":1,"at":[0,0,0.5]},{"t":2,"turn":[0,0,0]},{"t":4,"turn":[0,150,0]}]"##)
+    ] {
+        let (m, r) = led(play, moves)?
+        assert r.findings.len() == 0
+        let (slip, air, low) = hold(m, 0.0, 5.0)
+        assert slip < 0.0001
+        assert air < 0.02
+        assert low > -0.0001
+        assert m.slips(0).0 < 0.0001
+        // The clips alone slide.
+        m.holds[0] = .None
+        assert hold(m, 0.0, 5.0).0 > 0.0003
+    }
+    // A file with its paws 5 cm too low, which the scene lifts by as much: they stand on the floor.
+    let (m, r) = led(r##"{"clip":"walk","grip":true}"##, r##""keys":[{"t":0,"at":[0,0.05,0]},{"t":4,"at":[0,0.05,2]}]"##, 0.05)?
+    assert r.findings.len() == 0
+    assert std.f32.abs(m.bodies[0].floor + 0.05) < 0.0001
+    let (slip, air, low) = hold(m, 0.0, 4.0)
+    assert slip < 0.0001
+    assert air < 0.02
+    assert low > -0.0001
+    // The body climbs while a paw stays on its step.
+    let (m, r) = led(r##"{"clip":"walk","grip":true}"##, r##""keys":[{"t":0,"at":[0,0,0]},{"t":4,"at":[0,0.2,2]}]"##)?
+    assert r.findings.len() == 0
+    assert m.slips(0).0 < 0.0001
+}
+
+test "engine: a leg bends to its paw, keeps its lengths and the way the paw faces" {
+    let b = Body.new(walker())?
+    let row = b.model.rest.clone()
+    let was = b.pose(row).0
+    let chain: Vec<u64> = [1, 2, 3]
+    b.reach(mut row, chain, bloodshot.v3(0.03, 0.05, -0.12), [0.0f32, 0.0, 0.0, 1.0])
+    let now = b.pose(row).0
+    // Joint `j`: the way from one pose to the other.
+    for (j, x, y, z) in [(0u64, 0.0f32, 0.0f32, 0.0f32), (1u64, 0.0f32, 0.0f32, 0.0f32), (3u64, 0.03f32, 0.05f32, -0.12f32), (6u64, 0.0f32, 0.0f32, 0.0f32)] {
+        assert std.f32.abs(now[12 * j + 3] - was[12 * j + 3] - x) < 0.00001
+        assert std.f32.abs(now[12 * j + 7] - was[12 * j + 7] - y) < 0.00001
+        assert std.f32.abs(now[12 * j + 11] - was[12 * j + 11] - z) < 0.00001
+    }
+    for k in [0u64, 1, 2, 4, 5, 6, 8, 9, 10] { assert std.f32.abs(now[36 + k] - was[36 + k]) < 0.00001 }
+    for i in 1u64..3 {
+        let (x, y, z) = (now[12 * i + 15] - now[12 * i + 3], now[12 * i + 19] - now[12 * i + 7], now[12 * i + 23] - now[12 * i + 11])
+        assert std.f32.abs(std.f32.sqrt(x * x + y * y + z * z) - LIMB.to_f32()) < 0.00001
+    }
+    // Out of reach the leg is straight and no longer than before.
+    let far = b.model.rest.clone()
+    b.reach(mut far, chain, bloodshot.v3(0.0, 0.0, 2.0), [0.0f32, 0.0, 0.0, 1.0])
+    let end = b.pose(far).0
+    let (y, z) = (end[43] - end[19], end[47] - end[23])
+    assert std.f32.abs(std.f32.sqrt(y * y + z * z) - 2.0 * LIMB.to_f32()) < 0.001
+}
+
+test "engine: a paw takes a quick step where its leg cannot reach, and only there" {
+    // The walk begins with the left paw far ahead, while it stood behind.
+    let (m, r) = led(r##"{"clip":"stand"},{"clip":"walk","from":1,"blend":0.2,"grip":true}"##, r##""keys":[{"t":1,"at":[0,0,0]},{"t":4,"at":[0,0,1.5]}]"##)?
+    assert r.findings.len() == 0
+    let .Some(h) = m.holds[0] else { assert false; return }
+    let high = 0.0f32
+    for i in 0u64..240 * 3 / 2 { high = std.num.max(high, m.skin(0, i.to_f64() / 240.0)[6 * 24 + 1]) }
+    assert lifts(h, 0, 0.0, 1.55) == 1
+    assert lifts(h, 1, 0.0, 1.55) == 1
+    assert high > 0.03
+    // A turn by 150 degrees on the spot takes each paw some steps, and one of the two always stands.
+    let (m, r) = led(r##"{"clip":"walk","grip":true},{"clip":"stand","from":1,"blend":0.2}"##, r##""keys":[{"t":0,"at":[0,0,0],"turn":[0,0,0]},{"t":1,"at":[0,0,0.5]},{"t":2,"turn":[0,0,0]},{"t":4,"turn":[0,150,0]}]"##)?
+    assert r.findings.len() == 0
+    let .Some(h) = m.holds[0] else { assert false; return }
+    assert lifts(h, 0, 2.0, 4.0) >= 2
+    assert lifts(h, 1, 2.0, 4.0) >= 2
+    for i in 480u64..960 { assert h.stands[0][i] || h.stands[1][i] }
+    // Without its pulls a paw slides, and the check reads what the paws really do.
+    let bare = h.clone()
+    for foot in 0u64..2 { for p in mut bare.pulls[foot] { p = Pull { by: bloodshot.v3(0.0, 0.0, 0.0) } } }
+    m.holds[0] = .Some(move bare)
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(r##"{"format":"blood.scene/1","name":"walk","models":[{"id":"w","glb":"none"}]}"##, mut r) else { assert false; return }
+    m.review(d, mut r)
+    assert r.has("feet_slide")
+    assert r.findings[0].message.contains(" of w slides by ")
+}
