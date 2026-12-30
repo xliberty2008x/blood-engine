@@ -2,15 +2,15 @@
 // is 0.4. WebGPU depth is 1 - 1/d with a 1 m near plane, infinite far.
 struct Vertex {
   @builtin(position) clip: vec4f,
-  @location(0) normal: vec3f,
+  @location(0) @interpolate(perspective, centroid) normal: vec3f,
   @location(1) color: vec3f,
-  @location(2) at: vec3f,
+  @location(2) @interpolate(perspective, centroid) at: vec3f,
   @location(3) @interpolate(flat) surface: vec3f,
 }
 struct View {
   rows: array<vec4f, 3>,
   lamp: vec4f, // centre, radiance
-  size: vec4f, // half sizes along X and Z, exposure
+  size: vec4f, // half sizes along X and Z, exposure, number of blocking spheres
 }
 @group(0) @binding(0) var<uniform> view: View;
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f,
@@ -32,7 +32,14 @@ fn shade(v: Vertex) -> vec3f {
   }
   let rows = view.rows;
   let eye = -(rows[0].xyz*rows[0].w + rows[1].xyz*rows[1].w + rows[2].xyz*rows[2].w);
-  return view.lamp.w * lit(Lamp(view.lamp.xyz, view.size.xy), v.at, n, normalize(eye - v.at), v.color, v.surface);
+  let lamp = Lamp(view.lamp.xyz, view.size.xy);
+  let way = normalize(eye - v.at);
+  let spheres = u32(view.size.w);
+  var seen = vec2f(1.0);
+  if (arrayLength(&blockers) > 1u || spheres > 0u) {
+    seen = vec2f(lamp_seen(lamp, v.at, n, spheres, 8u), glare_seen(lamp, v.at, n, way, v.surface.z, spheres));
+  }
+  return view.lamp.w * lit(lamp, v.at, n, way, v.color, v.surface, seen);
 }
 @fragment fn fs(v: Vertex) -> @location(0) vec4f {
   let light = shade(v);

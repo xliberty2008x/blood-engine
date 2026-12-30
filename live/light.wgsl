@@ -126,11 +126,12 @@ fn coat(c: f32, ior: f32) -> f32 {
 }
 
 // surface: mirror share, refractive index, roughness, as in reference/.
-fn lit(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, albedo: vec3f, surface: vec3f) -> vec3f {
+// seen: shares of the matte light and of the glare that no blocker takes.
+fn lit(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, albedo: vec3f, surface: vec3f, seen: vec2f) -> vec3f {
   let gloss = lamp_gloss(lamp, p, n, v, surface.z);
   let mirror = mix(coat(gloss.facing, surface.y), 1.0, surface.x);
   let base = 1.0 - mix(coat(max(dot(n, v), 0.0), surface.y), 1.0, surface.x);
-  return albedo * base * lamp_matte(lamp, p, n) + mirror * gloss.light;
+  return albedo * base * lamp_matte(lamp, p, n) * seen.x + mirror * gloss.light * seen.y;
 }
 
 // Linear light to an sRGB screen. Bright spots keep their gradient, dark cloth stays above black.
