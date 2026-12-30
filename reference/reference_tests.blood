@@ -1,0 +1,167 @@
+namespace reference
+
+priv fn table() -> Scene {
+    Scene { plane: [0.0, 1.0,0.0,1.0], lamps: [0.0,0.8,0.0, 1.5,0.3,1.0] }
+}
+
+priv fn measure(s: Scene, rays: [f32], options: Options) -> Vec<f32> {
+    try { render(s,rays,options)? } catch { _ => { assert false; return [] } }
+}
+
+// Інтеграл для кута паралельного прямокутника у замкненій формі.
+// Сторона x зі знаком віднімає зайву ділянку для точки поза проєкцією лампи.
+priv fn quadrant(x: f64, z: f64, height: f64) -> f64 {
+    let a = std.f64.sqrt(height*height+x*x)
+    let b = std.f64.sqrt(height*height+z*z)
+    (x/a*std.f64.atan(z/a) + z/b*std.f64.atan(x/b)) / (2.0*std.f64.PI)
+}
+
+test "reference: lamp integral, seed convergence and exact replay" {
+    let rays: Vec<f32> = [0.0,0.08,0.0, 0.0,-1.0,0.0,
+                          0.5,0.08,0.0, 0.0,-1.0,0.0,
+                          1.0,0.08,0.0, 0.0,-1.0,0.0]
+    let opts = Options { seed: 41, side: 64 }
+    let a = measure(table(),rays,opts)
+    let b = measure(table(),rays,Options { seed: 1234, side: 64 })
+    let again = measure(table(),rays,opts)
+    assert a.len() == 3
+    let controls: [f64; 3] = [0.14654,0.11959,0.05483]
+    for i in 0u64..3 {
+        let x = rays[6*i].to_f64()
+        let exact = 2.0*(quadrant(0.75-x,0.15,0.8)+quadrant(0.75+x,0.15,0.8))
+        assert std.f64.abs(exact-controls[i]) <= 0.000005
+        assert std.f64.abs(a[i].to_f64()/exact-1.0) < 0.01
+        assert std.f64.abs(b[i].to_f64()/exact-1.0) < 0.01
+        assert std.f32.abs(a[i]/b[i]-1.0f32) < 0.01
+        assert a[i].to_bits() == again[i].to_bits()
+    }
+    assert a[0].to_bits() != b[0].to_bits()
+}
+
+priv fn edge(s: Scene, dark: bool) -> f64 {
+    let lo = -0.06f32
+    let hi = 0.06f32
+    let opts = Options { seed: 41, side: 64 }
+    for _ in 0u64..10 {
+        let z = (lo+hi)*0.5f32
+        let ray: [f32; 6] = [0.0,0.08,z, 0.0,-1.0,0.0]
+        let value = measure(s,ray,opts)[0]
+        let threshold = if dark { 0.0f32 } else { measure(table(),ray,opts)[0] }
+        let before = if dark { value > 0.0 } else { value == threshold }
+        if before { lo = z } else { hi = z }
+    }
+    (lo.to_f64()+hi.to_f64())*0.5
+}
+
+test "reference: knife edge casts a 100 mm penumbra" {
+    let s = table()
+    s.boxes = [-2.0,0.19999,0.0, 2.0,0.2,2.0, 0.0,0.0,1.0]
+    let width = edge(s,true)-edge(s,false)
+    let expected = 0.3f64*0.2/(0.8-0.2)
+    assert std.f64.abs(width/expected-1.0) <= 0.03
+}
+
+test "reference: white sphere and background in a white furnace" {
+    let s = Scene { spheres: [0.0,0.0,0.0, 1.0, 1.0,0.0,1.0], sky: 1.0 }
+    let rays: Vec<f32> = []
+    for i in 0u64..13 {
+        for v in [i.to_f32()*0.1f32,0.0,2.0, 0.0,0.0,-1.0] { rays.push(v) }
+    }
+    let a = measure(s,rays,Options { seed: 7, side: 8 })
+    assert a.len() == 13 && a[12] == 1.0
+    for y in a { assert std.f32.abs(y-a[12]) <= 0.01 }
+}
+
+test "reference: clear coat on black, normal and grazing" {
+    let s = Scene { plane: [0.0, 0.0,0.0,1.5], sky: 1.0 }
+    let rays: Vec<f32> = [0.0,1.0,0.0, 0.0,-1.0,0.0, 0.0,1.0,0.0, 1.0,-0.00001,0.0]
+    let a = measure(s,rays,Options { seed: 0, side: 1 })
+    assert std.f32.abs(a[0]-0.04f32) < 0.000001
+    assert a[1] > 0.999 && a[1] <= 1.0
+}
+
+test "reference: trace a paraxial ray back to the virtual image of a convex mirror" {
+    let s = Scene { spheres: [0.0,-0.034,0.0, 0.034, 0.0,1.0,1.0] }
+    let o = V { x: 0.0, y: 0.5, z: 0.0 }
+    let d = unit(V { x: 0.001, y: -1.0, z: 0.0 })
+    let h = first(s,o,d)
+    let p = add(o,mul(d,h.t))
+    let r = reflect(d,h.normal)
+    let depth = p.x*r.y/r.x-p.y
+    assert r.x > 0.0 && r.y > 0.0
+    assert std.f64.abs(depth-0.0164) <= 0.0002
+    // На висоті 0,5 м промінь від віртуального зображення дістається x ≈ 15,7 мм.
+    s.lamps = [0.0157,0.5,0.0, 0.0005,0.0005,2.0]
+    let ray: [f32; 6] = [0.0,0.5,0.0, 0.001,-1.0,0.0]
+    assert measure(s,ray,Options { seed: 41, side: 1 })[0] == 2.0
+}
+
+test "reference: second surface contributes once, lamp back is opaque" {
+    let s = Scene { plane: [0.0, 0.0,1.0,1.0], lamps: [0.0,2.0,0.0, 1.0,1.0,4.0],
+                    boxes: [-1.0,0.9,-1.0, 1.0,1.0,1.0, 0.0,0.0,1.5], sky: 1.0 }
+    let rays: [f32; 12] = [0.0,0.5,0.0, 0.0,-1.0,0.0, 0.0,3.0,0.0, 0.0,-1.0,0.0]
+    let a = measure(s,rays,Options { seed: 0, side: 1 })
+    assert a[0] == 0.0 && a[1] == 0.0
+    s.plane = [0.0, 0.5,0.0,1.0]
+    s.boxes = []
+    s.lamps = []
+    s.spheres = [0.0,0.5,0.0, 0.1, 0.0,1.0,1.0]
+    let ray: [f32; 6] = [0.0,0.25,0.0, 0.0,1.0,0.0]
+    assert measure(s,ray,Options { seed: 0, side: 8 })[0] == 0.0
+    // Після дзеркала видно сіру площину. Куля закриває частку r²/h² півсфери за Ламбертом.
+    let indirect = measure(s,ray,Options { seed: 0, side: 64, bounces: 1 })
+    assert std.f32.abs(indirect[0]-0.48f32) < 0.01
+}
+
+test "reference: a white emitter replaces its patch of white sky exactly once" {
+    let s = table()
+    s.sky = 1.0
+    let ray: [f32; 6] = [0.0,0.08,0.0, 0.0,-1.0,0.0]
+    let a = measure(s,ray,Options { seed: 7, side: 128 })
+    assert std.f32.abs(a[0]-1.0f32) < 0.01
+}
+
+test "reference: nearest surface, inside a box, parallel and nonunit rays" {
+    let s = Scene { sky: 2.0, boxes: [-1.0,-1.0,-4.0, 3.0,1.0,-2.0, 0.0,0.0,1.0],
+                    spheres: [2.0,0.0,0.0, 0.5, 0.25,0.0,1.0] }
+    let rays: Vec<f32> = [0.0,0.0,-3.0, 3.0,0.0,0.0,
+                          2.0,0.0,3.0, 0.0,0.0,-2.0,
+                          4.0,0.0,3.0, 0.0,0.0,-2.0]
+    let a = measure(s,rays,Options { seed: 0, side: 1 })
+    assert a[0] == 0.0 && a[1] == 0.5 && a[2] == 2.0
+}
+
+priv fn rejection(s: Scene, rays: [f32], side: u32) -> str {
+    let result = try render(s,rays,Options { seed: 0, side })
+    match result {
+        .Err(e) => {
+            assert !e.message.is_empty()
+            "${e.code} ${e.at}"
+        }
+        .Ok(_) => { assert false; "" }
+    }
+}
+
+test "reference: reject malformed records before tracing" {
+    let s = table()
+    assert rejection(s,[],0) == "samples side"
+    assert rejection(s,[1.0],1) == "stride rays"
+    assert rejection(s,[0.0,0.0,0.0, 0.0,0.0,0.0],1) == "direction rays[3]"
+    s.lamps[0] = std.f32.NAN
+    assert rejection(s,[],1) == "number lamps[0]"
+    s.lamps[0] = 0.0
+    s.lamps[5] = -1.0
+    assert rejection(s,[],1) == "lamp lamps[5]"
+    s.lamps = []
+    s.spheres = [0.0,0.0,0.0, 0.0, 1.0,0.0,1.0]
+    assert rejection(s,[],1) == "radius spheres[3]"
+    s.spheres = []
+    s.boxes = [0.0,0.0,0.0, 1.0,1.0,0.0, 1.0,0.0,1.0]
+    assert rejection(s,[],1) == "bounds boxes[2]"
+    s.boxes = []
+    s.plane[1] = 1.1
+    assert rejection(s,[],1) == "material plane[1]"
+    s.plane = [0.0, 0.1,0.0,0.9]
+    assert rejection(s,[],1) == "material plane[3]"
+    assert rejection(Scene { sky: -1.0 },[],1) == "radiance sky"
+}
