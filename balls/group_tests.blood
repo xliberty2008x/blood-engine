@@ -1,0 +1,149 @@
+namespace balls
+
+priv const PHENOLIC: f64 = 5.7e8
+
+priv fn tight(stiffness: f64, restitution: f64) -> Shot {
+    let s = sample_shot()
+    s.pair = Pair { radius: 0.034, mass: 0.281, restitution, friction: .Constant(0.0) }
+    s.cushion.radius = 0.034
+    s.stiffness = stiffness
+    s
+}
+
+priv fn moving_to(x: f64, z: f64, v: f64) -> [f64; 9] {
+    [x, 0.034, z, v, 0.0, 0.0, 0.0, 0.0, 0.0]
+}
+
+test "group: roots and logarithm behind the contact time" {
+    let s = tight(PHENOLIC, 0.95)
+    for v in [0.01f64, 0.5, 7.0, 40.0] {
+        let d = compression(s, v)
+        let energy = 0.4 * s.stiffness * d*d*std.f64.sqrt(d)
+        assert std.f64.abs(energy / (0.25*0.281*v*v) - 1.0) < 1e-9
+    }
+    assert std.f64.abs(log01(0.95) + 0.05129329438755058) < 1e-14
+    assert std.f64.abs(log01(0.1) + 2.302585092994046) < 1e-13
+}
+
+test "group: elastic row of three keeps momentum and energy and rebounds slightly" {
+    let s = tight(PHENOLIC, 1.0)
+    let states: Vec<[f64; 9]> = [moving_to(1.0, 0.5, 2.0), moving_to(1.068, 0.5, 0.0), moving_to(1.136, 0.5, 0.0)]
+    let events: Vec<ShotEvent> = []
+    assert group(s, 0, 1, 0, 0.5, [], mut states, mut events)
+    let p = 0.0f64
+    let e = 0.0f64
+    for b in states { p += b[3]; e += b[3]*b[3]; assert b[5] == 0.0 }
+    assert std.f64.abs(p - 2.0) < 1e-9
+    assert std.f64.abs(e/4.0 - 1.0) < 0.003
+    // Separate pairs would leave 0, 0 and 2. Values of an independent
+    // integration of the same springs with a step of 30 ns.
+    assert std.f64.abs(states[0][3] + 0.14190) < 0.001
+    assert std.f64.abs(states[1][3] - 0.15281) < 0.001
+    assert std.f64.abs(states[2][3] - 1.98910) < 0.001
+    assert events.len() == 2
+    assert events[0].id == 0 && events[1].id == 1
+    assert events[0].kind == .Hit(1)
+    assert events[1].kind == .Hit(2)
+    assert events[0].time == 0.5
+    // Positions are left to the caller.
+    assert states[2][0] == 1.136
+}
+
+test "group: a distant third ball leaves the pair to the closed solution" {
+    let s = tight(PHENOLIC, 0.95)
+    let states: Vec<[f64; 9]> = [moving_to(1.0, 0.5, 2.0), moving_to(1.068, 0.5, 0.0), moving_to(1.138, 0.5, 0.0)]
+    let events: Vec<ShotEvent> = []
+    assert !group(s, 0, 1, 0, 0.0, [], mut states, mut events)
+    assert states[0][3] == 2.0 && events.len() == 0
+}
+
+test "group: restitution of a pair inside a group matches the coefficient" {
+    // The third ball touches the first from behind and loses contact at once.
+    let s = tight(PHENOLIC, 0.95)
+    let states: Vec<[f64; 9]> = [moving_to(1.0, 0.5, 2.0), moving_to(1.068, 0.5, 0.0), moving_to(0.932, 0.5, -1.0)]
+    let events: Vec<ShotEvent> = []
+    assert group(s, 0, 1, 0, 0.0, [], mut states, mut events)
+    assert std.f64.abs((states[1][3]-states[0][3])/2.0 - 0.95) < 0.005
+    assert states[2][3] == -1.0
+}
+
+priv fn break_rack(s: Shot, gap: f64) -> Vec<[f64; 9]> {
+    let states: Vec<[f64; 9]> = [moving_to(1.0-0.068, 0.7, 6.0)]
+    for i in 0u64..5 {
+        for k in 0..i+1 {
+            let x = 1.0 + i.to_f64()*(0.068+gap)*0.8660254037844386
+            states.push(moving_to(x, 0.7 + (k.to_f64()-0.5*i.to_f64())*(0.068+gap), 0.0))
+        }
+    }
+    let events: Vec<ShotEvent> = []
+    assert group(s, 0, 1, 0, 0.0, [], mut states, mut events)
+    states
+}
+
+test "group: a full hit opens the whole rack symmetrically" {
+    let s = tight(PHENOLIC, 0.95)
+    let out = break_rack(s, 0.0001)
+    let p = 0.0f64
+    let e = 0.0f64
+    let slow = 0u64
+    for b in out {
+        p += b[3]
+        let v = pair_length(b[3], b[5])
+        e += v*v
+        if v < 0.3 { slow += 1 }
+    }
+    assert std.f64.abs(p - 6.0) < 1e-9
+    assert e/36.0 > 0.6 && e/36.0 < 0.95
+    assert slow <= 5
+    for i in 0u64..5 {
+        let first = 1 + i*(i+1)/2
+        for k in 0..i+1 {
+            assert std.f64.abs(out[first+k][3] - out[first+i-k][3]) < 1e-6
+            assert std.f64.abs(out[first+k][5] + out[first+i-k][5]) < 1e-6
+        }
+    }
+}
+
+test "group: friction inside a group spins both balls and cannot reverse the slip" {
+    let s = tight(PHENOLIC, 0.95)
+    s.pair.friction = .Constant(0.05)
+    let states: Vec<[f64; 9]> = [moving_to(1.0, 0.5, 2.0), moving_to(1.068, 0.5, 0.0), moving_to(1.136, 0.5, 0.0)]
+    states[0][7] = 20.0
+    let events: Vec<ShotEvent> = []
+    assert group(s, 0, 1, 0, 0.0, [], mut states, mut events)
+    // Side spin is shared with the same sign on both balls, sideways momentum cancels.
+    assert states[1][7] < 0.0 && states[0][7] < 20.0
+    let z = 0.0f64
+    for b in states { z += b[5] }
+    assert std.f64.abs(z) < 1e-12 && states[1][5] != 0.0
+}
+
+test "group: a whole shot runs with contact groups and the switch is checked" {
+    let s = tight(PHENOLIC, 0.95)
+    let centers: Vec<f64> = [0.5, 0.034, 0.7]
+    for i in 0u64..5 { for k in 0..i+1 {
+        centers.push(1.5 + i.to_f64()*0.0681*0.8660254037844386)
+        centers.push(0.034)
+        centers.push(0.7 + (k.to_f64()-0.5*i.to_f64())*0.0681)
+    } }
+    let track = s.play(centers, 0, center_cue(6.0), 1.0/125.0)?
+    let n = centers.len()
+    let last = track.positions.len() - n
+    let moved = 0u64
+    for i in 1..n/3 {
+        if pair_length(track.positions[last+3*i]-centers[3*i], track.positions[last+3*i+2]-centers[3*i+2]) > 0.1 { moved += 1 }
+    }
+    assert moved >= 12
+    s.stiffness = -1.0
+    let .Err(problem) = try s.play(centers, 0, center_cue(6.0), 1.0/125.0) else { assert false; return }
+    assert problem.code == "stiffness"
+}
+
+test "group: an elastic touching rack matches a published break" {
+    // Speeds for a cue ball at 10 units/s, frictionless Hertz contacts:
+    // https://community.wolfram.com/groups/-/m/t/418720
+    let out = break_rack(tight(PHENOLIC, 1.0), 0.0)
+    for (id, speed) in [(0u64, 1.79f64), (1, 1.20), (2, 1.57), (4, 1.42), (5, 0.12), (7, 1.31), (8, 0.25), (11, 5.60), (12, 2.57), (13, 2.63)] {
+        assert std.f64.abs(pair_length(out[id][3], out[id][5])/0.6 - speed) < 0.07
+    }
+}
