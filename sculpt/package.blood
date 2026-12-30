@@ -1,0 +1,5 @@
+Package {
+    name: "sculpt"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["sculpt_*"] }
+}
