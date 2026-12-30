@@ -4,20 +4,38 @@ struct Vertex {
   @builtin(position) clip: vec4f,
   @location(0) normal: vec3f,
   @location(1) color: vec3f,
+  @location(2) at: vec3f,
+  @location(3) @interpolate(flat) surface: vec3f,
 }
-@group(0) @binding(0) var<uniform> view: array<vec4f, 3>;
+struct View {
+  rows: array<vec4f, 3>,
+  lamp: vec4f, // centre, radiance
+  size: vec4f, // half sizes along X and Z, exposure
+}
+@group(0) @binding(0) var<uniform> view: View;
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f,
               @location(2) x: vec4f, @location(3) y: vec4f,
-              @location(4) z: vec4f, @location(5) rgb: vec3f) -> Vertex {
+              @location(4) z: vec4f, @location(5) rgb: vec3f,
+              @location(6) surface: vec3f) -> Vertex {
   let q = vec4f(p, 1);
   let w = vec4f(dot(x,q), dot(y,q), dot(z,q), 1);
-  let d = -dot(view[2], w);
-  let pos = vec4f(1.40625*dot(view[0],w), 2.5*dot(view[1],w), d-1, d);
+  let d = -dot(view.rows[2], w);
+  let pos = vec4f(1.40625*dot(view.rows[0],w), 2.5*dot(view.rows[1],w), d-1, d);
   let normal = vec3f(dot(cross(y.xyz,z.xyz),n), dot(cross(z.xyz,x.xyz),n),
                      dot(cross(x.xyz,y.xyz),n));
-  return Vertex(pos, normal, rgb);
+  return Vertex(pos, normal, rgb, w.xyz, surface);
+}
+fn shade(v: Vertex) -> vec3f {
+  let n = normalize(v.normal);
+  if (view.size.x == 0.0) {
+    return v.color * (0.3 + 0.7*max(0.,dot(n,normalize(vec3f(-2,4,3)))));
+  }
+  let rows = view.rows;
+  let eye = -(rows[0].xyz*rows[0].w + rows[1].xyz*rows[1].w + rows[2].xyz*rows[2].w);
+  return view.lamp.w * lit(Lamp(view.lamp.xyz, view.size.xy), v.at, n, normalize(eye - v.at), v.color, v.surface);
 }
 @fragment fn fs(v: Vertex) -> @location(0) vec4f {
-  let k = 0.3 + 0.7*max(0.,dot(normalize(v.normal),normalize(vec3f(-2,4,3))));
-  return vec4f(v.color*k, 1);
+  let light = shade(v);
+  return vec4f(select(screen(light * view.size.z), light, view.size.x == 0.0), 1);
 }
+@fragment fn linear(v: Vertex) -> @location(0) vec4f { return vec4f(shade(v), 1); }
