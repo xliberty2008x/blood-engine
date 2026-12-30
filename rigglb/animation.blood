@@ -1,0 +1,108 @@
+namespace rigglb
+
+// A clip has one clock, which may have uneven steps. Different samplers may
+// refer to distinct accessors for the same times. A missing channel retains
+// the node's rest transform, including the bind rotation.
+priv fn merge_clock(b: [u8], times: Span, rest: [f32], at: str, mut clip: Clip) fails { Problem } {
+    let first=clip.times.len()==0
+    if !first && clip.times.len()!=times.count {
+        fail issue("clock",at,"resample joint channels on one timeline")
+    }
+    for i in 0u64..times.count {
+        let t=times.number(b,i,0)
+        if !std.f32.is_finite(t) || t<0.0f32 || (i>0 && t<=clip.times[i-1]) {
+            fail issue("time","$at.input[$i]","expected finite, strictly increasing seconds")
+        }
+        if first {
+            clip.times.push(t)
+        } else if t!=clip.times[i] {
+            fail issue("clock","$at.input[$i]","resample joint channels on one timeline")
+        }
+    }
+    if first {
+        for i in 0u64..times.count {
+            for v in rest { clip.keys.push(v) }
+        }
+    }
+}
+
+fn extract_clip(doc: Document, bin: [u8], index: u64, order: Order, rest: [f32]) -> Clip fails { Problem } {
+    let a=doc.animations[index]
+    let clip=Clip { name: a.name.clone() }
+    let n=order.slot.len()
+    let used=Vec.filled(n*3,false)
+    for k in 0u64..a.channels.len() {
+        let c=a.channels[k]
+        let at="animations[$index].channels[$k]"
+        let .Some(node)=c.target.node else { fail issue("target",at,"missing animation node") }
+        if node>=order.by_node.len() { fail issue("target",at,"unknown animation node") }
+        if order.bridge[node] { fail issue("ancestor",at,"include the animated ancestor in the skin") }
+        let joint=order.by_node[node]
+        if joint==n { continue }
+        let path=c.target.path
+        if path!="translation" && path!="rotation" && path!="scale" {
+            fail issue("target",at,"expected translation, rotation or scale")
+        }
+        let channel=if path=="translation" {0u64} else if path=="rotation" {1u64} else {2u64}
+        if used[3*joint+channel] { fail issue("duplicate",at,"one channel per joint and property") }
+        used[3*joint+channel]=true
+        if c.sampler>=a.samplers.len() { fail issue("sampler",at,"missing animation sampler") }
+        let s=a.samplers[c.sampler]
+        if s.interpolation!="LINEAR" { fail issue("interpolation",at,"bake the sampler as LINEAR") }
+        let lanes=if channel==1 {4u64} else {3u64}
+        let offset=if channel==0 {0u64} else if channel==1 {3u64} else {7u64}
+        let times=span(doc,s.input,"SCALAR",1,"time")?
+        let values=span(doc,s.output,if channel==1 {"VEC4"} else {"VEC3"},lanes,path)?
+        if times.count!=values.count { fail issue("count",at,"one transform per key time") }
+        merge_clock(bin,times,rest,at,mut clip)?
+        for f in 0u64..times.count {
+            let dest=(f*n+joint)*10+offset
+            for j in 0u64..lanes { clip.keys[dest+j]=values.number(bin,f,j) }
+        }
+    }
+    for f in 0u64..clip.times.len() {
+        for j in 0u64..n {
+            let base=(f*n+j)*10
+            check_key(clip.keys[base..base+10],"animations[$index].frames[$f].joints[$j]")?
+        }
+    }
+    clip
+}
+
+/// Decode a selected skin from an in-memory GLB. This function reads only
+/// the skeletal subset. Materials and other skins stay with the scene loader.
+pub fn read(data: [u8], skin: u64) -> Model fails { Problem } {
+    let (doc,start)=unpack(data)?
+    let bin=data[start..data.len()]
+    let model=Model {}
+    let order=skeleton(doc,bin,skin,mut model)?
+    geometry(doc,bin,skin,order,mut model)?
+    for i in 0u64..doc.animations.len() {
+        let clip=extract_clip(doc,bin,i,order,model.rest)?
+        if clip.times.len()!=0 { model.clips.push(clip) }
+    }
+    model
+}
+
+/// Convert glTF seconds to the caller's integer clock for rig.cursor.
+/// Keep absolute time, rounding to nearest tick. Never coalesce two keys.
+pub fn Clip.ticks(clip: Clip, rate: u64) -> Vec<u64> fails { Problem } {
+    if rate==0 || clip.times.len()==0 {
+        fail issue("ticks","times","provide key times and a positive tick rate")
+    }
+    let result: Vec<u64>=[]
+    for i in 0u64..clip.times.len() {
+        let time=clip.times[i].to_f64()*rate.to_f64()
+        // Above 2^52 an f64 has no fraction. Adding half can change an odd tick.
+        let rounded=if time<4503599627370496.0f64 {time+0.5f64} else {time}
+        if !(time>=0.0f64 && rounded<18446744073709551616.0f64) {
+            fail issue("ticks","times[$i]","choose a clock that fits in u64")
+        }
+        let tick=rounded.to_u64()
+        if i>0 && tick<=result[i-1] {
+            fail issue("ticks","times[$i]","use increasing keys and a finer clock")
+        }
+        result.push(tick)
+    }
+    result
+}

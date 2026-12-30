@@ -1,0 +1,85 @@
+namespace rigglb
+
+priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, at: str, mut model: Model) fails { Problem } {
+    let a=p.attributes
+    if p.mode!=4 { fail issue("topology",at,"triangulate the mesh") }
+    if p.targets.len()!=0 { fail issue("morph",at,"bake morph targets into the base mesh") }
+    if a.more_joints is .Some(_) || a.more_weights is .Some(_) {
+        fail issue("influences",at,"reduce to four weights per vertex before export")
+    }
+    let .Some(pos)=a.position else { fail issue("attribute",at,"missing POSITION") }
+    let .Some(nor)=a.normal else { fail issue("attribute",at,"missing NORMAL") }
+    let .Some(ids)=a.joints else { fail issue("attribute",at,"missing JOINTS_0") }
+    let .Some(wts)=a.weights else { fail issue("attribute",at,"missing WEIGHTS_0") }
+    let points=span(doc,pos,"VEC3",3,"positions")?
+    let normals=span(doc,nor,"VEC3",3,"normals")?
+    let joints=span(doc,ids,"VEC4",4,"joints")?
+    let weights=span(doc,wts,"VEC4",4,"weights")?
+    let count=points.count
+    let base=model.vertices.len()/14
+    if normals.count!=count || weights.count!=count || joints.count!=count {
+        fail issue("count",at,"all attributes must have the same number of vertices")
+    }
+    if base+count>4294967296u64 { fail issue("index",at,"combined indices must fit in u32") }
+    for i in 0u64..count {
+        let norm=0.0f32
+        for j in 0u64..3u64 {
+            let x=points.number(b,i,j)
+            if !std.f32.is_finite(x) { fail issue("number","$at.POSITION[$i]","expected finite coordinates") }
+            model.vertices.push(x)
+        }
+        for j in 0u64..3u64 {
+            let x=normals.number(b,i,j)
+            norm+=x*x
+            model.vertices.push(x)
+        }
+        if !(norm>0.0000001f32 && std.f32.is_finite(norm)) {
+            fail issue("normal","$at.NORMAL[$i]","expected a finite nonzero normal")
+        }
+        let sum=0.0f32
+        for j in 0u64..4u64 {
+            let w=weights.number(b,i,j)
+            if !(w>=0.0f32 && w<=1.0f32) { fail issue("weight","$at.WEIGHTS_0[$i]","expected weights in [0,1]") }
+            sum+=w
+            model.vertices.push(w)
+        }
+        if std.f32.abs(sum-1.0f32)>0.00001f32 {
+            fail issue("weight","$at.WEIGHTS_0[$i]","normalize weights to a sum of one")
+        }
+        for j in 0u64..4u64 {
+            let slot=joints.uint(b,i,j)
+            if slot>=order.slot.len() { fail issue("joint","$at.JOINTS_0[$i]","index outside skin.joints") }
+            let index=order.slot[slot]
+            if index.to_f32().to_u64()!=index { fail issue("joint",at,"joint index loses precision in f32") }
+            model.vertices.push(index.to_f32())
+        }
+    }
+    if p.indices is .Some(index) {
+        let indices=span(doc,index,"SCALAR",1,"indices")?
+        if indices.count%3!=0 { fail issue("triangle",at,"index count must be a multiple of three") }
+        for i in 0u64..indices.count {
+            let k=indices.uint(b,i,0)
+            if k>=count { fail issue("index","$at.indices[$i]","index outside primitive") }
+            model.indices.push((base+k).to_u32())
+        }
+    } else {
+        if count%3!=0 { fail issue("triangle",at,"unindexed vertex count must be a multiple of three") }
+        for i in 0u64..count { model.indices.push((base+i).to_u32()) }
+    }
+}
+
+fn geometry(doc: Document, bin: [u8], skin: u64, order: Order, mut model: Model) fails { Problem } {
+    for i in 0u64..doc.nodes.len() {
+        let node=doc.nodes[i]
+        let .Some(s)=node.skin else { continue }
+        if s!=skin { continue }
+        let .Some(id)=node.mesh else { fail issue("mesh","nodes[$i]","attach a mesh to the skinned node") }
+        if id>=doc.meshes.len() { fail issue("mesh","nodes[$i].mesh","invalid mesh index") }
+        let mesh=doc.meshes[id]
+        if mesh.primitives.len()==0 { fail issue("mesh","meshes[$id]","no primitives") }
+        for j in 0u64..mesh.primitives.len() {
+            primitive(doc,bin,mesh.primitives[j],order,"meshes[$id].primitives[$j]",mut model)?
+        }
+    }
+    if model.indices.len()==0 { fail issue("mesh","skins[$skin]","no triangles reference the selected skin") }
+}
