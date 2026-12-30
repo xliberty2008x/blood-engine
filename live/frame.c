@@ -17,6 +17,8 @@ static const char wgsl[] = {
 ,
 #embed "shadow.wgsl"
 ,
+#embed "mirror.wgsl"
+,
 #embed "frame.wgsl"
 };
 

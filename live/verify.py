@@ -365,6 +365,39 @@ def verify_shadow(folder):
         assert result.returncode == 1 and json.loads(result.stderr.splitlines()[-1])["code"] == code
 
 
+def verify_mirror(folder):
+    # A black lacquered ball, a white neighbour on its right, a grey table, one lamp.
+    # Numbers and edges come from reference.render: smooth surfaces, bounces 1, 160 by 160 paths a pixel.
+    size, width, height, focal = 0.68, 1920, 1080, 1350
+    points, indices = ball(100)
+    scene = dict(points=points, normals=points, indices=indices, meshes=[0, len(indices), 0, 1],
+                 transforms=[size, 0, 0, 0, 0, size, 0, size, 0, 0, size, 0], colors=[0]*3, materials=[0, 1.5, 0.03],
+                 lamp=[0, 16, 0, 30, 6, 1], camera=looking((0.8, 2.5, 4.5), (0, size, 0)),
+                 spheres=[0, size, 0, size, 1.6, size, 0, size], boxes=[0, -1, 0, 35, 1, 17],
+                 paints=[0, 0, 0, 0, 1.5, 0.03, 0.8, 0.8, 0.8, 0, 1.5, 0.03, 0.5, 0.5, 0.5, 0, 1, 1])
+    path = Path(folder) / "mirror.json"
+    path.write_text(json.dumps(scene))
+    subprocess.run([EXE, "--scene", path, "1", "hd"], cwd=folder, check=True, capture_output=True)
+    raw = struct.unpack(f"<{3*width*height}f", (Path(folder) / "light.f32").read_bytes())
+    # Neighbour face on and near the rim, table face on and near the rim.
+    worst = 0
+    for x, y, expected in [(860, 536, 0.0019), (884, 536, 0.00212), (912, 536, 0.00286), (920, 536, 0.01858), (924, 536, 0.03134),
+                           (844, 560, 0.00195), (852, 560, 0.0027), (892, 560, 0.00131), (916, 560, 0.01466), (920, 560, 0.02116)]:
+        worst = max(worst, abs(raw[3*(width*y+x)]/expected - 1))
+    print(f"mirror: worst difference {100*worst:.1f}% of the reference")
+    assert worst < 0.05
+    # Lamp and neighbour begin or end between these pixels. Two percent of the radius are 3.7 pixels.
+    for name, y, dark, bright, half in [("lamp", 450, 822, 821, 0.023), ("neighbour", 540, 854, 855, 0.0007)]:
+        way = 1 if bright > dark else -1
+        found = next(k for k in range(-9, 10) if raw[3*(width*y+dark+way*k)] > half) - 1
+        print(f"mirror: edge of the {name} is {found} pixels off, radius 187")
+        assert abs(found) <= 2
+    del scene["paints"]
+    path.write_text(json.dumps(dict(scene, paints=[1])))
+    result = subprocess.run([EXE, "--scene", path], cwd=folder, capture_output=True)
+    assert result.returncode == 1 and json.loads(result.stderr.splitlines()[-1])["code"] == "length"
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=EXE.parent) as folder:
         def render(n):
@@ -379,6 +412,7 @@ def main():
         verify_input(folder)
         verify_light(folder)
         verify_shadow(folder)
+        verify_mirror(folder)
         if sys.platform.startswith("linux"):
             env = dict(os.environ, VK_DRIVER_FILES=str(Path(folder)/"absent.json"),
                        VK_ICD_FILENAMES=str(Path(folder)/"absent.json"))
