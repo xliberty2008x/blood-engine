@@ -1,0 +1,204 @@
+namespace balls
+
+test "pockets: slightly wider than the ball admits it without a rail hit" {
+    let s = sample_shot()
+    let p = Pocket { site: .Side(1, 0.75), width: 0.060001, depth: 0.025, slope: 0.0 }
+    s.pockets.push(p)
+    let tr = s.play([2.9, 0.03, 0.75], 0, center_cue(1.0), 0.008)?
+    assert tr.events.len() == 1 && tr.events[0].kind == .Pocket(0)
+    assert std.f64.abs(tr.events[0].state[0] - 3.025) < 1e-12
+}
+
+test "pockets: one micrometre too wide cannot pass the two noses" {
+    let s = sample_shot()
+    s.pockets.push(Pocket { site: .Side(1, 0.75), width: 0.059999, depth: 0.025, slope: 0.0 })
+    let tr = s.play([2.9, 0.03, 0.75], 0, center_cue(1.0), 0.008)?
+    assert tr.events[0].kind == .Jaw(0, 0) && tr.events[1].kind == .Jaw(0, 1)
+    assert tr.events[0].time == tr.events[1].time
+    let x = 3.0 - std.f64.sqrt(0.03*0.03 - 0.0299995*0.0299995)
+    assert std.f64.abs(tr.events[0].state[0]-x) < 1e-12
+    assert tr.events[tr.events.len()-1].kind == .Stop
+    assert tr.pocketed_at[0] is .None
+    for k in 0..tr.times.len() { assert tr.positions[3*k] <= 3.0 }
+}
+
+priv fn pocket_table() -> Shot {
+    let s = break_table()
+    for x in 0u64..2 {
+        for z in 2u64..4 {
+            s.pockets.push(Pocket { site: .Corner(x,z), width: 0.074, depth: 0.035, slope: -0.05 })
+        }
+    }
+    for z in 2u64..4 {
+        s.pockets.push(Pocket { site: .Side(z, 1.75), width: 0.083, depth: 0.028, slope: -0.08 })
+    }
+    s
+}
+
+test "pockets: all four corners accept a centered ball at the analytic crossing time" {
+    let s = pocket_table()
+    let d = 0.2*std.f64.sqrt(2.0) - 0.037 + 0.035
+    let a = 0.2*9.81
+    let time = (2.0 - std.f64.sqrt(4.0 - 2.0*a*d))/a
+    for i in 0u64..4 {
+        let cue = center_cue(2.0)
+        let x = if i < 2 { 0.2f64 } else { 3.3 }
+        let z = if i%2 == 0 { 0.2f64 } else { 1.55 }
+        cue.direction = [if i < 2 { -1.0 } else { 1.0 }, if i%2 == 0 { -1.0 } else { 1.0 }]
+        let tr = s.play([x, 0.034, z], 0, cue, 0.008)?
+        assert tr.events.len() == 1 && tr.events[0].kind == .Pocket(i)
+        assert std.f64.abs(tr.events[0].time-time) < 1e-12
+        assert tr.pocketed_at[0] == .Some(tr.events[0].time)
+    }
+}
+
+test "pockets: off-axis lip, line and capture in one frame are independent of the grid" {
+    let s = sample_shot()
+    s.line = .Some(ShotLine { point: [3.0, 0.0], normal: [1.0, 0.0] })
+    s.pockets.push(Pocket { site: .Side(1, 0.75), width: 0.074, depth: 0.008, slope: 0.0 })
+    let c: [f64; 3] = [2.990, 0.03, 0.758]
+    let tr = s.play(c, 0, center_cue(3.0), 0.008)?
+    let fine = s.play(c, 0, center_cue(3.0), 0.0001)?
+    same_events(tr.events, fine.events)
+    assert tr.times.len() == 2 && tr.events.len() == 3
+    assert tr.events[0].kind == .Jaw(0, 1) && tr.events[1].kind == .Cross(1) && tr.events[2].kind == .Pocket(0)
+    assert tr.events[0].time < tr.events[1].time && tr.events[1].time < tr.events[2].time
+    // The centre is 29 mm off the tip in Z, and slides at 2 m/s².
+    let dx = 0.010 - std.f64.sqrt(0.03*0.03 - 0.029*0.029)
+    assert std.f64.abs(tr.events[0].time - (3.0-std.f64.sqrt(9.0-4.0*dx))/2.0) < 1e-12
+    assert std.f64.abs(tr.events[2].state[0]-3.008) < 1e-12
+    assert total_energy(s, [tr.events[2].state]) <= total_energy(s, [tr.events[0].state])
+}
+
+test "pockets: finite sloping face contacts the ball at a full radius normal distance" {
+    let s = sample_shot()
+    s.pockets.push(Pocket { site: .Side(1, 0.75), width: 0.074, depth: 0.025, slope: -0.2 })
+    let tr = s.play([2.9, 0.03, 0.754], 0, center_cue(2.0), 0.008)?
+    let depth = (0.033 - 0.03*std.f64.sqrt(1.04)) / 0.2
+    assert tr.events[0].kind == .Jaw(0, 1)
+    assert std.f64.abs(tr.events[0].state[0] - 3.0 - depth) < 1e-12
+    assert tr.events[1].kind == .Pocket(0)
+}
+
+test "pockets: two balls can drop in succession without a second collision or a phantom stop" {
+    let s = sample_shot()
+    s.pair.friction = .Constant(0.0)
+    s.pockets.push(Pocket { site: .Side(1, 0.75), width: 0.074, depth: 0.025, slope: 0.0 })
+    let cue = center_cue(2.0)
+    cue.tip = [0.0, 0.012]
+    let tr = s.play([2.7, 0.03, 0.75, 2.95, 0.03, 0.75], 0, cue, 0.008)?
+    assert tr.events.len() == 3 && tr.events[0].kind == .Hit(1)
+    assert tr.events[1].id == 1 && tr.events[1].kind == .Pocket(0)
+    assert tr.events[2].id == 0 && tr.events[2].kind == .Pocket(0)
+    assert tr.pocketed_at[1] == .Some(tr.events[1].time) && tr.pocketed_at[0] == .Some(tr.events[2].time)
+    for n in 0..tr.times.len() {
+        if tr.times[n] >= tr.events[1].time { assert tr.positions[6*n+3] == tr.events[1].state[0] }
+    }
+}
+
+test "pockets: translated side openings have independent depths and solid rail between them" {
+    let s = sample_shot()
+    s.origin = [-1.0, 2.0]
+    s.pockets.push(Pocket { site: .Side(1, 0.4), width: 0.08, depth: 0.010, slope: 0.0 })
+    s.pockets.push(Pocket { site: .Side(1, 1.1), width: 0.08, depth: 0.035, slope: 0.0 })
+    let tr = s.play([2.015, 1.03, 3.1], 0, center_cue(1.0), 0.008)?
+    assert tr.events[0].kind == .Pocket(1)
+    assert std.f64.abs(tr.events[0].state[0]-2.035) < 1e-12
+    let mid = s.play([1.93, 1.03, 2.75], 0, center_cue(1.0), 0.008)?
+    assert mid.events[0].kind == .Rail(1)
+}
+
+test "pockets: reject a blocked start, invalid faces and intersecting mouths" {
+    let s = sample_shot()
+    let p = Pocket { site: .Side(1, 0.75), width: 0.074, depth: 0.025, slope: 0.0 }
+    let cue = center_cue(1.0)
+    s.pockets = [p]
+    let .Err(a) = try s.play([2.999, 0.03, 0.78], 0, cue, 0.008) else { assert false; return }
+    assert a.code == "jaw"
+    let .Err(b) = try s.play([3.03, 0.03, 0.75], 0, cue, 0.008) else { assert false; return }
+    assert b.code == "shelf"
+    s.pockets.push(p)
+    let c: [f64; 3] = [1.0, 0.03, 0.75]
+    let .Err(d) = try s.play(c, 0, cue, 0.008) else { assert false; return }
+    assert d.code == "mouths"
+    for slope in [-2.0f64, std.f64.INFINITY] {
+        p.slope = slope
+        s.pockets = [p]
+        let .Err(e) = try s.play(c, 0, cue, 0.008) else { assert false; return }
+        assert e.code == "pocket" && e.at == "pockets[0]"
+    }
+}
+
+test "pockets: 200 dense breaks finish, preserve ids and never overlap in active frames" {
+    let s = pocket_table()
+    let c = rack()
+    let falls = 0u64
+    let jaws = 0u64
+    for n in 0u64..200 {
+        let cue = center_cue(2.0 + 6.0*((n*3911)%10000).to_f64()/10000.0)
+        cue.direction = [1.0, 0.18*((n*991)%10000).to_f64()/10000.0-0.09]
+        cue.tip = [0.024*((n*8171)%10000).to_f64()/10000.0-0.012, 0.024*((n*1223)%10000).to_f64()/10000.0-0.012]
+        let tr = s.play(c, 0, cue, 0.008, 12000000, 5000)?
+        let gone = [false; 16]
+        let prev = 0.0f64
+        for e in tr.events {
+            assert e.time >= prev && !gone[e.id]
+            prev = e.time
+            if e.kind is .Hit(other) { assert !gone[other] }
+            if e.kind is .Jaw(_, _) { jaws += 1 }
+            if e.kind is .Pocket(p) {
+                assert p < 6 && tr.pocketed_at[e.id] == .Some(e.time)
+                gone[e.id] = true
+                falls += 1
+            }
+        }
+        for k in 0..tr.times.len() {
+            for i in 0u64..16 {
+                if tr.pocketed_at[i] is .Some(t) && t <= tr.times[k] { continue }
+                for j in 0..i {
+                    if tr.pocketed_at[j] is .Some(t) && t <= tr.times[k] { continue }
+                    let dx = tr.positions[48*k+3*i] - tr.positions[48*k+3*j]
+                    let dz = tr.positions[48*k+3*i+2] - tr.positions[48*k+3*j+2]
+                    assert dx*dx + dz*dz >= (0.068-1e-9)*(0.068-1e-9)
+                }
+            }
+        }
+    }
+    assert falls > 0 && jaws > 0
+}
+
+test "pockets: an open mouth can narrow below the diameter before the drop line" {
+    let s = sample_shot()
+    s.cushion.height = 0.006
+    s.pockets.push(Pocket { site: .Side(1, 0.75), width: 0.074, depth: 0.040, slope: -0.2 })
+    let tr = s.play([2.9, 0.03, 0.75], 0, center_cue(2.0), 0.008)?
+    assert tr.pocketed_at[0] is .None
+    assert tr.events[0].kind == .Jaw(0, 0) && tr.events[1].kind == .Jaw(0, 1)
+    assert tr.events[0].time == tr.events[1].time
+    assert tr.events[0].state[0] > 3.0 && tr.events[0].state[0] < 3.040
+    assert tr.events[tr.events.len()-1].kind == .Stop
+}
+
+test "pockets: angular sweep for the synthetic straight shot in shot.md" {
+    let s = pocket_table()
+    let cue = center_cue(2.5)
+    let x = 1.437 / std.f64.sqrt(2.0)
+    let z = 0.637 / std.f64.sqrt(2.0)
+    for sign in [-1.0f64, 1.0] {
+        for n in 0u64..501 {
+            // Trigonometry only generates test directions, never the trajectory.
+            let a = sign*n.to_f64()*0.000017453292519943295
+            let dx = std.f64.cos(a)
+            let dz = std.f64.sin(a)
+            cue.direction = [-dx+dz, -dx-dz]
+            let tr = s.play([x, 0.034, x, z, 0.034, z], 0, cue, 0.008)?
+            let dropped = false
+            for e in tr.events {
+                if e.id != 1 || e.kind is .Jaw(0, _) { continue }
+                dropped = e.kind == .Pocket(0)
+                break
+            }
+            assert dropped == (n <= 59)
+        }
+    }
+}
