@@ -17,10 +17,14 @@ pub struct Shot {
     pub pockets: Vec<Pocket> = []
     /// K in the contact force K δ^1.5, N/m^1.5. Zero resolves every contact as a separate pair.
     pub stiffness: f64 = 0.0
+    /// Restitution between ball and cloth. Zero keeps every struck ball on the cloth.
+    pub bounce: f64 = 0.0
+    /// Share of the impulse from a rail into the cloth that throws the ball back up.
+    pub hop: f64 = 0.0
 }
 
 @derive(Copy, Eq)
-pub enum ShotKind { Hit(u64), Rail(u64), Cross(i32), Stop, Jaw(u64, u64), Pocket(u64) }
+pub enum ShotKind { Hit(u64), Rail(u64), Cross(i32), Stop, Jaw(u64, u64), Pocket(u64), Land, Off(u64) }
 
 /// For impacts, state is the incoming xyz, velocity and angular velocity of id.
 pub struct ShotEvent {
@@ -33,6 +37,8 @@ pub struct ShotEvent {
 pub struct Track {
     pub times: Vec<f64>
     pub positions: Vec<f64>
+    /// Angular velocity, rad/s, laid out as positions. Turn the drawn balls with it.
+    pub spins: Vec<f64>
     pub events: Vec<ShotEvent>
     pub pocketed_at: Vec<Option<f64>>
 }
@@ -58,7 +64,7 @@ priv struct Flight {
 }
 
 priv fn moving(b: [f64; 9]) -> bool {
-    b[3] != 0.0 || b[5] != 0.0 || b[6] != 0.0 || b[7] != 0.0 || b[8] != 0.0
+    b[3] != 0.0 || b[4] != 0.0 || b[5] != 0.0 || b[6] != 0.0 || b[7] != 0.0 || b[8] != 0.0
 }
 
 priv fn flight(s: Shot, b: [f64; 9]) -> Flight {
@@ -68,6 +74,22 @@ priv fn flight(s: Shot, b: [f64; 9]) -> Flight {
     let slip = pair_length(ux, uz)
     let speed = pair_length(b[3], b[5])
     let f = Flight { state: b, acc: [0.0, 0.0, 0.0], span: std.f64.INFINITY, sliding: false }
+    if flying(s, b) {
+        // Down to the cloth, with a cut where the centre passes the nose of a rail.
+        let g = s.gravity
+        let high = b[1] - r
+        f.acc = [0.0, -g, 0.0]
+        f.span = (b[4] + std.f64.sqrt(b[4]*b[4] + 2.0*g*high)) / g
+        let above = b[1] - nose(s)
+        let disc = b[4]*b[4] + 2.0*g*above
+        if disc > 0.0 {
+            let root = std.f64.sqrt(disc)
+            for t in [(b[4] - root)/g, (b[4] + root)/g] {
+                if t > 1e-9 && t < f.span { f.span = t }
+            }
+        }
+        return f
+    }
     // Allow roundoff in the rolling identity v = (−Rωz, Rωx).
     if slip > 4.0 * std.f64.EPSILON * speed {
         f.sliding = true
@@ -90,6 +112,16 @@ priv fn advance(s: Shot, f: Flight, t: f64) -> [f64; 9] {
     let b = f.state
     if t == 0.0 || !moving(b) { return b }
     let r = s.pair.radius
+    if f.acc[1] != 0.0 {
+        for k in 0u64..3 {
+            b[k] = coord(f, k, t)
+            b[k+3] += f.acc[k] * t
+        }
+        // Landing at the end of the segment. A top at rest must still count as moving.
+        if t >= f.span && b[4] < 0.0 && b[1] - r < 1e-9 { b[1] = r }
+        else if b[4] == 0.0 { b[4] = -1e-12 }
+        return b
+    }
     for k in [0u64, 2] {
         b[k] = coord(f, k, t)
         b[k+3] = if !f.sliding && t >= f.span { 0.0 } else { b[k+3] + f.acc[k] * t }
@@ -167,6 +199,9 @@ priv fn limits(s: Shot, centers: [f64], cue_id: u64, step: f64) -> [f64; 4] fail
     if !(s.stiffness >= 0.0 && std.f64.is_finite(s.stiffness)) {
         fail Problem { code: "stiffness", at: "stiffness", message: "Передай скінченну невід’ємну жорсткість дотику в Н/м^1.5." }
     }
+    if !(s.bounce >= 0.0 && s.bounce <= 1.0 && s.hop >= 0.0 && s.hop <= 1.0) {
+        fail Problem { code: "bounce", at: "bounce", message: "Задай bounce і hop від 0 до 1." }
+    }
     if s.line is .Some(l) {
         let n = pair_length(l.normal[0], l.normal[1])
         if n == 0.0 || !std.f64.is_finite(n) || !std.f64.is_finite(l.point[0]) || !std.f64.is_finite(l.point[1]) {
@@ -199,10 +234,18 @@ priv struct Boundary { dt: f64, id: u64, impact: Option<ShotKind> }
 priv fn contact(pair: Pair, a: Flight, b: Flight, dt: f64) -> Option<f64> fails { Problem } {
     // Bound relative travel per axis over the entire candidate interval.
     let d = 2.0 * pair.radius
-    for k in [0u64, 2] {
+    for k in 0u64..3 {
         let v = std.f64.abs(b.state[k+3]-a.state[k+3])
         let acc = std.f64.abs(b.acc[k]-a.acc[k])
         if std.f64.abs(b.state[k]-a.state[k]) > d + CONTACT_GAP + (v + 0.5*acc*dt)*dt { return .None }
+    }
+    if a.acc[1] != 0.0 || b.acc[1] != 0.0 {
+        let arc = PairArc {
+            x: b.state[0]-a.state[0], z: b.state[2]-a.state[2], y: b.state[1]-a.state[1],
+            vx: b.state[3]-a.state[3], vz: b.state[5]-a.state[5], vy: b.state[4]-a.state[4],
+            hx: 0.5*(b.acc[0]-a.acc[0]), hz: 0.5*(b.acc[2]-a.acc[2]), hy: 0.5*(b.acc[1]-a.acc[1]), diameter: d }
+        let t = air_time(arc, dt)?
+        return if t <= dt { .Some(t) } else { .None }
     }
     let result = try pair.contact_time(a.state, b.state, a.acc, b.acc, dt)
     if result is .Err(problem) {
@@ -230,6 +273,7 @@ priv fn next_boundary(s: Shot, fs: [Flight], bounds: [f64; 4], ms: Vec<Mouth> = 
     for i in 0..fs.len() {
         let f = fs[i]
         if !moving(f.state) { continue }
+        if f.acc[1] != 0.0 { air_boundary(s, f, i, bounds, ms, mut next)?; continue }
         pocket_boundary(s, f, i, ms, mut next)?
         for rail in 0u64..4 {
             let axis = rail / 2 * 2
@@ -308,6 +352,28 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
     let i = edge.id
     if edge.impact is .Some(.Hit(j)) {
         if s.stiffness > 0.0 && group(s, i, j, cue_id, time, gone, mut states, mut events) { return }
+        if s.bounce > 0.0 {
+            let level = !flying(s, states[i]) && !flying(s, states[j])
+            let (a, b, impulse) = strike_air(s.pair, states[i], states[j])
+            if impulse > 0.0 {
+                let id = if j == cue_id { j } else { i }
+                record(mut events, ShotEvent { time, id, kind: .Hit(if j == cue_id { i } else { j }), state: states[id] })
+            }
+            // Part resting balls at 1 mm/s, as on the cloth.
+            let n: [f64; 3] = [b[0]-a[0], b[1]-a[1], b[2]-a[2]]
+            let d = std.f64.sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2])
+            let open = ((b[3]-a[3])*n[0] + (b[4]-a[4])*n[1] + (b[5]-a[5])*n[2])/d
+            if level { separate(mut a, mut b, [-n[0]/d, -n[2]/d], s.pair.radius, false) }
+            else if open < 1e-3 {
+                for k in 0u64..3 {
+                    a[3+k] -= 0.5*(1e-3-open)*n[k]/d
+                    b[3+k] += 0.5*(1e-3-open)*n[k]/d
+                }
+            }
+            states[i] = rest(s, a)
+            states[j] = rest(s, b)
+            return
+        }
         let hit = s.pair.impact(states[i], states[j])?
         if hit.normal_impulse > 0.0 {
             let id = if j == cue_id { j } else { i }
@@ -328,15 +394,16 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
     let inward: [f64; 2] = [0.0, 0.0]
     if edge.impact is .Some(.Rail(rail)) {
         inward[rail/2] = if rail % 2 == 0 { 1.0 } else { -1.0 }
-        states[i][rail/2*2] = bounds[rail]
+        if !flying(s, states[i]) { states[i][rail/2*2] = bounds[rail] }
     } else if edge.impact is .Some(.Jaw(p, side)) {
         let n = jaw_normal(ms[p].jaws[side], states[i][0], states[i][2])
         let length = pair_length(n[0], n[1])
-        inward = [n[0]/length, n[1]/length]
+        inward = if length > 0.0 { [n[0]/length, n[1]/length] } else { ms[p].jaws[side].normal }
         // When a narrow mouth pinches the centre from both sides, solve
         // one symmetric contact instead of an unbounded sequence of t=0 hits.
         let other = jaw_normal(ms[p].jaws[1-side], states[i][0], states[i][2])
-        if pair_length(other[0], other[1]) <= nose_reach(s.cushion) + CONTACT_GAP {
+        if pair_length(other[0], other[1]) <= nose_reach(s.cushion) + CONTACT_GAP
+           && (s.bounce == 0.0 || states[i][1] <= nose(s)) {
             let axis = ms[p].outward
             let facing = inward[0]*axis[0] + inward[1]*axis[1]
             if std.f64.abs(facing) > 1e-12 {
@@ -352,7 +419,17 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
     if !both && edge.impact is .Some(kind) {
         record(mut events, ShotEvent { time, id: i, kind, state: states[i] })
     }
-    let out = s.cushion.bounce(states[i], inward)?
+    let inset = nose_reach(s.cushion)
+    let reach = inset
+    if edge.impact is .Some(.Rail(rail)) {
+        reach = std.f64.abs(states[i][rail/2*2] - bounds[rail] + (inward[0]+inward[1])*inset)
+    } else if states[i][1] > nose(s) {
+        let h = states[i][1] - nose(s)
+        reach = std.f64.sqrt(std.num.max(1e-24f64, s.pair.radius*s.pair.radius - h*h))
+    }
+    let out = if s.bounce > 0.0 {
+        rail_bounce(s, s.cushion, states[i], inward, reach)?
+    } else { s.cushion.bounce(states[i], inward)? }
     let wall: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     let normal = out[3]*inward[0] + out[5]*inward[1]
     separate(mut out, mut wall, inward, s.pair.radius, true)
@@ -380,13 +457,17 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
     states[i] = out
 }
 
-priv fn frame(fs: [Flight], time: f64, dt: f64, max_positions: u64, mut track: Track) fails { Problem } {
+priv fn frame(s: Shot, fs: [Flight], time: f64, dt: f64, max_positions: u64, mut track: Track) fails { Problem } {
     if track.positions.len() + 3 * fs.len() > max_positions {
         fail Problem { code: "frames", at: "max_positions", message: "Збільш ліміт координат або інтервал між кадрами." }
     }
     track.times.push(time)
     for f in fs {
-        for k in 0u64..3 { track.positions.push(coord(f, k, dt)) }
+        let b = advance(s, f, dt)
+        for k in 0u64..3 {
+            track.positions.push(coord(f, k, dt))
+            track.spins.push(b[6+k])
+        }
     }
 }
 
@@ -396,17 +477,26 @@ pub fn Shot.play(s: Shot, centers: [f64], cue_id: u64, cue: Cue, step: f64,
                  max_positions: u64 = 12000000, max_events: u64 = 100000) -> Track fails { Problem } {
     let bounds = limits(s, centers, cue_id, step)?
     let ms = mouths(s)?
-    let track = Track { times: [], positions: [], events: [], pocketed_at: [] }
+    let track = Track { times: [], positions: [], spins: [], events: [], pocketed_at: [] }
     let states: Vec<[f64; 9]> = []
     for i in 0..centers.len()/3 {
         let c = [centers[3*i], centers[3*i+1], centers[3*i+2]]
         let b: [f64; 9] = [c[0], c[1], c[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        if i == cue_id { b = cue.strike(c, s.pair.radius)? }
+        if s.bounce > 0.0 {
+            if std.f64.abs(c[1] - s.pair.radius) > CONTACT_GAP {
+                fail Problem { code: "height", at: "centers[$i]", message: "Для польоту постав усі центри на висоту радіуса над сукном." }
+            }
+            b[1] = s.pair.radius
+        }
         check_start(s, ms, bounds, b, i)?
         track.pocketed_at.push(.None)
         for j in 0..i { let _ = pair_validate(s.pair, states[j], b)? }
         states.push(b)
     }
+    let struck = cue.strike([states[cue_id][0], states[cue_id][1], states[cue_id][2]], s.pair.radius)?
+    // A slip under the centre can lift the ball. Without a bounce there is no flight.
+    if s.bounce == 0.0 && struck[4] > 0.0 { struck[4] = 0.0 }
+    states[cue_id] = rest(s, struck)
     let time = 0.0f64
     let tick = 0.0f64
     while true {
@@ -415,7 +505,7 @@ pub fn Shot.play(s: Shot, centers: [f64], cue_id: u64, cue: Cue, step: f64,
         let edge = next_boundary(s, fs, bounds, ms, track.pocketed_at)?
         if edge.dt == std.f64.INFINITY {
             if track.times.len() == 0 || track.times[track.times.len()-1] < time {
-                frame(fs, tick, 0.0, max_positions, mut track)?
+                frame(s, fs, tick, 0.0, max_positions, mut track)?
             }
             break
         }
@@ -424,7 +514,7 @@ pub fn Shot.play(s: Shot, centers: [f64], cue_id: u64, cue: Cue, step: f64,
             fail Problem { code: "duration", at: "events", message: "Перевір скупчення контактів і швидкість згасання руху." }
         }
         while tick <= end {
-            frame(fs, tick, tick - time, max_positions, mut track)?
+            frame(s, fs, tick, tick - time, max_positions, mut track)?
             tick = track.times.len().to_f64() * step
         }
         for i in 0..fs.len() {
@@ -432,11 +522,21 @@ pub fn Shot.play(s: Shot, centers: [f64], cue_id: u64, cue: Cue, step: f64,
         }
         resolve(s, bounds, cue_id, end, edge, mut states, mut track.events, ms, track.pocketed_at)?
         for i in 0..fs.len() {
+            if fs[i].acc[1] != 0.0 && states[i][1] == s.pair.radius && states[i][4] < 0.0 {
+                record(mut track.events, ShotEvent { time: end, id: i, kind: .Land, state: states[i] })
+                states[i] = land(s, states[i])
+            }
             if s.line is .Some(line) { crossings(s, line, fs[i], states[i], i, time, edge.dt, mut track.events) }
             if edge.id == i && edge.impact is .Some(.Pocket(p)) {
                 record(mut track.events, ShotEvent { time: end, id: i, kind: .Pocket(p), state: states[i] })
                 track.pocketed_at[i] = .Some(end)
                 for k in 3u64..9 { states[i][k] = 0.0 }
+                states[i][1] = s.pair.radius
+            } else if edge.id == i && edge.impact is .Some(.Off(_)) {
+                if edge.impact is .Some(kind) { record(mut track.events, ShotEvent { time: end, id: i, kind, state: states[i] }) }
+                track.pocketed_at[i] = .Some(end)
+                for k in 3u64..9 { states[i][k] = 0.0 }
+                states[i][1] = s.pair.radius
             } else if moving(fs[i].state) && !moving(states[i]) {
                 record(mut track.events, ShotEvent { time: end, id: i, kind: .Stop, state: states[i] })
             }

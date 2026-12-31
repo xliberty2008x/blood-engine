@@ -2,12 +2,31 @@ namespace balls
 
 /// Level impulse on a stationary ball. Speed is the outgoing ball speed
 /// (m/s), direction is XZ, tip is [right, up] in metres along the shot view.
-@derive(Copy)
+/// Elevation is the angle of the cue above the cloth in radians. The impulse runs
+/// along the cue, so a raised cue drives the ball into the table.
 pub struct Cue {
     pub speed: f64
     pub direction: [f64; 2]
     pub tip: [f64; 2]
     pub max_offset: Option<f64>
+    pub elevation: f64 = 0.0
+    /// Friction between the tip and the ball. Past its cone the tip slips and the ball
+    /// leaves to the other side, slower. Zero never slips.
+    pub grip: f64 = 0.0
+}
+
+// Outside the cone of friction the impulse runs along its edge, on the side of the cue.
+// far is the offset in radii. Returns the parts of the ball's speed along the cue and
+// away from the tip, and the offset that would give the same spin.
+priv fn slipped(far: f64, grip: f64) -> [f64; 3] {
+    let hold = grip / std.f64.sqrt(1.0 + grip*grip)
+    if grip <= 0.0 || far <= hold { return [1.0, 0.0, far] }
+    let deep = std.f64.sqrt(std.num.max(1.0 - far*far, 0.0))
+    let flat = std.f64.sqrt(1.0 - hold*hold)
+    // Only the speed of the tip along the normal presses the ball: cos of its angle
+    // against the cos at the edge, where the two cases meet.
+    let share = deep / flat
+    [share*(deep*flat + far*hold), share*(far*flat - deep*hold), share*hold]
 }
 
 /// Return the instantaneous [position, velocity, angular velocity] in xyz
@@ -48,8 +67,37 @@ pub fn Cue.strike(c: Cue, center: [f64; 3], radius: f64) -> [f64; 9] fails { Pro
         fail Problem { code: "contact", at: "tip", message: "Наблизь точку удару до центра в межах заданого диска." }
     }
 
+    if !(c.elevation >= 0.0 && c.elevation < 0.5*std.f64.PI) {
+        fail Problem { code: "elevation", at: "elevation", message: "Задай кут кия над столом від нуля до прямого, у радіанах." }
+    }
+
+    if !std.f64.is_finite(c.grip) || c.grip < 0.0 {
+        fail Problem { code: "grip", at: "grip", message: "Задай скінченне невід’ємне тертя наклейки." }
+    }
+
     let dx = x / length
     let dz = z / length
+    let far = std.f64.sqrt(side*side + height*height) / radius
+    let push = slipped(far, c.grip)
+    if push[1] > 0.0 {
+        // The axes across the cue: right, and up tilted forward by the raised butt.
+        let (sin, cos) = std.f64.sin_cos(c.elevation)
+        let e = [side / (far*radius), height / (far*radius)]
+        let along = c.speed * push[0]
+        let away = c.speed * push[1]
+        let turn = 2.5 * c.speed * push[2] / radius
+        let level = along*cos - away*e[1]*sin
+        let up = 0.0 - along*sin - away*e[1]*cos
+        // Right is (-dz, dx). The moment stays across the offset and the cue.
+        let top = turn * e[1]
+        let spin = turn * e[0]
+        if !std.f64.is_finite(turn) {
+            fail Problem { code: "overflow", at: "spin", message: "Обертання поза межами f64. Перевір швидкість і радіус." }
+        }
+        return [center[0], center[1], center[2],
+            level*dx + away*e[0]*dz, up, level*dz - away*e[0]*dx,
+            top*dz + spin*sin*dx, spin*cos, spin*sin*dz - top*dx]
+    }
 
     // Iω = r × J, I = 2mR²/5, J = mv d. The depth along d cancels.
     // Right is d × Y, so right × d = Y. Up × d = (dz, 0, -dx).
@@ -57,6 +105,14 @@ pub fn Cue.strike(c: Cue, center: [f64; 3], radius: f64) -> [f64; 9] fails { Pro
     let spin = 2.5 * side * c.speed / (radius * radius)
     if !std.f64.is_finite(top) || !std.f64.is_finite(spin) {
         fail Problem { code: "overflow", at: "spin", message: "Обертання поза межами f64. Перевір швидкість і радіус." }
+    }
+    if c.elevation > 0.0 {
+        // The tip offsets lie across the raised cue. Right × axis = cos·Y + sin·d,
+        // up × axis stays level.
+        let (sin, cos) = std.f64.sin_cos(c.elevation)
+        let level = c.speed * cos
+        return [center[0], center[1], center[2], level * dx, -c.speed * sin, level * dz,
+                top * dz + spin * sin * dx, spin * cos, spin * sin * dz - top * dx]
     }
     [center[0], center[1], center[2], c.speed * dx, 0.0, c.speed * dz, top * dz, spin, -top * dx]
 }

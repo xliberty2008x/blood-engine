@@ -264,3 +264,21 @@ test "pockets: raised noses distinguish a micrometre either side of the projecte
         }
     }
 }
+
+test "air: a raised jaw tip transfers the vertical impulse to the cloth" {
+    let s = break_table()
+    s.bounce = 0.6
+    s.hop = 0.2
+    s.cushion.friction = 0.0
+    s.pockets.push(Pocket { site: .Side(1, 0.915), width: 0.080, depth: 0.025, slope: 0.0 })
+    let tr = s.play([3.4, 0.034, 0.875], 0, center_cue(4.0), 0.008)?
+    let hit = tr.events[0]
+    assert hit.kind == .Jaw(0, 0)
+    // A frictionless normal impulse has vertical/horizontal ratio h / r.
+    let r = std.f64.sqrt(1120.0) / 1000.0
+    let up = 0.2 * 1.75 * hit.state[3] * 0.006 / r
+    assert std.f64.abs(hit.state[0] - (3.5-r)) < 1e-12
+    assert tr.events[1].kind == .Land
+    assert std.f64.abs(tr.events[1].time - hit.time - 2.0*up/9.81) < 1e-12
+    assert std.f64.abs(tr.events[1].state[4] + up) < 1e-12
+}

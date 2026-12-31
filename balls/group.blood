@@ -38,15 +38,46 @@ priv fn compression(s: Shot, v: f64) -> f64 {
 @derive(Copy)
 priv struct Link { a: u64, b: u64, seen: bool }
 
+// Every pair that met here has parted, but around centres that slid on
+// meanwhile. Around the old centres a pair with a fast sideways slip can
+// still seem to close, and it would meet again at the same instant for ever.
+// Turn that remainder into a parting of 1 µm/s, equal and opposite, along the
+// line of centres. At exactly zero the roundoff of a second overlaps the balls.
+priv fn part(links: Vec<Link>, mut states: Vec<[f64; 9]>) {
+    for _ in 0u64..200 {
+        let still = true
+        for link in links {
+            if !link.seen { continue }
+            let a = states[link.a]
+            let b = states[link.b]
+            let nx = b[0] - a[0]
+            let nz = b[2] - a[2]
+            let d = pair_length(nx, nz)
+            let closing = ((a[3]-b[3])*nx + (a[5]-b[5])*nz) / d
+            if !(closing > -1e-6) { continue }
+            still = false
+            closing += 2e-6
+            for (k, n) in [(3u64, nx/d), (5, nz/d)] {
+                states[link.a][k] -= 0.5*closing*n
+                states[link.b][k] += 0.5*closing*n
+            }
+        }
+        if still { return }
+    }
+}
+
 /// True when a third ball stood within reach and the whole group was solved.
 priv fn group(s: Shot, i: u64, j: u64, cue_id: u64, time: f64, gone: Vec<Option<f64>>,
               mut states: Vec<[f64; 9]>, mut events: Vec<ShotEvent>) -> bool {
+    if flying(s, states[i]) || flying(s, states[j]) { return false }
     let r = s.pair.radius
     let nx = states[j][0] - states[i][0]
     let nz = states[j][2] - states[i][2]
     let l = pair_length(nx, nz)
     let v = ((states[i][3]-states[j][3])*nx + (states[i][5]-states[j][5])*nz) / l
-    if !(v > 1e-6) { return false }
+    // Slower than the separation floor the pair rule ends the contact at once,
+    // while shrinking pushes around a resting cluster would go on for ever.
+    if !(v > 1e-3) { return false }
     let deep = compression(s, v)
     let reach = 1.5 * deep
     // Members chained to the first pair by gaps within reach.
@@ -60,7 +91,7 @@ priv fn group(s: Shot, i: u64, j: u64, cue_id: u64, time: f64, gone: Vec<Option<
         let a = queue[at]
         at += 1
         for b in 0..states.len() {
-            if inside[b] || (gone.len() > 0 && gone[b] is .Some(_)) { continue }
+            if inside[b] || (gone.len() > 0 && gone[b] is .Some(_)) || flying(s, states[b]) { continue }
             if pair_length(states[a][0]-states[b][0], states[a][2]-states[b][2]) - 2.0*r > reach { continue }
             inside[b] = true
             queue.push(b)
@@ -143,7 +174,10 @@ priv fn group(s: Shot, i: u64, j: u64, cue_id: u64, time: f64, gone: Vec<Option<
             }
         }
         if !busy {
+            // Nothing met within the first steps: leave the pair to its own rule.
+            if hits.len() == 0 { return false }
             for m in queue { for k in 3u64..9 { states[m][k] = work[m][k] } }
+            part(links, mut states)
             for hit in hits { record(mut events, move hit) }
             return true
         }

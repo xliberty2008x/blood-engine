@@ -53,6 +53,12 @@ priv fn cushion_impulses(mu: f64, normal_change: f64, slip: f64, roll: f64, s: f
 /// Instantaneous impact at caller-supplied contact. State = xyz, v, omega in SI.
 /// Inward is the horizontal XZ normal into the table, not necessarily unit length.
 pub fn Cushion.bounce(c: Cushion, state: [f64], inward: [f64; 2]) -> [f64; 9] fails { Problem } {
+    let (out, _) = cushion_press(c, state, inward)?
+    out
+}
+
+/// The same impact and the impulse per unit mass with which the nose pressed the ball into the table.
+priv fn cushion_press(c: Cushion, state: [f64], inward: [f64; 2]) -> ([f64; 9], f64) fails { Problem } {
     check_cushion(c, state)?
     let out: [f64; 9] = [state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7], state[8]]
     let len = std.f64.sqrt(inward[0] * inward[0] + inward[1] * inward[1])
@@ -67,19 +73,23 @@ pub fn Cushion.bounce(c: Cushion, state: [f64], inward: [f64; 2]) -> [f64; 9] fa
     // A tangent can project just below zero by cancellation. Scale the
     // roundoff bound with the terms, so even tiny head-on impacts survive.
     let error = 4.0 * std.f64.EPSILON * std.num.max(std.f64.abs(px), std.f64.abs(pz))
-    if vn >= -error { return out }
+    if vn >= -error { return (out, 0.0) }
+    let s = c.height / c.radius
+    let k = std.f64.sqrt((1.0 - s) * (1.0 + s))
+    let change = -(1.0 + c.restitution) * vn
+    let down = s / k * change
 
     // t = Y × n, lever arm R(s Y − k n). Its cross product with t
     // is −R(s n + k Y), with the uphill tangent (s n + k Y) it is R t.
     let vt = state[3] * nz - state[5] * nx
     if c.friction > 0.0 {
-        let s = c.height / c.radius
-        let k = std.f64.sqrt((1.0 - s) * (1.0 + s))
         let wn = state[6] * nx + state[8] * nz
         let wt = state[6] * nz - state[8] * nx
         let slip = vt - c.height * wn - (c.radius * k) * state[7]
-        let (jt, jq) = cushion_impulses(c.friction, -(1.0 + c.restitution) * vn, slip, c.radius * wt, s, k)
+        let (jt, jq) = cushion_impulses(c.friction, change, slip, c.radius * wt, s, k)
         vt += jt
+        // The normal impulse is (change - s jq)/k, friction jq pulls the ball up.
+        down = std.num.max(0.0f64, (s * change - jq) / k)
         let side = 2.5 * jt / c.radius
         let roll = 2.5 * jq / c.radius
         out[6] += nz * roll - nx * s * side
@@ -94,5 +104,5 @@ pub fn Cushion.bounce(c: Cushion, state: [f64], inward: [f64; 2]) -> [f64; 9] fa
             fail Problem { code: "overflow", at: "result[$i]", message: "Перевір одиниці й масштаб даних для обчислення удару у f64." }
         }
     }
-    out
+    (out, down)
 }
