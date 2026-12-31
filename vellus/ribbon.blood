@@ -41,6 +41,37 @@ pub fn vellus_guide(x: f32, y: f32, seed: u32) -> [f32;2] {
     [(1.0f32-u)*a+u*b, 7.5f32*k*k*(b-a)]
 }
 
+/// Apparent radius multiplier at a sample emerging from an underlayer.
+/// Phase is arclength / emergence length. Hidden is the fraction masked
+/// at the root. Both inputs are finite. The response saturates at the ends.
+@export("vellus_emergence")
+pub fn vellus_emergence(phase: f32, hidden: f32) -> f32 {
+    let u=std.f32.clamp(phase,0.0f32,1.0f32)
+    let cover=std.f32.clamp(hidden,0.0f32,1.0f32)
+    1.0f32-cover*(1.0f32-u*u*(3.0f32-2.0f32*u))
+}
+
+test "vellus: emergence preserves the tip and interpolates the uncovered radius" {
+    for mask in [0.0f32,0.125,0.5,0.8,1.0] {
+        assert vellus_emergence(-1.0f32,mask)==1.0f32-mask
+        assert vellus_emergence(0.5f32,mask)==1.0f32-0.5f32*mask
+        assert vellus_emergence(1.1f32,mask)==1.0f32
+        let last=0.0f32
+        for i in 0u64..129 {
+            let t=i.to_f32()/128.0f32
+            let value=vellus_emergence(t,mask)
+            // Independent cubic Bernstein basis, two identical controls at each end.
+            let w=(1.0f64-t.to_f64())
+            let covered=w*w*w+3.0f64*t.to_f64()*w*w
+            assert std.f64.abs(value.to_f64()-(1.0f64-mask.to_f64()*covered))<1e-6
+            assert value>=last && value<=1.0f32
+            last=value
+        }
+    }
+    assert vellus_emergence(0.0f32,2.0f32)==0.0f32
+    assert vellus_emergence(0.25f32,-1.0f32)==1.0f32
+}
+
 /// Box filter for an infinite straight ribbon. Inputs are in pixels.
 /// Radius is nonnegative. Offset is signed distance to the centre line.
 pub fn vellus_coverage(radius: f32, offset: f32) -> f32 {

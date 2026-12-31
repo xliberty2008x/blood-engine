@@ -23,6 +23,12 @@ inline float2 vellus_guide(float2 xy,uint seed) {
     return float2(mix(a,b,f.x),7.5f*k*k*(b-a));
 }
 
+// Scale the radius in surface space, before adding the screen footprint.
+// Use the same factor for the light and the camera.
+inline float vellus_emergence(float phase,float hidden) {
+    return 1.f-saturate(hidden)*(1.f-smoothstep(0.f,1.f,phase));
+}
+
 // At either ribbon vertex use side -1 or +1. Offset the projected position
 // by edge.y pixels along the projected across-axis. Interpolate edge.xy
 // without perspective correction and evaluate coverage in the fragment.
