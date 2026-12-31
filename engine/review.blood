@@ -96,12 +96,12 @@ priv fn Motion.review_feet(m: Motion, actor: u64, at: str, mut r: Report) {
     if m.holds[actor].is_none() { return }
     let a = m.actors[actor]
     let b = m.bodies[a.body]
-    let (far, when, foot) = m.slips(actor)
+    let (far, from, until, foot) = m.slips(actor)
     r.note("${a.id}.paw_slide_m", far)
     r.note("${a.id}.paw_floor_m", b.floor.to_f64() * a.scale)
     if far > SLIP * b.tall * a.scale {
         let leg = b.feet[foot].chain
-        r.warn("feet_slide", at, "${b.model.names[leg[leg.len() - 1]]} of ${a.id} slides by ${round(far * 1000.0, 1.0)} mm while it stands, until ${round(when, 100.0)} s: the leg cannot reach that far; slow the path down, or change the clip where it stands")
+        r.warn("feet_slide", at, "${b.model.names[leg[leg.len() - 1]]} of ${a.id} slides by ${round(far * 1000.0, 1.0)} mm while it stands, from ${round(from, 100.0)} to ${round(until, 100.0)} s: the leg cannot reach that far; slow the path down, or change the clip where it stands")
     }
 }
 

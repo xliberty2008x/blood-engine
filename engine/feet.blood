@@ -36,6 +36,10 @@ const DRIFTS: f32 = 0.25
 /// Share of the other feet that carry the body while one of them takes a step that the clips lack.
 const CARRIES: f32 = 0.3
 
+/// What a paw does in a clip: it is off the ground, still or already brushes it on its way, or stands.
+@derive(Copy, Eq)
+enum Paw { Up, Brushes, Stands }
+
 /// What the clips do with one foot, beat by beat.
 priv struct Tread {
     /// The way of its last joint since the beat before, and what the lowest point of the paw does
@@ -53,6 +57,8 @@ priv struct Tread {
     rooms: Vec<f32> = []
     /// Share of the other feet that stand.
     others: Vec<f32> = []
+    /// Does the paw only brush the ground from the beat before to this one?
+    brushes: Vec<bool> = []
     /// Length of the leg. 0: the foot has none and goes anywhere.
     long: f32 = 0.0
 }
@@ -165,31 +171,31 @@ priv fn Body.sole(b: Body, foot: u64) -> Vec<f32> {
     b.cut(out)
 }
 
-/// When each foot stands in a clip: one row of feet for each stretch.
-fn Body.stance(b: Body, clip: u64) -> Vec<bool> {
+/// What each foot does in a clip: one row of feet for each stretch.
+fn Body.stance(b: Body, clip: u64) -> Vec<Paw> {
     let .Some(t) = b.traces[clip] else { return [] }
     let n = t.times.len() - 1
     let feet = b.feet.len()
-    let (out, low): (Vec<bool>, Vec<bool>) = (Vec.filled(n * feet, false), Vec.filled(n * feet, false))
+    let (out, low): (Vec<Paw>, Vec<bool>) = (Vec.filled(n * feet, .Up), Vec.filled(n * feet, false))
     for f in 0..feet {
         let foot = b.feet[f].chain[b.feet[f].chain.len() - 1]
         for j in 0..t.joints {
             if !b.above(foot, j) { continue }
             for k in 0..n {
-                if t.stands(b.strides[clip], k, j, b.tall.to_f32()) { out[k * feet + f] = true }
+                if t.stands(b.strides[clip], k, j, b.tall.to_f32()) { out[k * feet + f] = .Stands }
                 if t.firm(k, j, b.tall.to_f32() * NEAR) > 0.5 { low[k * feet + f] = true }
             }
         }
         // A paw that lifts or lands already hurries while it still brushes the ground. It stands
-        // until it is clear of it, but at least half of its way stays free.
+        // until it is clear of it, as far as its leg reaches, but at least half of its way stays free.
         let k = 0u64
         while k < n {
             let from = k
             while k < n && out[k * feet + f] == out[from * feet + f] { k += 1 }
-            if out[from * feet + f] { continue }
+            if out[from * feet + f] != .Up { continue }
             let quarter = (k - from) / 4
-            for i in 0..quarter { if from > 0 && low[(from + i) * feet + f] && out[(from + i - 1) * feet + f] { out[(from + i) * feet + f] = true } }
-            for i in 0..quarter { if k < n && low[(k - 1 - i) * feet + f] && out[(k - i) * feet + f] { out[(k - 1 - i) * feet + f] = true } }
+            for i in 0..quarter { if from > 0 && low[(from + i) * feet + f] && out[(from + i - 1) * feet + f] != .Up { out[(from + i) * feet + f] = .Brushes } }
+            for i in 0..quarter { if k < n && low[(k - 1 - i) * feet + f] && out[(k - i) * feet + f] != .Up { out[(k - 1 - i) * feet + f] = .Brushes } }
         }
     }
     out
@@ -250,7 +256,7 @@ fn Motion.plant(m: Motion, actor: u64) -> Option<Hold> {
     for f in b.feet {
         out.pulls.push(Vec.filled(n, Pull { by: zero }))
         out.stands.push(Vec.filled(n, false))
-        treads.push(Tread { steps: [zero], rolls: [zero], turns: [0.0f32], long: b.leg(f.chain) * size })
+        treads.push(Tread { steps: [zero], rolls: [zero], turns: [0.0f32], brushes: [false], long: b.leg(f.chain) * size })
     }
     // The paws at the beat before: their points, their joints and the way they face.
     let soles: Vec<Vec<bloodshot.V3>> = Vec.filled(b.feet.len(), [])
@@ -296,7 +302,9 @@ fn Motion.plant(m: Motion, actor: u64) -> Option<Hold> {
                 treads[f].rolls.push(level(about_up(sole[p].sub(end), -now).sub(about_up(soles[f][p].sub(ends[f]), -was))))
                 // A paw that is in the air when the next clip takes over comes down first.
                 let down = out.stands[f][i - 1] || low - ground < tall * NEAR * 2.0
-                out.stands[f][i] = !carried && down && b.stances[q.clip][stretch * b.feet.len() + f]
+                let does = b.stances[q.clip][stretch * b.feet.len() + f]
+                out.stands[f][i] = !carried && down && does != .Up
+                treads[f].brushes.push(does == .Brushes)
             }
             soles[f] = sole
             ends[f] = end
@@ -372,8 +380,8 @@ priv fn Hold.pull(mut h: Hold, foot: u64, w: Tread, quick: u64, lift: f32) {
                 h.pulls[foot][j] = Pull { by: bloodshot.v3(s.by.x - gone.x, ground - w.lows[j], s.by.z - gone.z), turn: s.face - w.turns[j] }
             }
             if off.at == from { off.cut = 0.0 }
-            h.pass(foot, w, off, Edge { at: s.from, pull: h.pulls[foot][s.from], ground, cut: cut(s.from - was, quick) }, lift)
-            off = Edge { at: s.to, pull: h.pulls[foot][s.to], ground, cut: cut(to - s.to, quick) }
+            h.pass(foot, w, off, Edge { at: s.from, pull: h.pulls[foot][s.from], ground, cut: w.cut(was, s.from, quick) }, lift)
+            off = Edge { at: s.to, pull: h.pulls[foot][s.to], ground, cut: w.cut(s.to, to, quick) }
             was = s.to
         }
         i = to + 1
@@ -381,8 +389,13 @@ priv fn Hold.pull(mut h: Hold, foot: u64, w: Tread, quick: u64, lift: f32) {
     h.pass(foot, w, off, Edge { at: n - 1, pull: none, ground: w.grounds[n - 1] }, lift)
 }
 
-/// How much a step that the clips do not have needs a lift of its own, by the beats it takes from them.
-priv fn cut(beats: u64, quick: u64) -> f32 { std.num.min(1.0f32, 4.0 * beats.to_f32() / quick.to_f32()) }
+/// How much a step that the clips do not have needs a lift of its own, by the beats of standing that it
+/// takes from them between `from` and `to`.
+priv fn Tread.cut(w: Tread, from: u64, to: u64, quick: u64) -> f32 {
+    let beats = 0u64
+    for j in from + 1..=to { if !w.brushes[j] { beats += 1 } }
+    std.num.min(1.0f32, 4.0 * beats.to_f32() / quick.to_f32())
+}
 
 /// From one pull to the next while the foot is on its way, and never through the ground. Where the
 /// clips still have the paw on the ground it is raised up to `lift`.
@@ -421,11 +434,18 @@ priv fn Tread.stand(w: Tread, from: u64, to: u64, quick: u64, mut out: Vec<Stand
     let (a, z, left) = (0u64, long, if long < 3 * quick { long / 4 } else { quick / 2 })
     let (by, short) = w.within(from, a, z, way, mean)
     let near = w.long * 0.002
-    while std.num.max(short[0], std.num.max(short[1], short[2])) > near && left > 0 {
-        left -= 1
-        // Only while another foot carries the body.
-        if (short[0] > short[1] || rests) && from > 0 && w.others[from + a] >= CARRIES { a += 1 }
-        else if !rests && w.others[from + z] >= CARRIES { z -= 1 } else { break }
+    while std.num.max(short[0], std.num.max(short[1], short[2])) > near && z > a + 1 {
+        // A paw that only brushes the ground is on its way already. One that stands is let go only a
+        // little sooner than the clip does it, and only while another foot carries the body.
+        let (head, tail) = (from > 0 && w.brushes[from + a + 1], !rests && w.brushes[from + z])
+        if !head && !tail {
+            if left == 0 { break }
+            left -= 1
+            head = from > 0 && w.others[from + a] >= CARRIES
+            tail = !rests && w.others[from + z] >= CARRIES
+            if !head && !tail { break }
+        }
+        if head && (!tail || short[0] > short[1]) { a += 1 } else { z -= 1 }
         let next = w.within(from, a, z, way, by)
         by = next.0
         short = next.1
@@ -466,7 +486,10 @@ priv fn Tread.within(w: Tread, from: u64, a: u64, z: u64, way: [bloodshot.V3], b
         for j in a..=z {
             let hang = w.hangs[from + j]
             let high = hang.y + w.grounds[from] - w.lows[from + j]
-            let reach = std.f32.sqrt(std.num.max(0.0f32, w.long * w.long * 0.97 - high * high))
+            // A leg that the clip has nearly straight reaches as far as it does there, any other one
+            // keeps a little of its bend.
+            let (all, own) = (w.long * w.long, level(hang).dot(level(hang)))
+            let reach = std.f32.sqrt(std.num.max(0.0f32, std.num.max(all * 0.97 - high * high, std.num.min(own, all * 0.9998 - high * high))))
             for (from, room) in [(level(hang), reach), (bloodshot.v3(0.0, 0.0, 0.0), w.rooms[from + j])] {
                 let to = from.add(at).sub(way[j])
                 let over = to.length() - room
@@ -497,12 +520,14 @@ priv fn Hold.at(h: Hold, foot: u64, t: f64) -> Pull {
 }
 
 /// The farthest that a paw still slides while it stands, after the legs have done what they can: how
-/// far, when, and which foot.
-fn Motion.slips(m: Motion, actor: u64) -> (f64, f64, u64) {
-    let worst = (0.0f64, 0.0f64, 0u64)
+/// far, from when until when, and which foot.
+fn Motion.slips(m: Motion, actor: u64) -> (f64, f64, f64, u64) {
+    let worst = (0.0f64, 0.0f64, 0.0f64, 0u64)
     let .Some(h) = m.holds[actor] else { return worst }
     let a = m.actors[actor]
     let feet = m.bodies[a.body].feet.len()
+    // The last look at which it still was where it had come down.
+    let (still, since): (f64, Vec<f64>) = (m.bodies[a.body].tall * a.scale * 0.001, Vec.filled(feet, 0.0))
     let zero = bloodshot.v3(0.0, 0.0, 0.0)
     let gone: Vec<bloodshot.V3> = Vec.filled(feet, zero)
     let was: Vec<Vec<bloodshot.V3>> = []
@@ -518,7 +543,8 @@ fn Motion.slips(m: Motion, actor: u64) -> (f64, f64, u64) {
             for j in (if held { i - 4 } else { i })..=i { if !h.stands[f][j] { held = false } }
             if held { let p = lowest(was[f], now[f]); gone[f] = gone[f].add(level(now[f][p].sub(was[f][p]))) } else { gone[f] = zero }
             let far = gone[f].length().to_f64()
-            if far > worst.0 { worst = (far, t, f) }
+            if far < still { since[f] = t }
+            if far > worst.0 { worst = (far, since[f], t, f) }
         }
         was = now
         i += 4
