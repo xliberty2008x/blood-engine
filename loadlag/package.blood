@@ -1,0 +1,5 @@
+Package {
+    name: "loadlag"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["loadlag_*"] }
+}
