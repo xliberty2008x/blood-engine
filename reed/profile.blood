@@ -1,0 +1,98 @@
+namespace reed
+
+@derive(Show, std.Json)
+pub struct ReedProblem {
+    pub code: i32
+    pub index: u64
+    pub message: str
+}
+
+// Local frame: axial, transverse U, transverse V. Components of the
+// natural and load-induced tip slopes are angles in radians.
+// Uniform transverse load on a cantilever, constant EI: integrating
+// curvature proportional to (1-s)^2 gives the normalized cubic below.
+pub fn profile(angles: [f32], mut directions: [f32]) fails { ReedProblem } {
+    if angles.len()!=4 || directions.len()==0 || directions.len()%3!=0 {
+        fail ReedProblem {code: -1, index: directions.len(), message: "Use four angles and one or more XYZ triples."}
+    }
+    for i in 0u64..4 {
+        if !std.f32.is_finite(angles[i]) {
+            fail ReedProblem {code: -2, index: i, message: "Use finite angles."}
+        }
+    }
+    let n = directions.len()/3
+    for j in 0u64..n {
+        let s = (j.to_f64()+0.5)/n.to_f64()
+        let w = s*(3.0-s*(3.0-s))
+        let u = s*angles[0].to_f64()+w*angles[2].to_f64()
+        let v = s*angles[1].to_f64()+w*angles[3].to_f64()
+        let a = std.f64.sqrt(u*u+v*v)
+        let scale = if a==0.0 { 1.0 } else { std.f64.sin(a)/a }
+        directions[3*j] = std.f64.cos(a).to_f32()
+        directions[3*j+1] = (scale*u).to_f32()
+        directions[3*j+2] = (scale*v).to_f32()
+    }
+}
+
+@export("reed_tangents")
+pub fn reed_tangents(angles: [f32], mut directions: [f32]) -> i32 {
+    try { profile(angles, mut directions)?; 1 } catch { e => e.code }
+}
+
+test "reed: uniform load sampled at midpoints" {
+    let d = [0.0f32; 12]
+    assert reed_tangents([0.0f32,0.0,0.15,0.0], mut d)==1
+    for j in 0u64..4 {
+        let free = (3.5-j.to_f64())/4.0
+        let a = 0.15*(1.0-free*free*free)
+        assert std.f64.abs(d[3*j].to_f64()-std.f64.cos(a))<2e-7
+        assert std.f64.abs(d[3*j+1].to_f64()-std.f64.sin(a))<2e-7
+        assert d[3*j+2]==0.0f32
+    }
+}
+
+test "reed: straight, constant curvature and opposing slopes" {
+    let d = [9.0f32; 3]
+    assert reed_tangents([0.0f32;4], mut d)==1
+    assert d[0]==1.0f32 && d[1]==0.0f32 && d[2]==0.0f32
+    assert reed_tangents([0.0f32,-1.0,0.0,0.0], mut d)==1
+    assert std.f64.abs(d[2].to_f64()+std.f64.sin(0.5))<1e-7
+    assert reed_tangents([0.875f32,-0.875,-0.5,0.5], mut d)==1
+    assert d[0]==1.0f32 && d[1]==0.0f32 && d[2]==0.0f32
+}
+
+test "reed: unit vectors and reflection in a two-axis bend" {
+    let d = [0.0f32; 303]
+    let r = [0.0f32; 303]
+    assert reed_tangents([0.6f32,0.3,-0.2,0.5], mut d)==1
+    assert reed_tangents([-0.6f32,0.3,0.2,0.5], mut r)==1
+    for j in 0u64..101 {
+        let i = 3*j
+        assert std.f32.abs(d[i]*d[i]+d[i+1]*d[i+1]+d[i+2]*d[i+2]-1.0f32)<2e-6f32
+        assert d[i]==r[i] && d[i+1]==-r[i+1] && d[i+2]==r[i+2]
+    }
+}
+
+test "reed: small slopes survive, large finite components do not overflow" {
+    let d = [0.0f32; 3]
+    assert reed_tangents([1e-30f32,0.0,0.0,0.0], mut d)==1
+    assert d[1]==5e-31f32
+    assert reed_tangents([3e38f32;4], mut d)==1
+    assert std.f32.abs(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]-1.0f32)<2e-6f32
+}
+
+test "reed: reject invalid input without writing" {
+    let d = [9.0f32; 6]
+    let a = [0.0f32; 4]
+    assert reed_tangents(a[0..3], mut d)==-1
+    assert reed_tangents(a, mut d[0..5])==-1
+    assert reed_tangents(a, mut d[0..0])==-1
+    for j in 0u64..4 {
+        for bad in [std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY] {
+            a[j] = bad
+            assert reed_tangents(a, mut d)==-2
+        }
+        a[j] = 0.0f32
+    }
+    for j in 0u64..6 { assert d[j]==9.0f32 }
+}
