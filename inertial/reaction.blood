@@ -44,10 +44,11 @@ pub fn inertial_accel(points:[f32], dt:f32, mut out:[f32]) -> i32 {
 @export("inertial_target")
 pub fn inertial_target(center:[f32], acceleration:[f32], g:f32, mut out:[f32]) -> i32 {
     if center.len()!=3 || acceleration.len()!=3 || out.len()!=3 {return -1}
-    if !std.f32.is_finite(g) || g<=0.0 || center[1]<0.0 {return -2}
+    if !std.f32.is_finite(g) || g<=0.0 {return -2}
     for i in 0u64..3 {
         if !std.f32.is_finite(center[i]) || !std.f32.is_finite(acceleration[i]) {return -3}
     }
+    if center[1]<0.0 {return -2}
     let normal=g.to_f64()+acceleration[1].to_f64()
     let x=center[0].to_f64()
     let z=center[2].to_f64()
