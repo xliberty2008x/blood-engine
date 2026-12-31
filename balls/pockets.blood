@@ -172,7 +172,7 @@ priv fn jaw_time(s: Shot, f: Flight, j: Jaw, limit: f64) -> f64 fails { Problem 
     best
 }
 
-priv fn pocket_boundary(s: Shot, f: Flight, id: u64, ms: [Mouth], mut next: Boundary) fails { Problem } {
+priv fn pocket_boundary(s: Shot, f: Flight, id: u64, ms: [Mouth], mut next: Boundary, walls: bool = true) fails { Problem } {
     for i in 0..ms.len() {
         let m = ms[i]
         let n = m.outward
@@ -184,6 +184,7 @@ priv fn pocket_boundary(s: Shot, f: Flight, id: u64, ms: [Mouth], mut next: Boun
                 next = Boundary { dt: t, id, impact: .Some(.Pocket(i)) }
             }
         }
+        if !walls { continue }
         for side in 0u64..2 {
             let hit = jaw_time(s, f, m.jaws[side], next.dt)?
             if earlier(hit, next) {
