@@ -33,13 +33,15 @@ pub fn bend_slice(rows: [f32], length: f32, angle: f32, mut out: [f32]) fails { 
                 if pass==1 {for q in j..j+6 {out[q]=rows[q]}}
             } else {
                 let s=if y<span {y} else {span}
-                let u=k*s
+                let u=angle.to_f64()*s/span
                 let (sn,cs)=std.f64.sin_cos(u)
                 let half=std.f64.sin(0.5*u)
                 // 2 sin^2(u/2) avoids subtracting nearly equal cosines.
                 let dx=2.0*half*half/k+cs*x+sn*(y-s)
                 let dy=sn/k-sn*x+cs*(y-s)
-                let scale=if y<=span {1.0-k*x} else {1.0}
+                // The two f32 factors multiply exactly in f64. Subtract
+                // before dividing so exact folds survive nonbinary 1/span.
+                let scale=if y<=span {(span-angle.to_f64()*x)/span} else {1.0}
                 if !(scale>0.0) {fail BendProblem {code: -4, at: "position", index: j, message: "Reduce curvature or distance from the neutral line."}}
                 // Rotate the inverse transpose of the longitudinal stretch.
                 let axial=ny/scale
@@ -113,4 +115,10 @@ test "flexure: reject fold and malformed input atomically" {
     assert flexure_bend(row,1.0,1.0,mut p[0..6])== -1
     assert flexure_bend([0.0f32;6],1.0,0.0,mut p[0..6])== -3
     for x in p {assert x==7.0f32}
+}
+
+test "flexure: a non-binary reciprocal cannot disguise a collapsed section" {
+    let p=[3.0f32;6]
+    assert flexure_bend([49.0f32,0.5,0.0,1.0,1.0,0.0],49.0,1.0,mut p)== -4
+    for x in p {assert x==3.0f32}
 }
