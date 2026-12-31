@@ -1,0 +1,163 @@
+namespace relief
+
+@derive(Show, std.Json)
+pub struct ReliefProblem {
+    pub code: i32
+    pub at: str
+    pub index: u64
+    pub message: str
+}
+
+priv fn relief_xyz(row: [f32], i: u64) -> [f64; 3] {
+    [row[i].to_f64(), row[i+1].to_f64(), row[i+2].to_f64()]
+}
+
+priv fn relief_cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]]
+}
+
+priv fn relief_dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
+}
+
+priv fn relief_unit(v: [f64; 3]) -> [f64; 3] {
+    let r = std.f64.sqrt(relief_dot(v, v))
+    [v[0]/r, v[1]/r, v[2]/r]
+}
+
+priv fn relief_sample(row: [f32]) -> [f64; 3] {
+    let n = relief_unit(relief_xyz(row, 0))
+    let limit = row[11].to_f64()
+    if limit == 0.0 { return n }
+
+    let u = relief_xyz(row, 3)
+    let w = relief_xyz(row, 6)
+    let x = relief_cross(w, n)
+    let y = relief_cross(n, u)
+    let det = relief_dot(u, x)
+    let scale = std.f64.sqrt(relief_dot(u, u)) * std.f64.sqrt(relief_dot(w, w))
+    if std.f64.abs(det) <= std.num.max(1e-16, 1e-4*scale) { return n }
+
+    // The signed determinant preserves the slope on mirrored patches.
+    // Solve g.u = du, g.w = dw, g.n = 0 before limiting the total slope.
+    let du = row[9].to_f64()
+    let dw = row[10].to_f64()
+    let g = [0.0f64; 3]
+    for k in 0u64..3 { g[k] = (x[k]*du + y[k]*dw)/det }
+    let factor = limit / std.num.max(limit, std.f64.sqrt(relief_dot(g, g)))
+    relief_unit([n[0] - factor*g[0], n[1] - factor*g[1], n[2] - factor*g[2]])
+}
+
+// One row: N.xyz, U.xyz, W.xyz, du, dw, maxSlope. The two buffers
+// must be disjoint. Reject the entire batch before touching the output.
+pub fn relief_normals(rows: [f32], mut out: [f32]) fails { ReliefProblem } {
+    if rows.len()%12 != 0 || out.len() != rows.len()/4 {
+        fail ReliefProblem {code: -1, at: "shape", index: rows.len(), message: "Supply 12 inputs and 3 outputs per sample."}
+    }
+    for i in 0u64..rows.len() {
+        if !std.f32.is_finite(rows[i]) {
+            fail ReliefProblem {code: -2, at: "rows", index: i, message: "Use finite vectors, height derivatives and slope limits."}
+        }
+    }
+    for j in 0u64..rows.len()/12 {
+        let i = 12*j
+        if rows[i] == 0.0f32 && rows[i+1] == 0.0f32 && rows[i+2] == 0.0f32 {
+            fail ReliefProblem {code: -3, at: "normal", index: j, message: "Provide a nonzero base normal."}
+        }
+        if rows[i+11] < 0.0f32 {
+            fail ReliefProblem {code: -4, at: "maxSlope", index: j, message: "Use a nonnegative slope limit."}
+        }
+    }
+    for j in 0u64..rows.len()/12 {
+        let v = relief_sample(rows[12*j..12*j+12])
+        for k in 0u64..3 { out[3*j+k] = v[k].to_f32() }
+    }
+}
+
+@export("relief_normal")
+pub fn relief_normal(rows: [f32], mut out: [f32]) -> i32 {
+    try { relief_normals(rows, mut out)?; 1 } catch { e => e.code }
+}
+
+test "relief: recover prescribed slopes on an oblique tilted patch" {
+    // A=(1,1,0), B=(-1,1,4) are orthogonal tangents with squared
+    // lengths 2 and 18. Prescribe g=pA+qB, measure along A and A+B.
+    let out = [0.0f32; 3]
+    for i in 0u64..9 {
+        for j in 0u64..9 {
+            let p = i.to_f32() - 4.0f32
+            let q = j.to_f32() - 4.0f32
+            assert relief_normal([2.0f32,-2.0,1.0, 1.0,1.0,0.0, 0.0,2.0,4.0,
+                2.0*p,2.0*p+18.0*q,20.0], mut out) == 1
+            let a = 2.0f32 - 3.0f32*(p-q)
+            let b = -2.0f32 - 3.0f32*(p+q)
+            let c = 1.0f32 - 12.0f32*q
+            let r = std.f32.sqrt(9.0f32 + 18.0f32*p*p + 162.0f32*q*q)
+            assert std.f32.abs(out[0] - a/r) < 1e-6f32
+            assert std.f32.abs(out[1] - b/r) < 1e-6f32
+            assert std.f32.abs(out[2] - c/r) < 1e-6f32
+        }
+    }
+}
+
+test "relief: mirror, shear and cap the combined slope" {
+    // The same gradient (3,4,0) measured in three bases, including
+    // one with normal components. A cap of 3/4 gives a 3:4:5 triangle.
+    let out = [0.0f32; 9]
+    assert relief_normal([
+        0.0f32,0.0,2.0, 1.0,0.0,0.0, 0.0,1.0,0.0, 3.0,4.0,0.75,
+        0.0,0.0,1.0, -2.0,0.0,0.0, 1.0,3.0,0.0, -6.0,15.0,0.75,
+        0.0,0.0,9.0, 1.0,3.0,4.0, 2.0,0.0,-7.0, 15.0,6.0,0.75
+    ], mut out) == 1
+    for i in 0u64..3 {
+        assert out[3*i] == -0.36f32 && out[3*i+1] == -0.48f32 && out[3*i+2] == 0.8f32
+    }
+}
+
+test "relief: collapse, small area, near parallel directions or zero limit" {
+    let out = [7.0f32; 15]
+    assert relief_normal([
+        0.0f32,0.0,8.0, 0.0,0.0,0.0, 0.0,1.0,0.0, 2.0,3.0,1.0,
+        0.0,0.0,8.0, 2.0,1.0,0.0, 4.0,2.0,0.0, 2.0,3.0,1.0,
+        0.0,0.0,8.0, 1e-9,0.0,0.0, 0.0,1e-9,0.0, 2.0,3.0,1.0,
+        0.0,0.0,8.0, 1e6,0.0,0.0, 1e6,99.0,0.0, 2.0,3.0,1.0,
+        0.0,0.0,8.0, 1.0,0.0,0.0, 0.0,1.0,0.0, 2.0,3.0,0.0
+    ], mut out) == 1
+    for j in 0u64..5 {
+        assert out[3*j] == 0.0f32 && out[3*j+1] == 0.0f32 && out[3*j+2] == 1.0f32
+    }
+}
+
+test "relief: valid scales and a narrow patch above the relative threshold" {
+    let out = [0.0f32; 3]
+    let tiny = std.f32.from_bits(1u32)
+    for s in [2e-8f32,1.0f32,3.4e38f32] {
+        assert relief_normal([0.0f32,0.0,tiny, s,0.0,0.0, 0.0,s,0.0, s,0.0,0.75], mut out) == 1
+        assert out[0] == -0.6f32 && out[1] == 0.0f32 && out[2] == 0.8f32
+    }
+    assert relief_normal([0.0f32,0.0,3.4e38, 1e6,0.0,0.0, 1e6,101.0,0.0, 0.0,101.0,0.75], mut out) == 1
+    assert out[0] == 0.0f32 && out[1] == -0.6f32 && out[2] == 0.8f32
+}
+
+test "relief: validate every input before writing" {
+    let rows = [0.0f32; 24]
+    let out = [7.0f32; 6]
+    assert relief_normal(rows[0..0], mut out[0..0]) == 1
+    assert relief_normal(rows[0..23], mut out) == -1
+    assert relief_normal(rows, mut out[0..5]) == -1
+    rows[2] = 1.0f32
+    assert relief_normal(rows, mut out) == -3
+    rows[14] = 1.0f32
+    rows[23] = -0.1f32
+    assert relief_normal(rows, mut out) == -4
+    rows[23] = 0.0f32
+    for k in 12u64..24 {
+        let stored = rows[k]
+        for bad in [std.f32.NAN,std.f32.INFINITY,-std.f32.INFINITY] {
+            rows[k] = bad
+            assert relief_normal(rows, mut out) == -2
+        }
+        rows[k] = stored
+    }
+    for v in out { assert v == 7.0f32 }
+}
