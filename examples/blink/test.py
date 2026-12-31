@@ -147,7 +147,20 @@ def hashes(folder):
     return {f.name:sha256(f.read_bytes()).digest() for f in folder.iterdir()}
 
 
+def check_support():
+    # Мала грань за одиничною сферою, але в межах похибки більшого яблука.
+    from export import certify
+    face = [(-.001, -.001, 1.0002), (.001, -.001, 1.0002), (0., .002, 1.0002)]
+    certify(face, face, [0, 1, 2], 1, 1.)
+    try:
+        certify(face, face, [0, 1, 2], 1, 1.0009)
+    except ValueError:
+        return
+    raise AssertionError("Не враховано радіус після запису GLB")
+
+
 def verify(lib, tmp):
+    check_support()
     config = HERE/"profiles.json"
     profiles = json.loads(config.read_text())
     out = tmp/"first"

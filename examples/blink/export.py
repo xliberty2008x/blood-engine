@@ -144,6 +144,8 @@ def globe(model, shape, iris):
     for i, j, k in zip(faces[::3], faces[1::3], faces[2::3]):
         if det(encoded[i], encoded[j], encoded[k]) <= 0:
             raise ValueError("Вироджена грань яблука, перевірте масштаб")
+    # Після запису f32 навіть нормалізоване яблуко може вийти за радіус 1.
+    return max(1., max(math.hypot(*p) for p in encoded))
 
 
 def tracks(p, closure):
@@ -224,7 +226,7 @@ def det(a, b, c):
     return x*(v*q-w*m)+y*(w*l-u*q)+z*(u*m-v*l)
 
 
-def certify(first, second, faces, phase):
+def certify(first, second, faces, phase, globe_radius):
     for idx in range(0, len(faces), 3):
         i, j, k = faces[idx:idx+3]
         a, b, c = first[i], first[j], first[k]
@@ -238,7 +240,7 @@ def certify(first, second, faces, phase):
         vertices = (a, b, c, d, e, f)
         x, y, z = map(sum, zip(*vertices))
         support = min(x*u+y*v+z*w for u, v, w in vertices)
-        if orientation <= 0 or support <= 1.00001*math.hypot(x, y, z):
+        if orientation <= 0 or support <= (globe_radius + .00001)*math.hypot(x, y, z):
             raise ValueError(f"Форма {phase}, грань {1+idx//3}. Не підтверджено орієнтацію "
                              "чи зазор. Зменште розкриття або нахил щілини")
 
@@ -246,7 +248,7 @@ def certify(first, second, faces, phase):
 def encode(sweep, p):
     profile(p)
     model = GLB()
-    globe(model, p["shape"], p["iris"])
+    globe_radius = globe(model, p["shape"], p["iris"])
     colors, faces = lid_mesh()
     # Базова форма зімкнена. При нульових вагах контакт точний навіть
     # після запису різниць цільових форм в одинарній точності.
@@ -266,7 +268,7 @@ def encode(sweep, p):
         change = model.vectors(target["POSITION"])
         actual = [(x+u, y+v, z+w) for (x, y, z), (u, v, w) in zip(base, change)]
         current = unit_space(actual, p["shape"])
-        certify(previous, current, faces, phase)
+        certify(previous, current, faces, phase, globe_radius)
         previous = current
     model.doc["meshes"][1]["weights"] = [0.]*(TARGETS-1)+[1.]
     times = model.add([t for t, _ in KEYS], 1)
