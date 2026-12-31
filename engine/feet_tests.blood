@@ -19,14 +19,15 @@ priv fn leg(side: f64, z: f64, y: f64) -> Vec<f32> {
     out
 }
 
-/// Where a paw is at share `p` of a step of 50 cm in 1 s. It stands for 0.6 s. Around that it is
-/// already, or still, faster than the ground by two fifths, as paws are.
-priv fn paw(p: f64) -> (f64, f64) {
+/// Where a paw is at share `p` of a step of `long` metres. It stands for `down` of it. Around that it is
+/// already, or still, faster than the ground, by two fifths in a walk, as paws are.
+priv fn paw(p: f64, long: f64 = 0.5, down: f64 = 0.6, hurry: f64 = 1.4) -> (f64, f64) {
     let p = p - std.f64.floor(p)
-    if p <= 0.6 { return (0.15 - 0.5 * p, 0.0) }
-    let s = (p - 0.6) / 0.4
-    let w = -0.7 * 0.4
-    let z = (2.0 * s * s * s - 3.0 * s * s + 1.0) * -0.15 + (3.0 * s * s - 2.0 * s * s * s) * 0.15 + w * (2.0 * s * s * s - 3.0 * s * s + s)
+    let half = 0.5 * long * down
+    if p <= down { return (half - long * p, 0.0) }
+    let s = (p - down) / (1.0 - down)
+    let w = -hurry * long * (1.0 - down)
+    let z = (2.0 * s * s * s - 3.0 * s * s + 1.0) * -half + (3.0 * s * s - 2.0 * s * s * s) * half + w * (2.0 * s * s * s - 3.0 * s * s + s)
     let up = std.f64.sin(std.f64.PI * s)
     (z, 0.08 * up * up)
 }
@@ -39,8 +40,9 @@ priv fn pose_of(left: (f64, f64), right: (f64, f64), sunk: f64 = 0.0) -> Vec<f32
 }
 
 /// 1 m high. Joints: `hips`, then `thigh`, `shin` and `paw` on both sides, 28 cm from each to the
-/// next. Clips: `walk`, and `stand` with the left paw behind and the right one ahead. The clips have
-/// the whole body `sunk` metres too low.
+/// next. Clips: `walk`; `stand` with the left paw behind and the right one ahead; and `run`, 1.5 m in
+/// 0.6 s, where a paw stands for a third of that and the legs are nearly straight when it lands and
+/// lifts. The clips have the whole body `sunk` metres too low.
 priv fn walker(sunk: f64 = 0.0) -> rigglb.Model {
     let m = rigglb.Model { names: ["hips", "thigh.L", "shin.L", "paw.L", "thigh.R", "shin.R", "paw.R"], parents: [-1, 0, 1, 2, 0, 4, 5] }
     for (x, y) in [(0.0f32, 0.62f32), (0.1f32, 0.62f32), (0.1f32, 0.34f32), (0.1f32, 0.06f32), (-0.1f32, 0.62f32), (-0.1f32, 0.34f32), (-0.1f32, 0.06f32)] {
@@ -65,7 +67,12 @@ priv fn walker(sunk: f64 = 0.0) -> rigglb.Model {
     }
     let stand = rigglb.Clip { name: "stand", times: [0.0, 1.0] }
     for _ in 0u64..2 { for x in pose_of((-0.12, 0.0), (0.1, 0.0), sunk) { stand.keys.push(x) } }
-    m.clips = [walk, stand]
+    let run = rigglb.Clip { name: "run" }
+    for i in 0u64..=36 {
+        run.times.push(i.to_f32() / 60.0)
+        for x in pose_of(paw(i.to_f64() / 36.0, 1.5, 1.0 / 3.0, 1.2), paw(i.to_f64() / 36.0 + 0.5, 1.5, 1.0 / 3.0, 1.2), sunk) { run.keys.push(x) }
+    }
+    m.clips = [walk, stand, run]
     m
 }
 
@@ -208,4 +215,27 @@ test "engine: a paw takes a quick step where its leg cannot reach, and only ther
     m.review(d, mut r)
     assert r.has("feet_slide")
     assert r.findings[0].message.contains(" of w slides by ")
+    // From when until when: while it turns.
+    let (_, from, until, _) = m.slips(0)
+    assert from >= 1.0 && from < until && until < 4.1
+}
+
+test "engine: a runner's paw lifts where its leg ends, and holds the ground until then" {
+    // A paw that lands or lifts still brushes the ground. In a run its leg ends there, and no other paw
+    // carries the body.
+    for moves in [
+        r##""keys":[{"t":0,"at":[0,0,0]},{"t":3,"at":[0,0,7.5]}]"##, r##""keys":[{"t":0,"at":[0,0,0]},{"t":3,"at":[0,0,3]}]"##
+        r##""path":"smooth","along":true,"keys":[{"t":0,"at":[0,0,0]},{"t":2,"at":[0,0,4]},{"t":4,"at":[2,0,7]}]"##
+    ] {
+        let (m, r) = led(r##"{"clip":"run","grip":true}"##, moves)?
+        assert r.findings.len() == 0
+        assert m.slips(0).0 < 0.0001
+        // It stands no shorter than in the clip, a third of the way.
+        let .Some(h) = m.holds[0] else { assert false; return }
+        for foot in 0u64..2 {
+            let down = 0u64
+            for i in 1u64..=720 { if h.stands[foot][i] { down += 1 } }
+            assert down >= 230
+        }
+    }
 }
