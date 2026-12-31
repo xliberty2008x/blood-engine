@@ -81,16 +81,27 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   let away = lamp.at - p;
   let slant = length(vec3f(abs(away.xz) + lamp.half, h).xzy) / h;
   var close: array<u32, NEAR>;
+  var gaps: array<f32, NEAR>;
   var kept = 0u;
-  for (var i = 0u; i < spheres + boxes && kept < NEAR; i++) {
+  for (var i = 0u; i < spheres + boxes; i++) {
     let k = select(spheres + 2u * (i - spheres), i, i < spheres);
     let c = blockers[k].xyz - p;
     let half = select(blockers[k + 1u].xyz, blockers[k].www, i < spheres);
     let size = select(length(half), half.x, i < spheres);
     let t = clamp(c.y / h, 0.0, 1.0);
     if (c.y + half.y <= 1e-5 || any(abs(c.xz - t * away.xz) > t * lamp.half + size * slant)) { continue; }
-    close[kept] = i;
-    kept++;
+    // A full list gives up its farthest blocker, near ones shade the most.
+    let gap = length(max(abs(c) - half, vec3f(0.0)));
+    var at = kept;
+    if (kept == NEAR) {
+      at = 0u;
+      for (var j = 1u; j < NEAR; j++) { if (gaps[j] > gaps[at]) { at = j; } }
+      if (gaps[at] <= gap) { continue; }
+    } else {
+      kept++;
+    }
+    close[at] = i;
+    gaps[at] = gap;
   }
   if (kept == 0u) { return 1.0; }
   let step = 2.0 * lamp.half.y / f32(strips);
