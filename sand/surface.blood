@@ -89,11 +89,15 @@ pub fn stamp(width: u64, pitch: f32, x: f32, z: f32, radius: f32, depth: f32, mu
                 let w = 1.0-(d-r2)/span
                 if pass == 0 { weight += w }
                 else {
-                    let next = h[i].to_f64()+moved*(w/weight)
-                    if pass == 1 && next > std.f32.MAX.to_f64() {
+                    let layer = h[i].to_f64()
+                    let share = moved*(w/weight)
+                    // Навіть у f64 різниця між MAX+1 та MAX зникає.
+                    // Віднімаємо більший доданок, поки менший ще не округлено.
+                    let room = std.f32.MAX.to_f64()-std.num.max(layer, share)
+                    if pass == 1 && std.num.min(layer, share) > room {
                         fail problem("overflow", "h[$i]", "зменш товщину або заглиблення сліду")
                     }
-                    if pass == 2 { h[i] = next.to_f32() }
+                    if pass == 2 { h[i] = (layer+share).to_f32() }
                 }
             }
         }

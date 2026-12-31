@@ -100,3 +100,15 @@ test "неприпустимі величини не псують шар" {
     assert ffi_settle(2, 1.0, 0.0, 2, mut holes) == -3
     assert holes[0] == 0.0 && holes[1] == 2.0
 }
+
+test "повний обідок відмовляє без втрати малої частки" {
+    let full = [1.0f32, std.f32.MAX]
+    assert ffi_stamp(2, 1.0, 0.0, 0.0, 0.5, 1.0, mut full) == -9
+    assert full[0] == 1.0 && full[1] == std.f32.MAX
+    let drop = [std.f32.MAX, 1.0f32]
+    assert ffi_stamp(2, 1.0, 0.0, 0.0, 0.5, std.f32.MAX, mut drop) == -9
+    assert drop[0] == std.f32.MAX && drop[1] == 1.0
+    let room = [std.f32.MAX, 0.0f32]
+    assert ffi_stamp(2, 1.0, 0.0, 0.0, 0.5, std.f32.MAX, mut room) == 1
+    assert room[0] == 0.0 && room[1] == std.f32.MAX
+}
