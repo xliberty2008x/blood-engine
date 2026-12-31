@@ -67,8 +67,8 @@ test "glint: midpoint integration of both clipped axes and rollback" {
 
 // h: distances to lower and upper margins. z and y: direction of
 // the central ray and slope along the panel's vertical axis.
-pub fn glint_band(h: [f32;2], depth: f32, z: [f32;2], y: [f32;2], span: f32) -> [f32;2] {
-    if h[0]==0.0f32 && h[1]==0.0f32 {return [0.0f32,0.0f32]}
+priv fn glint_interval(h: [f32;2], depth: f32, z: [f32;2], y: [f32;2], span: f32) -> [f64;2] {
+    if h[0]==0.0f32 && h[1]==0.0f32 {return [0.0,0.0]}
     let lo= -span.to_f64()
     let hi=span.to_f64()
     for j in 0u64..2 {
@@ -77,10 +77,15 @@ pub fn glint_band(h: [f32;2], depth: f32, z: [f32;2], y: [f32;2], span: f32) -> 
         let m=h[j].to_f64()*z[1].to_f64()+d*y[1].to_f64()
         if m>0.0 {lo=std.num.max(lo,-c/m)}
         else if m<0.0 {hi=std.num.min(hi,-c/m)}
-        else if c<0.0 {return [0.0f32,0.0f32]}
+        else if c<0.0 {return [0.0,0.0]}
     }
-    if lo>=hi {return [0.0f32,0.0f32]}
-    [lo.to_f32(),hi.to_f32()]
+    if lo>=hi {return [0.0,0.0]}
+    [lo,hi]
+}
+
+pub fn glint_band(h: [f32;2], depth: f32, z: [f32;2], y: [f32;2], span: f32) -> [f32;2] {
+    let b=glint_interval(h,depth,z,y,span)
+    [b[0].to_f32(),b[1].to_f32()]
 }
 
 test "glint: ray intersection on an inclined emitter" {
@@ -107,8 +112,13 @@ pub fn glint_scan(rows: [f32], mut out: [f32]) -> i32 {
     }
     for i in 0u64..out.len() {
         let k=i*13
-        let b=glint_band([rows[k+6],rows[k+7]],rows[k+8],[rows[k+9],rows[k+10]],[rows[k+11],rows[k+12]],rows[k+3])
-        out[i]=glint_panel(rows[k],rows[k+1],rows[k+2],rows[k+3],rows[k+4],rows[k+5],b[0],b[1])
+        let b=glint_interval([rows[k+6],rows[k+7]],rows[k+8],[rows[k+9],rows[k+10]],[rows[k+11],rows[k+12]],rows[k+3])
+        // Keep the geometric cut in f64: a narrow highlight can lie
+        // entirely between that cut and its nearest f32 representation.
+        let extent=rows[k+2].to_f64()
+        let x=glint_axis(rows[k].to_f64(),rows[k+4].to_f64(),-extent,extent)
+        let y=glint_axis(rows[k+1].to_f64(),rows[k+5].to_f64(),b[0],b[1])
+        out[i]=(x*y).to_f32()
     }
     1
 }
@@ -121,4 +131,10 @@ test "glint: a narrowing opening crops the reflection before contact" {
     assert glint_scan(rows,mut light)==1 && light[0]==0.0
     rows[8]=0.0f32
     assert glint_scan(rows,mut light)== -3
+}
+
+test "glint: a spot just above the exact one-third cut remains hidden" {
+    let rows=[0.0f32,0.33333334,1.0,2.0,1.0,1e-9,0.5,1.0,3.0,1.0,0.0,0.0,1.0]
+    let out=[0.0f32]
+    assert glint_scan(rows,mut out)==1 && out[0]==0.0
 }
