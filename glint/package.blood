@@ -1,0 +1,5 @@
+Package {
+    name: "glint"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["glint_*"] }
+}

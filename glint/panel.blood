@@ -1,0 +1,124 @@
+namespace glint
+
+// Integral of a unit-mass tent. Split at zero and subtract the two
+// parabolic tails on each side without subtracting two values near 1.
+priv fn glint_axis(center: f64, size: f64, lo: f64, hi: f64) -> f64 {
+    if lo>=hi { return 0.0 }
+    let a=std.f64.clamp((lo-center)/size,-1.0,1.0)
+    let b=std.f64.clamp((hi-center)/size,-1.0,1.0)
+    let left=std.num.min(a,0.0)
+    let right=std.num.max(b,0.0)
+    let m=std.num.min(b,0.0)
+    let n=std.num.max(a,0.0)
+    (m-left)*(1.0+0.5*(m+left))+(right-n)*(1.0-0.5*(right+n))
+}
+
+pub fn glint_panel(x: f32,y: f32,hx: f32,hy: f32,rx: f32,ry: f32,low: f32,high: f32) -> f32 {
+    let a=glint_axis(x.to_f64(),rx.to_f64(),-hx.to_f64(),hx.to_f64())
+    let b=glint_axis(y.to_f64(),ry.to_f64(),std.num.max(-hy,low).to_f64(),std.num.min(hy,high).to_f64())
+    (a*b).to_f32()
+}
+
+@export("glint_filter")
+pub fn glint_filter(rows: [f32], mut out: [f32]) -> i32 {
+    if rows.len()%8!=0 || out.len()!=rows.len()/8 { return -1 }
+    for i in 0u64..rows.len() { if !std.f32.is_finite(rows[i]) {return -2} }
+    for i in 0u64..out.len() {
+        let k=i*8
+        for j in 2u64..6 { if rows[k+j]<=0.0 {return -3} }
+    }
+    for i in 0u64..out.len() {
+        let k=i*8
+        out[i]=glint_panel(rows[k],rows[k+1],rows[k+2],rows[k+3],rows[k+4],rows[k+5],rows[k+6],rows[k+7])
+    }
+    1
+}
+
+test "glint: panel, edge, corner and complete occlusion" {
+    for scale in [1e-30f32,1.0f32,1e30f32] {
+        let a=scale
+        let b=scale*0.5f32
+        assert glint_panel(0.0,0.0,a,a,b,b,-a,a)==1.0
+        assert glint_panel(a,0.0,a,a,b,b,-a,a)==0.5
+        assert glint_panel(a,a,a,a,b,b,-a,a)==0.25
+        assert glint_panel(0.0,0.0,a,a,b,b,0.0,0.0)==0.0
+        assert glint_panel(0.0,0.0,a,a,b,b,b,-b)==0.0
+        assert glint_panel(0.0,0.0,a,a,b,b,0.0,b*0.5f32)==0.375
+    }
+}
+
+test "glint: midpoint integration of both clipped axes and rollback" {
+    let out=[9.0f32;2]
+    let profile=[0.6f32,-0.5,0.8,0.7,0.6,0.4,-0.65,-0.4, 0.0,0.0,0.8,0.7,0.6,0.0,-0.65,-0.4]
+    assert glint_filter(profile,mut out)== -3 && out[0]==9.0
+    profile[13]=0.4f32
+    assert glint_filter(profile,mut out)==1
+    let x=0.0
+    let y=0.0
+    for i in 0u64..4096 {
+        let t=(i.to_f64()+0.5)/2048.0-1.0
+        let w=(1.0-std.f64.abs(t))/2048.0
+        if std.f64.abs(0.6+t*0.6)<0.8 { x+=w }
+        if -0.65 < -0.5+t*0.4 && -0.5+t*0.4 < -0.4 { y+=w }
+    }
+    assert std.f64.abs(out[0].to_f64()-x*y)<0.0002
+    assert out[1]==0.0f32
+}
+
+// h: distances to lower and upper margins. z and y: direction of
+// the central ray and slope along the panel's vertical axis.
+pub fn glint_band(h: [f32;2], depth: f32, z: [f32;2], y: [f32;2], span: f32) -> [f32;2] {
+    if h[0]==0.0f32 && h[1]==0.0f32 {return [0.0f32,0.0f32]}
+    let lo= -span.to_f64()
+    let hi=span.to_f64()
+    for j in 0u64..2 {
+        let d=if j==0 {depth.to_f64()} else {-depth.to_f64()}
+        let c=h[j].to_f64()*z[0].to_f64()+d*y[0].to_f64()
+        let m=h[j].to_f64()*z[1].to_f64()+d*y[1].to_f64()
+        if m>0.0 {lo=std.num.max(lo,-c/m)}
+        else if m<0.0 {hi=std.num.min(hi,-c/m)}
+        else if c<0.0 {return [0.0f32,0.0f32]}
+    }
+    if lo>=hi {return [0.0f32,0.0f32]}
+    [lo.to_f32(),hi.to_f32()]
+}
+
+test "glint: ray intersection on an inclined emitter" {
+    let h=[0.1f32,0.2f32]
+    let z=[1.0f32,0.5f32]
+    let y=[0.0f32,1.0f32]
+    let b=glint_band(h,0.5f32,z,y,1.0f32)
+    assert std.f32.abs(b[0]+0.1f32/0.55f32)<1e-6
+    assert std.f32.abs(b[1]-0.5f32)<1e-6
+    let rear=glint_band(h,0.5f32,[-1.0f32,0.0f32],y,1.0f32)
+    assert rear[0]==rear[1]
+    let level=glint_band(h,0.5f32,z,[0.0f32,0.0f32],1.0f32)
+    assert level[0]== -1.0f32 && level[1]==1.0f32
+}
+
+@export("glint_scan")
+pub fn glint_scan(rows: [f32], mut out: [f32]) -> i32 {
+    if rows.len()%13!=0 || out.len()!=rows.len()/13 {return -1}
+    for i in 0u64..rows.len() { if !std.f32.is_finite(rows[i]) {return -2} }
+    for i in 0u64..out.len() {
+        let k=i*13
+        for j in 2u64..6 { if rows[k+j]<=0.0 {return -3} }
+        if rows[k+6]<0.0 || rows[k+7]<0.0 || rows[k+8]<=0.0 {return -3}
+    }
+    for i in 0u64..out.len() {
+        let k=i*13
+        let b=glint_band([rows[k+6],rows[k+7]],rows[k+8],[rows[k+9],rows[k+10]],[rows[k+11],rows[k+12]],rows[k+3])
+        out[i]=glint_panel(rows[k],rows[k+1],rows[k+2],rows[k+3],rows[k+4],rows[k+5],b[0],b[1])
+    }
+    1
+}
+
+test "glint: a narrowing opening crops the reflection before contact" {
+    let rows=[0.0f32,0.0,1.0,1.0,0.25,0.25, 0.5,0.0,0.5, 1.0,0.0,0.0,1.0]
+    let light=[9.0f32]
+    assert glint_scan(rows,mut light)==1 && light[0]==0.5
+    rows[6]=0.0f32
+    assert glint_scan(rows,mut light)==1 && light[0]==0.0
+    rows[8]=0.0f32
+    assert glint_scan(rows,mut light)== -3
+}
