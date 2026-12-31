@@ -1,0 +1,115 @@
+namespace aperture
+
+// Points on a circular pupil, in antipodal pairs. The odd centre comes
+// first. The remaining pairs sample the midpoints in squared radius of
+// annuli whose relative areas are 2/count. All rays have equal weight.
+@export("aperture_sample")
+pub fn aperture_sample(index: u64, count: u64, radius: f32, distance: f32, focus: f32, mut out: [f32]) -> i32 {
+    if out.len()!=4 {return -1}
+    if index>=count {return -2}
+    if !std.f32.is_finite(radius) || !std.f32.is_finite(distance) || !std.f32.is_finite(focus) {return -3}
+    if radius<0.0 || distance<=0.0 || focus>=distance {return -3}
+    let inverse=1.0f32/distance
+    if !std.f32.is_finite(inverse) || inverse<=0.0 || focus*inverse>=1.0 {return -4}
+    let odd=count%2
+    if index<odd || radius==0.0 {
+        for j in 0u64..4 {out[j]=0.0}
+        return 1
+    }
+    let rank=index-odd
+    let pair=rank/2
+    let area=(pair*2+1+odd).to_f64()/count.to_f64()
+    let length=radius.to_f64()*std.f64.sqrt(area)
+    // Rotate the unoriented diameter by a golden fraction of a half turn.
+    // Fixed-point phase avoids reducing a huge floating angle modulo pi.
+    let fraction=pair.wrapping_mul(0x9e3779b97f4a7c15u64).to_f64()/18446744073709551616.0
+    let (sn,cs)=std.f64.sin_cos(0.5*std.f64.TAU*fraction)
+    let signed=if rank%2==0 {length} else {-length}
+    let x=(signed*cs).to_f32()
+    let y=(signed*sn).to_f32()
+    let depth=distance.to_f64()-focus.to_f64()
+    let sx=(x.to_f64()/depth).to_f32()
+    let sy=(y.to_f64()/depth).to_f32()
+    if !std.f32.is_finite(sx) || !std.f32.is_finite(sy) {return -4}
+    if (x==0.0 && y==0.0) || (sx==0.0 && sy==0.0) {return -4}
+    out[0]=x
+    out[1]=y
+    out[2]=sx
+    out[3]=sy
+    1
+}
+
+test "aperture: centre on odd budgets and zero radius" {
+    let m=[1.0f32;4]
+    for n in 1u64..16 {
+        assert aperture_sample(0,n,1.0,20.0,3.0,mut m)==1
+        if n%2==1 {for v in m {assert v==0.0}} else {assert m[0]>0.0}
+        assert aperture_sample(n-1,n,0.0,20.0,-2.0,mut m)==1
+        for v in m {assert v==0.0}
+    }
+}
+
+test "aperture: zero centroid and disk second moment including the centre correction" {
+    let p=[0.0f32;4]
+    for n in 1u64..66 {
+        let sum=[0.0f64;4]
+        let moment=0.0
+        for i in 0u64..n {
+            assert aperture_sample(i,n,2.0,9.0,3.0,mut p)==1
+            for k in 0u64..4 {sum[k]+=p[k].to_f64()}
+            let radius2=p[0].to_f64()*p[0].to_f64()+p[1].to_f64()*p[1].to_f64()
+            assert radius2<4.0
+            moment+=radius2
+        }
+        for v in sum {assert v==0.0}
+        // The odd centre replaces the inner disk's mean r^2 by zero.
+        let expected=2.0*(1.0-(n%2).to_f64()/(n*n).to_f64())
+        assert std.f64.abs(moment/n.to_f64()-expected)<0.000001
+    }
+}
+
+test "aperture: signed blur agrees with a ray intersecting the focus plane" {
+    let p=[0.0f32;4]
+    for i in 0u64..16 {
+        assert aperture_sample(i,16,1.5,12.0,3.0,mut p)==1
+        for z in [-4.0f64,3.0,7.0] {
+            for axis in 0u64..2 {
+                let x=if axis==0 {2.0} else {-0.75}
+                let lens=p[axis].to_f64()
+                let at_focus=lens+(x-lens)*9.0/(12.0-z)
+                let from_ray=at_focus*12.0/9.0
+                let image=(x+(3.0-z)*p[axis+2].to_f64())/(1.0-z/12.0)
+                let centre=x/(1.0-z/12.0)
+                assert std.f64.abs(image-from_ray)<0.000001
+                if z==3.0 {assert image==centre}
+                if std.f64.abs(lens)>0.001 && z!=3.0 {assert (image-centre)*lens*(3.0-z)>0.0}
+            }
+        }
+    }
+}
+
+test "aperture: invalid dimensions and output remain untouched" {
+    let p=[7.0f32;4]
+    assert aperture_sample(0,1,1.0,2.0,1.0,mut p[0..3])== -1
+    assert aperture_sample(0,0,1.0,2.0,1.0,mut p)== -2
+    assert aperture_sample(2,2,1.0,2.0,1.0,mut p)== -2
+    assert aperture_sample(0,2,-1.0,2.0,1.0,mut p)== -3
+    assert aperture_sample(0,2,1.0,0.0,-1.0,mut p)== -3
+    assert aperture_sample(0,2,1.0,2.0,2.0,mut p)== -3
+    assert aperture_sample(0,2,1.0,2.0,std.f32.sqrt(-1.0f32),mut p)== -3
+    assert aperture_sample(0,2,1.0e30,1.0e-20,0.0,mut p)== -4
+    assert aperture_sample(0,2,1.0e-30,1.0e30,0.0,mut p)== -4
+    for v in p {assert v==7.0}
+}
+
+test "aperture: second diameter rotates by a golden fraction of pi" {
+    let p=[0.0f32;4]
+    assert aperture_sample(2,4,1.0,2.0,-1.0,mut p)==1
+    let angle=0.25*std.f64.TAU*(std.f64.sqrt(5.0)-1.0)
+    assert std.f64.abs(p[0].to_f64()-std.f64.sqrt(0.75)*std.f64.cos(angle))<0.000001
+    assert std.f64.abs(p[1].to_f64()-std.f64.sqrt(0.75)*std.f64.sin(angle))<0.000001
+    assert std.f32.abs(3.0*p[2]-p[0])<0.000001
+    assert std.f32.abs(3.0*p[3]-p[1])<0.000001
+    assert aperture_sample(0xfffffffffffffffeu64,0xffffffffffffffffu64,1.0,2.0,1.0,mut p)==1
+    assert std.f32.abs(p[0]*p[0]+p[1]*p[1]-1.0)<0.000001
+}
