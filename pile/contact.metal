@@ -20,7 +20,20 @@ inline float3 pile_link(float3 axis,float2 guide,float height,float span,float r
     float2 bend=pile_contact(axis.y,height,span,radius,band);
     if(bend.x==axis.y)return axis;
     float2 slide=axis.xz;
-    if(dot(slide,slide)<1.e-6f)slide=dot(guide,guide)>1.e-9f ? guide : float2(1,0);
-    slide=normalize(slide)*bend.y;
+    // Resolve the azimuth only when the projection is large enough
+    // compared with the *new* tangent. Turn on a unit circle so even
+    // opposite directions never interpolate through a zero vector.
+    float reach=length(slide);
+    if(reach<=.015f*bend.y) {
+        slide=dot(guide,guide)>1.e-9f ? normalize(guide) : float2(1,0);
+    } else if(reach<.21f*bend.y) {
+        float2 g=dot(guide,guide)>1.e-9f ? normalize(guide) : float2(1,0);
+        float2 q=float2(-g.y,g.x);
+        float across=dot(q,slide), along=dot(g,slide);
+        float phi=(across==0.f && along<0.f) ? M_PI_F : atan2(across,along);
+        float angle=phi*smoothstep(.015f*bend.y,.21f*bend.y,reach);
+        slide=g*cos(angle)+q*sin(angle);
+    } else slide=normalize(slide);
+    slide*=bend.y;
     return float3(slide.x,bend.x,slide.y);
 }
