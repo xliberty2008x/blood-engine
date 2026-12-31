@@ -8,8 +8,15 @@ pub struct Body {
     ticks: Vec<Vec<u64>> = []
     /// Height of the file's own shape, in its metres.
     pub tall: f64 = 0.0
+    /// Clips that the scene plays, seen from the ground.
+    traces: Vec<Option<Trace>> = []
     /// What the feet say about each clip, for those that hold the ground somewhere in the scene.
     pub strides: Vec<Option<Stride>> = []
+    feet: Vec<Foot> = []
+    /// Height at which the clips that walk have the feet, in the file's metres. 0 in a tidy file.
+    floor: f32 = 0.0
+    /// When each foot stands in a clip: one row of feet for each stretch of its trace.
+    stances: Vec<Vec<Paw>> = []
 }
 
 /// A turn over the level plane and a move along it: what a clip may hand over to the model.
@@ -72,7 +79,7 @@ fn Shift.transform(a: Shift, scale: f64) -> bloodshot.Transform3D {
 
 pub fn Body.new(move model: rigglb.Model) -> Body fails { rigglb.Problem } {
     let b = Body { model }
-    for c in b.model.clips { b.ticks.push(c.ticks(TICKS)?); b.strides.push(.None) }
+    for c in b.model.clips { b.ticks.push(c.ticks(TICKS)?); b.traces.push(.None); b.strides.push(.None); b.stances.push([]) }
     let (low, high) = (1.0e30f32, -1.0e30f32)
     for i in 0..b.model.vertices.len() / 14 {
         low = std.num.min(low, b.model.vertices[14 * i + 1])
@@ -179,6 +186,13 @@ fn Motion.reached(m: Motion, actor: u64, i: u64, t: f64) -> Shift {
 
 /// The pose at `t`, ten numbers per joint, in the frame of the clip that plays then.
 pub fn Motion.row(m: Motion, actor: u64, t: f64) -> Vec<f32> {
+    let row = m.raw(actor, t)
+    m.press(actor, t, mut row)
+    row
+}
+
+/// The same as the clips have it, before the feet take hold of the ground.
+fn Motion.raw(m: Motion, actor: u64, t: f64) -> Vec<f32> {
     let a = m.actors[actor]
     let b = m.bodies[a.body]
     if a.cues.len() == 0 { return b.model.rest.clone() }

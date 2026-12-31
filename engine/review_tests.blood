@@ -18,6 +18,10 @@ test "engine: steps that slip, hurry or leap are named, and clean ones are not" 
             // The walk is made for half a metre a second.
             (WALK, ahead("1.01"), "", "")
             (WALK, ahead("0.9"), "hurried", "models[0].play[0]")
+            // Its steps go along Z. The turn is added to the one that the path gives.
+            (WALK, r##"{"id":"p","keys":[{"t":0,"at":[0,0,0]},{"t":2,"at":[1,0,0]}]}"##, "sideways", "models[0].play[0]")
+            (WALK, r##"{"id":"p","keys":[{"t":0,"at":[0,0,0]},{"t":2,"at":[0.5,0,1]}]}"##, "", "")
+            (WALK, r##"{"id":"p","along":true,"keys":[{"t":0,"at":[0,0,0],"turn":[0,90,0]},{"t":2,"at":[0,0,1]}]}"##, "sideways", "models[0].play[0]")
             // A run begins 10 cm away from where the walk has its feet after half a step.
             ("$WALK,{\"clip\":\"run\",\"grip\":true,\"from\":1}", ahead("2"), "leap", "models[0].play[1]")
             ("$WALK,{\"clip\":\"run\",\"grip\":true,\"from\":1,\"blend\":0.2}", ahead("2"), "", "")
@@ -39,6 +43,8 @@ test "engine: steps that slip, hurry or leap are named, and clean ones are not" 
             }
         }
         // The numbers are short enough to read.
+        let back = puppet_scene(dir, ",\"play\":[$WALK]", r##"{"id":"p","keys":[{"t":0,"at":[0,0,0]},{"t":2,"at":[0,0,-1]}]}"##)?.2
+        assert back.findings[0].message.contains("goes 180.0 degrees off the way that walk steps")
         let hurry = puppet_scene(dir, ",\"play\":[$WALK]", ahead("0.83"))?.2
         assert hurry.findings[0].message.contains("asks walk for 2.4 times its own speed")
         // How far a step goes is said, so a path can be made to fit it.
