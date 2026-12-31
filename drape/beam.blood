@@ -2,7 +2,7 @@ namespace drape
 
 // Tangent increment at fractional arc t on a clamped elastic fibre.
 // a and b are the effective acceleration at the two ends, including
-// gravity. Integrating the moment twice gives the two influence weights.
+// gravity. Integrating the bending moment along the beam gives both weights.
 // The caller supplies a unit tangent and combines the transverse slope
 // with the rest tangent before normalizing each inextensible link.
 pub fn drape_slope(axis:[f32;3],a:[f32;3],b:[f32;3],span:f32,density:f32,ei:f32,t:f32) -> [f32;3] {
