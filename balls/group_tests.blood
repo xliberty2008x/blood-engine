@@ -147,3 +147,24 @@ test "group: an elastic touching rack matches a published break" {
         assert std.f64.abs(pair_length(out[id][3], out[id][5])/0.6 - speed) < 0.07
     }
 }
+
+test "group: balls touching exactly part in a few events when the hit slides past" {
+    let s = tight(PHENOLIC, 0.95)
+    s.pair.friction = .Alciatore
+    s.size = [3.5, 1.75]
+    s.rolling = 0.01
+    // Two balls, then a row of three. Both met again at one instant for ever.
+    let shots: [(Vec<f64>, [f64; 2], f64); 2] = [
+        ([2.0561554501531645, 0.034, 0.6079235173179768, 1.5762741988524795, 0.034, 0.8826804420910777,
+          1.5422741988524795, 0.034, 0.8237907146337359], [-0.8658134333055, 0.5003669640451321], 8.164621253404766),
+        ([2.409, 0.034, 1.5129, 2.3154, 0.034, 0.5953, 2.3834, 0.034, 0.5953, 2.4514, 0.034, 0.5953],
+         [-0.11419118369939664, -0.9934587930887373], 9.0)
+    ]
+    for (centers, way, speed) in shots {
+        let l = pair_length(way[0], way[1])
+        let cue = center_cue(speed)
+        cue.direction = [way[0]/l, way[1]/l]
+        let track = s.play(centers, 0, cue, 1.0/125.0, 12000000, 200)?
+        assert track.events.len() > 5
+    }
+}
