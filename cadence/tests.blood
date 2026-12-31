@@ -1,0 +1,102 @@
+namespace cadence
+
+test "часові мітки на лівій і правій межах" {
+    let p = [0u64, 3, 7, 8, 14]
+    let (a, b) = window(p, 16, 3, 8)?
+    let (c, d) = window(p, 16, 8, 16)?
+    assert a == 1 && b == 3 && c == b && d == 5
+    let f = [0u64;6]
+    edges(p, 16, 0, 13, 13, mut f)?
+    let duration = [3u64, 4, 1, 6, 2]
+    for i in 0u64..5u64 { assert f[i+1]-f[i] == duration[i] }
+}
+
+test "кожна пара меж збігається з відбором за означенням" {
+    let p = [4u64, 5, 11, 16, 17, 22]
+    for left in 0u64..27u64 {
+        for right in left..27u64 {
+            let out = [99u64;2]
+            assert ffi_window(p, 24, left, right, mut out) == 1
+            let before = 0u64
+            let inside = 0u64
+            for x in p {
+                if x < left { before += 1 }
+                if x >= left && x < right { inside += 1 }
+            }
+            assert out[0] == before && out[1] == before+inside
+        }
+    }
+}
+
+test "нерівні фрагменти мають спільну межу та не гублять відліків" {
+    let p = [41u64, 44, 48, 49, 55]
+    let a = [0u64;6]
+    let b = [0u64;3]
+    let c = [0u64;4]
+    edges(p, 57, 41, 7, 11, mut a)?
+    edges(p[2..5], 57, 41, 7, 11, mut c)?
+    edges(p[0..2], 48, 41, 7, 11, mut b)?
+    let exact = [0u64, 5, 11, 13, 22, 26]
+    for i in 0u64..6u64 {
+        assert a[i] == exact[i]
+        if i <= 2 { assert a[i] == b[i] }
+        if i >= 2 { assert a[i] == c[i-2] }
+    }
+    let sum = 0u64
+    for j in 0u64..5u64 { sum += a[j+1]-a[j] }
+    assert sum == 26
+}
+
+test "повільний годинник допускає порожні проміжки між сусідніми мітками" {
+    let p = [0u64, 1, 2, 3, 4]
+    let out = [99u64;6]
+    for h in 1u32..18u32 {
+        for r in 1u32..18u32 {
+            edges(p, 5, 0, h, r, mut out)?
+            for i in 0u64..6u64 {
+                // Перша ціла мітка не раніше точки i/h за точним перехресним множенням.
+                assert out[i]*h.to_u64() >= i*r.to_u64()
+                if out[i] > 0 { assert (out[i]-1)*h.to_u64() < i*r.to_u64() }
+            }
+        }
+    }
+}
+
+test "межі u64 та u32 без проміжного переповнення" {
+    let last = 18446744073709551615u64
+    let fast = 4294967295u32
+    let x = [last-15, last-2, last-1]
+    let a = [0u64;4]
+    assert ffi_edges(x, last, last-15, fast, fast, mut a) == 1
+    assert a[0] == 0 && a[1] == 13 && a[2] == 14 && a[3] == 15
+    assert ffi_edges(x, last, 0, fast, fast, mut a) == 1
+    assert a[0] == last-15 && a[3] == last
+    let near = [4294967294u64]
+    let b = [0u64;2]
+    assert ffi_edges(near, 4294967295, 0, fast, fast, mut b) == 1
+    assert b[0] == 4294967294 && b[1] == 4294967295
+    // Відокремлена ціла частина ще вміщується, останнє округлення вже ні.
+    let r = [0u64]
+    assert ffi_edges(r, 12297829382473034411u64, 0, 2, 3, mut b) == -8
+    assert b[0] == 4294967294 && b[1] == 4294967295
+}
+
+test "помилковий ввід лишає вихід незмінним" {
+    let a = [73u64;2]
+    let b = [73u64;3]
+    let empty = Vec.filled(0, 0u64)
+    let p = [4u64, 6]
+    assert ffi_window(empty, 7, 1, 4, mut a) == -1
+    assert ffi_window([3u64, 3], 7, 1, 4, mut a) == -2
+    assert ffi_window([4u64, 3], 7, 1, 4, mut a) == -2
+    assert ffi_window(p, 6, 1, 4, mut a) == -3
+    assert ffi_window(p, 7, 4, 1, mut a) == -4
+    assert ffi_window(p, 7, 1, 4, mut b) == -5
+    assert ffi_edges(p, 7, 0, 2, 3, mut a) == -5
+    assert ffi_edges(p, 7, 0, 0, 3, mut b) == -6
+    assert ffi_edges(p, 7, 0, 2, 0, mut b) == -6
+    assert ffi_edges(p, 7, 5, 2, 3, mut b) == -7
+    assert ffi_edges(p, 18446744073709551615u64, 0, 1, 2, mut b) == -8
+    for x in a { assert x == 73 }
+    for x in b { assert x == 73 }
+}
