@@ -1,0 +1,5 @@
+Package {
+    name: "pile"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["pile_*"] }
+}
