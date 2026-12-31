@@ -28,8 +28,10 @@ test "engine: steps that slip, hurry or leap are named, and clean ones are not" 
             (r##"{"clip":"turn"}"##, "", "leap", "models[0].play[0]")
             (r##"{"clip":"turn","keep":true}"##, "", "", "")
             (r##"{"clip":"turn","loop":false}"##, "", "", "")
-            // Only the tip of the scarf leaps here: the joint turns on the spot.
+            // Only the tip of the scarf leaps here: the joint turns on the spot, and a shape has none.
             (r##"{"clip":"wave"}"##, "", "leap", "models[0].play[0]")
+            (r##"{"clip":"perk"}"##, "", "leap", "models[0].play[0]")
+            (r##"{"clip":"perk","loop":false}"##, "", "", "")
             (WALK, corner.replace("EXTRA", "").replace("PAUSE", ""), "sharp_turn", "moves[0]")
             (WALK, corner.replace("EXTRA", "").replace("PAUSE", r##"{"t":2.5,"at":[0,0,1]},"##), "", "")
             (WALK, corner.replace("EXTRA", "\"path\":\"smooth\",").replace("PAUSE", ""), "", "")

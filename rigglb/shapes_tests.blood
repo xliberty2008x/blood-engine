@@ -1,0 +1,112 @@
+/// Morph targets of the triangle from the other tests. Its points are (1,0,0), (4,0,0) and (3,1,0),
+/// and it looks along Z.
+namespace rigglb
+
+/// The file with one target, `target`, and these accessors more. What the BIN holds is used again:
+/// indices 0, 1, 2 at view 2, the vectors (1,0,0) and (1,2,0) at view 5 and (0,0,1) in view 6.
+priv fn shaped(target: str, more: str) -> str {
+    TRIANGLE_DOC.replace("\"indices\":4\n  }]","\"indices\":4,\"targets\":[$target]\n  }]")
+        .replace("\"type\":\"VEC4\"}\n  ]","\"type\":\"VEC4\"}$more\n  ]")
+}
+
+/// Accessor 9: point 2 goes up towards the viewer by one, and the others stay.
+const LIFT: str = r##",{"componentType":5126,"count":3,"type":"VEC3","sparse":{"count":1,"indices":{"bufferView":2,"byteOffset":4,"componentType":5123},"values":{"bufferView":6,"byteOffset":16}}}"##
+
+test "rigglb: a shape names its vertices and what they do, from packed and from sparse rows" {
+    // Every point moves by its own place, so weight 1 doubles the triangle. It stays in its plane.
+    let m=read(triangle_bytes(shaped("{\"POSITION\":0}","").replace("{\"mesh\":0,\"skin\":0}","{\"name\":\"body\",\"mesh\":0,\"skin\":0}")),0)?
+    assert m.shapes.len()==1 && m.shapes[0].name=="body/0" && m.shapes[0].rest==0.0
+    assert m.shapes[0].vertices.len()==3 && m.shapes[0].moves.len()==18
+    for i in 0u64..3 { for j in 0u64..6 { assert m.shapes[0].moves[6*i+j]==(if j<3 { m.vertices[14*i+j] } else { 0.0 }) } }
+    // Two rows in place of the packed ones, and one row over nothing.
+    let some=",{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":2,\"indices\":{\"bufferView\":2,\"byteOffset\":2,\"componentType\":5123},\"values\":{\"bufferView\":5}}}"
+    let s=read(triangle_bytes(shaped("{\"POSITION\":9}",some)),0)?.shapes[0].clone()
+    let places=[1.0f32,0.0,0.0, 1.0,0.0,0.0, 1.0,2.0,0.0]
+    for i in 0u64..3 { for j in 0u64..3 { assert s.moves[6*i+j]==places[3*i+j] } }
+    // The lifted corner tilts the face by 45 degrees, and all three normals with it.
+    let s=read(triangle_bytes(shaped("{\"POSITION\":9}",LIFT)),0)?.shapes[0].clone()
+    assert s.vertices.len()==3
+    for i in 0u64..3 {
+        assert s.moves[6*i]==0.0 && s.moves[6*i+1]==0.0 && s.moves[6*i+2]==(if i==2 { 1.0 } else { 0.0 })
+        assert near(s.moves[6*i+3],0.0) && near(s.moves[6*i+4],-0.70710678) && near(s.moves[6*i+5],-0.29289322)
+    }
+    // Normals that the file brings are taken as they are, and a target without places is one too.
+    let s=read(triangle_bytes(shaped("{\"NORMAL\":9}",LIFT)),0)?.shapes[0].clone()
+    assert s.vertices.len()==1 && s.vertices[0]==2 && s.moves[2]==0.0 && s.moves[5]==1.0
+    // Nothing moves.
+    assert read(triangle_bytes(shaped("{\"POSITION\":9}",",{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}")),0)?.shapes[0].vertices.len()==0
+}
+
+test "rigglb: shapes keep the names and the weights that the file gives them" {
+    let two=shaped("{\"POSITION\":0},{\"POSITION\":9}",LIFT)
+    let named=two.replace("\"targets\":[{\"POSITION\":0},{\"POSITION\":9}]\n  }]","\"targets\":[{\"POSITION\":0},{\"POSITION\":9}]\n  }],\"weights\":[0.25,-2],\"extras\":{\"note\":[1,{}],\"targetNames\":[\"\",\"lift\"]}")
+    let m=read(triangle_bytes(named),0)?
+    assert m.shapes.len()==2 && m.shapes[0].name=="nodes[1]/0" && m.shapes[1].name=="nodes[1]/lift"
+    assert m.shapes[0].rest==0.25 && m.shapes[1].rest==-2.0
+    let m=read(triangle_bytes(named.replace("{\"mesh\":0,\"skin\":0}","{\"mesh\":0,\"skin\":0,\"weights\":[1,3]}")),0)?
+    assert m.shapes[0].rest==1.0 && m.shapes[1].rest==3.0
+    // A clip that says nothing about them leaves them as they are.
+    assert m.clips[0].weights.len()==4 && m.clips[0].weights[2]==1.0 && m.clips[0].weights[3]==3.0
+    // Tools may write any extras.
+    assert read(triangle_bytes(two.replace("\"meshes\":[{","\"meshes\":[{\"extras\":\"text\",")),0)?.shapes[1].name=="nodes[1]/1"
+    assert rejection(triangle_bytes(named.replace("[0.25,-2]","[0.25]")))=="morph"
+}
+
+test "rigglb: a clip gives the shapes their weights, below 0 and above 1 too" {
+    // The times 0, 0.5 and 1, then a weight for each. The joint keeps its two keys at the ends.
+    let more="$LIFT,{\"bufferView\":5,\"componentType\":5126,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":5,\"byteOffset\":12,\"componentType\":5126,\"count\":3,\"type\":\"SCALAR\"}"
+    let doc=shaped("{\"POSITION\":9}",more).replace("{\"input\":6,\"output\":7,\"interpolation\":\"LINEAR\"}","{\"input\":10,\"output\":11}")
+        .replace("\"node\":2,\"path\":\"translation\"","\"node\":1,\"path\":\"weights\"")
+    let keys=[0.0f32,1.0, 0.0,0.5,1.0, 0.0,-1.0,2.5, 0.0,0.0,0.0,1.0, 0.0,0.0,1.0,0.0]
+    let c=read(triangle_with_keys(doc,keys),0)?.clips[0].clone()
+    assert c.times.len()==3 && c.weights.len()==3
+    assert c.weights[0]==0.0 && c.weights[1]==-1.0 && c.weights[2]==2.5
+    // Half of the half turn of joint 1.
+    assert near(c.keys[2*20+15],1.0) && near(c.keys[20+15],0.70710678)
+    // The same the other way round: a weight with two keys, and a clip that moves nothing else.
+    let pair=doc.replace("{\"input\":10,\"output\":11}","{\"input\":6,\"output\":12}").replace("\"count\":3,\"type\":\"SCALAR\"}\n  ]","\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":6,\"byteOffset\":8,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}\n  ]")
+    let c=read(triangle_with_keys(pair,keys),0)?.clips[0].clone()
+    assert c.times.len()==2 && c.weights[0]==0.0 && c.weights[1]==1.0
+    let alone=doc.replace(",\n      {\"sampler\":1,\"target\":{\"node\":0,\"path\":\"rotation\"}}","")
+    let m=read(triangle_with_keys(alone,keys),0)?
+    assert m.clips.len()==1 && m.clips[0].weights[2]==2.5
+    for i in 0u64..m.clips[0].keys.len() { assert m.clips[0].keys[i]==m.rest[i%m.rest.len()] }
+
+    assert rejection(triangle_with_keys(doc.replace("{\"input\":10,\"output\":11}","{\"input\":10,\"output\":11,\"interpolation\":\"STEP\"}"),keys))=="interpolation"
+    assert rejection(triangle_with_keys(doc.replace("{\"input\":10,\"output\":11}","{\"input\":10,\"output\":11,\"interpolation\":\"CUBICSPLINE\"}"),keys))=="interpolation"
+    assert rejection(triangle_with_keys(doc.replace("{\"input\":10,\"output\":11}","{\"input\":6,\"output\":11}"),keys))=="count"
+    assert rejection(triangle_with_keys(doc.replace("\"node\":0,\"path\":\"rotation\"","\"node\":1,\"path\":\"weights\""),keys))=="format"
+    assert rejection(triangle_with_keys(doc.replace("{\"sampler\":1,\"target\":{\"node\":0,\"path\":\"rotation\"}}","{\"sampler\":0,\"target\":{\"node\":1,\"path\":\"weights\"}}"),keys))=="duplicate"
+    keys[7]=std.f32.NAN
+    assert rejection(triangle_with_keys(doc,keys))=="number"
+}
+
+test "rigglb: a shape of a mesh on a joint goes along with the nodes above it" {
+    // The eye stands a quarter turn around Z and is twice as long. Its point 2 moves by (1,2,0):
+    // twice as long (2,2,0), then turned (-2,2,0).
+    let eye="{\"name\":\"eye\",\"mesh\":1,\"translation\":[0,2,0],\"rotation\":[0,0,0.70710678,0.70710678],\"scale\":[2,1,1]}"
+    let row=",{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":2,\"byteOffset\":4,\"componentType\":5123},\"values\":{\"bufferView\":5,\"byteOffset\":12}}}"
+    let doc=hanging("child",eye).replace("\"NORMAL\":1},\"indices\":4}]}]","\"NORMAL\":1},\"indices\":4,\"targets\":[{\"POSITION\":9}]}]}]").replace("\"type\":\"VEC4\"}\n  ]","\"type\":\"VEC4\"}$row\n  ]")
+    let m=read(triangle_bytes(doc),0)?
+    assert m.shapes.len()==1 && m.shapes[0].name=="eye/0"
+    assert m.shapes[0].vertices.len()==1 && m.shapes[0].vertices[0]==5
+    let v=m.shapes[0].moves
+    assert near(v[0],-2.0) && near(v[1],2.0) && v[2]==0.0 && near(v[3],0.0) && near(v[4],0.0) && near(v[5],0.0)
+}
+
+test "rigglb: a broken shape is named" {
+    assert rejection(triangle_bytes(shaped("{\"POSITION\":2}","")))=="morph"
+    assert rejection(triangle_bytes(shaped("{\"POSITION\":7}","")))=="morph"
+    assert rejection(triangle_bytes(shaped("{\"POSITION\":20}","")))=="reference"
+    // Rows that go back (the bytes 1, 0), a row for vertex 128, more rows than vertices, and values
+    // beyond the end of their view.
+    let back=LIFT.replace("\"byteOffset\":4,\"componentType\":5123","\"byteOffset\":2,\"componentType\":5121").replace("\"byteOffset\":16","\"byteOffset\":0")
+    assert rejection(triangle_bytes(shaped("{\"POSITION\":9}",back)))==""
+    assert rejection(triangle_bytes(shaped("{\"POSITION\":9}",back.replace("\"count\":1","\"count\":2"))))=="morph"
+    assert rejection(triangle_bytes(shaped("{\"POSITION\":9}",LIFT.replace("\"bufferView\":2,\"byteOffset\":4,\"componentType\":5123","\"bufferView\":3,\"byteOffset\":2,\"componentType\":5121"))))=="morph"
+    assert rejection(triangle_bytes(shaped("{\"POSITION\":9}",LIFT.replace("\"count\":1","\"count\":4"))))=="morph"
+    assert rejection(triangle_bytes(shaped("{\"POSITION\":9}",LIFT.replace("\"byteOffset\":16","\"byteOffset\":24"))))=="bounds"
+    // One primitive has the target and the other does not.
+    let two=shaped("{\"POSITION\":0}","").replace("\"targets\":[{\"POSITION\":0}]\n  }]","\"targets\":[{\"POSITION\":0}]},{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"indices\":4}]")
+    assert rejection(triangle_bytes(two))=="morph"
+}

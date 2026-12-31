@@ -118,6 +118,33 @@ test "engine: one clip passes into another, and a third into both, without a jum
     }
 }
 
+test "engine: a shape goes into the skin before the joints turn it, and passes from clip to clip" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("shape")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let (_, w, r) = puppet_scene(dir, r##","play":[{"clip":"perk","loop":false},{"clip":"bow","from":2,"start":1,"speed":0,"loop":false},{"clip":"stand","from":4,"blend":0.4}]"##, "")?
+        assert r.ok
+        let scarf = part(w, "p/body/scarf")
+        // 1 cm up at weight 1, 2 cm at weight 2: nothing holds the weight below 1.
+        for (t, up) in [(0.0f64, 0.0f32), (0.25, 0.005), (0.5, 0.01), (1.0, 0.02), (1.9, 0.02)] {
+            w.pose(t)
+            assert stands(w.parts[scarf].mesh.positions[1], 0.0, 0.15 + up, 0.11)
+            assert stands(w.parts[scarf].mesh.positions[0], -0.01, 0.15, 0.05)
+        }
+        // The scarf leans back by 1 in 3 then, and its normal with it.
+        assert w.parts[scarf].mesh.normals[1].sub(bloodshot.v3(0.0, 3.0, -1.0).unit()).length() < 0.03
+        // The hand turns up into ahead. It has two thirds of the tip, so of 2 cm up two thirds go ahead.
+        w.pose(3.0)
+        assert stands(w.parts[scarf].mesh.positions[1], 0.0, 0.11 + 0.02 / 3.0, 0.07 + 0.04 / 3.0)
+        // Halfway into a clip that knows nothing of shapes: half the weight, and the hand turned by 45 degrees.
+        w.pose(4.2)
+        let (slant, up) = (2.0f32 / 3.0 * 0.70710678, 0.01f32)
+        assert stands(w.parts[scarf].mesh.positions[1], 0.0, 0.15 - 0.06 * slant + up * (1.0f32 / 3.0 + slant), 0.05 + 0.06 * (1.0f32 / 3.0 + slant) + up * slant)
+        w.pose(4.4)
+        assert stands(w.parts[scarf].mesh.positions[1], 0.0, 0.15, 0.11)
+    }
+}
+
 /// The puppet between two moments, looked at 240 times a second. First, how far a shoe slips that
 /// stands: a step of a clip and the way ahead have to cancel out. Second, the longest leap of any
 /// point from one look to the next. Third, the share of looks where a shoe stood.

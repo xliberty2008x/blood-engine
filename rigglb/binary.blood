@@ -38,11 +38,16 @@ struct Span { start: u64, stride: u64, count: u64, component: u64, bytes: u64 }
 fn span(doc: Document, index: u64, shape: str, lanes: u64, role: str) -> Span fails { Problem } {
     let at = "accessors[$index]"
     if index>=doc.accessors.len() { fail issue("reference",at,"missing accessor for $role") }
-    let a = doc.accessors[index]
-    let .Some(id) = a.view_id else { fail issue("storage",at,"supply a bufferView") }
-    if id>=doc.views.len() || a.sparse is .Some(_) {
+    if doc.accessors[index].sparse is .Some(_) {
         fail issue("storage",at,"expected a dense accessor with a valid bufferView")
     }
+    dense(doc,doc.accessors[index],shape,lanes,role,at)?
+}
+
+/// The packed part of an accessor, whatever else it has.
+fn dense(doc: Document, a: Accessor, shape: str, lanes: u64, role: str, at: str) -> Span fails { Problem } {
+    let .Some(id) = a.view_id else { fail issue("storage",at,"supply a bufferView") }
+    if id>=doc.views.len() { fail issue("storage",at,"expected a dense accessor with a valid bufferView") }
     let v = doc.views[id]
     let length = doc.buffers[0].size
     if v.buffer!=0 || v.offset>length || v.size>length-v.offset || a.offset>v.size {
@@ -51,8 +56,8 @@ fn span(doc: Document, index: u64, shape: str, lanes: u64, role: str) -> Span fa
     let c = a.component
     let small = c==5121 || c==5123
     let ok = if role=="joints" { small && !a.normalized }
-        else if role=="weights" || role=="uvs" || role=="colors" { (small && a.normalized) || (c==5126 && !a.normalized) }
-        else if role=="indices" { (small || c==5125) && !a.normalized }
+        else if role=="weights" || role=="uvs" || role=="colors" || role=="tension" { (small && a.normalized) || (c==5126 && !a.normalized) }
+        else if role=="indices" || role=="rows" { (small || c==5125) && !a.normalized }
         else { c==5126 && !a.normalized }
     if !ok || a.shape!=shape || a.count==0 {
         fail issue("format",at,"check count, shape ($shape), componentType and normalized for $role")

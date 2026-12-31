@@ -8,6 +8,8 @@ struct Order {
     bridge: Vec<bool>
     /// Nodes between a joint and a mesh that hangs on it. The mesh keeps the place that they give it.
     hung: Vec<bool>
+    /// The first shape of each node and how many it has.
+    shapes: Vec<(u64,u64)>
 }
 
 fn check_key(key: [f32], at: str) fails { Problem } {
@@ -137,5 +139,5 @@ fn skeleton(doc: Document, bin: [u8], skin: u64, mut model: Model) -> Order fail
         }
         if !covered[joint] { fail issue("root","skins[$skin]","select a common ancestor of all joints") }
     }
-    Order { by_node, slot, bridge, hung: Vec.filled(size,false) }
+    Order { by_node, slot, bridge, hung: Vec.filled(size,false), shapes: Vec.filled(size,(0u64,0u64)) }
 }

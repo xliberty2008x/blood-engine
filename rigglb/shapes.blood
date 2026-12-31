@@ -1,0 +1,236 @@
+/// Morph targets: how a mesh changes its form without a joint, and how much of it a clip asks for.
+namespace rigglb
+
+/// Three numbers for each vertex. Rows that a sparse accessor does not name stay as its packed part
+/// has them, or 0 where it has none.
+priv fn changes(doc: Document, b: [u8], index: u64, count: u64) -> Vec<f32> fails { Problem } {
+    let at="accessors[$index]"
+    if index>=doc.accessors.len() { fail issue("reference",at,"missing accessor of a morph target") }
+    let a=doc.accessors[index]
+    if a.count!=count || a.shape!="VEC3" || a.component!=5126 || a.normalized {
+        fail issue("morph",at,"a morph target needs three f32 for each vertex of its primitive")
+    }
+    let out=Vec.filled(3*count,0.0f32)
+    if a.view_id is .Some(_) {
+        let s=dense(doc,a,"VEC3",3,"positions",at)?
+        for i in 0u64..count { for j in 0u64..3 { out[3*i+j]=s.number(b,i,j) } }
+    }
+    if a.sparse is .Some(few) {
+        if few.count==0 || few.count>count { fail issue("morph",at,"check the count of the sparse rows") }
+        let which=dense(doc,Accessor { view_id: .Some(few.indices.view_id), offset: few.indices.offset, component: few.indices.component, shape: "SCALAR", count: few.count, normalized: false, sparse: .None },"SCALAR",1,"rows",at)?
+        let rows=dense(doc,Accessor { view_id: .Some(few.values.view_id), offset: few.values.offset, component: 5126, shape: "VEC3", count: few.count, normalized: false, sparse: .None },"VEC3",3,"rows of values",at)?
+        for i in 0u64..few.count {
+            let k=which.uint(b,i,0)
+            if k>=count || (i>0 && k<=which.uint(b,i-1,0)) { fail issue("morph",at,"sparse rows have to rise and stay within the mesh") }
+            for j in 0u64..3 { out[3*k+j]=rows.number(b,i,j) }
+        }
+    }
+    for x in out { if !std.f32.is_finite(x) { fail issue("number",at,"expected finite changes") } }
+    out
+}
+
+/// What the file calls target `k` of a mesh.
+priv fn called(mesh: Mesh, k: u64) -> str {
+    if mesh.extras is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            if keys[i]=="targetNames" && values[i] is .List { items } && k<items.len() && items[k] is .Str { value } && value!="" { return value.clone() }
+        }
+    }
+    "$k"
+}
+
+/// Read the shapes of node `id`. Its surfaces, vertices and indices begin at `first`.
+fn shapes(doc: Document, bin: [u8], id: u64, seat: Seat, first: (u64,u64,u64), mut model: Model) fails { Problem } {
+    let node=doc.nodes[id]
+    let .Some(which)=node.mesh else { return }
+    let mesh=doc.meshes[which]
+    let n=mesh.primitives[0].targets.len()
+    for j in 0u64..mesh.primitives.len() {
+        if mesh.primitives[j].targets.len()!=n { fail issue("morph","meshes[$which].primitives[$j]","give every primitive of a mesh the same targets") }
+    }
+    if n==0 { return }
+    let own=if node.weights.len()>0 { node.weights.clone() } else { mesh.weights.clone() }
+    if own.len()!=0 && own.len()!=n { fail issue("morph","nodes[$id]","expected one weight for each of the $n morph targets") }
+    let form=Form.of(model,first.1,first.2)
+    for k in 0u64..n {
+        let place: Vec<f32>=[]
+        let turn: Vec<f32>=[]
+        let given=true
+        for j in 0u64..mesh.primitives.len() {
+            let count=model.surfaces[first.0+j].vertices
+            let t=mesh.primitives[j].targets[k]
+            if t.position is .Some(a) { place.append_copy(changes(doc,bin,a,count)?) } else { place.append_copy(Vec.filled(3*count,0.0f32)) }
+            if t.normal is .Some(a) { turn.append_copy(changes(doc,bin,a,count)?) } else { given=false }
+        }
+        if seat is .Joint { m, .. } {
+            place=turned(m,place)
+            // Normals of a mesh on a joint have been through the matrix of its nodes already.
+            given=false
+        }
+        if !given { turn=form.leans(model,place) }
+        let s=Shape { name: "${title(node,id)}/${called(mesh,k)}", rest: if own.len()==n { own[k] } else { 0.0f32 } }
+        if !std.f32.is_finite(s.rest) { fail issue("number","nodes[$id]","expected finite weights") }
+        for i in 0u64..place.len()/3 {
+            let changed=false
+            for j in 3*i..3*i+3 { if place[j]!=0.0f32 || turn[j]!=0.0f32 { changed=true } }
+            if !changed { continue }
+            s.vertices.push((first.1+i).to_u32())
+            for j in 3*i..3*i+3 { s.moves.push(place[j]) }
+            for j in 3*i..3*i+3 { s.moves.push(turn[j]) }
+        }
+        model.shapes.push(s)
+    }
+}
+
+/// Changes of place, taken along by the matrix of the nodes above a mesh.
+priv fn turned(m: [f32;12], v: [f32]) -> Vec<f32> {
+    let out=Vec.filled(v.len(),0.0f32)
+    for i in 0u64..v.len()/3 { for r in 0u64..3 { for c in 0u64..3 { out[3*i+r]+=m[4*r+c]*v[3*i+c] } } }
+    out
+}
+
+/// The faces of one node, with the points of a seam brought together, to see how a surface turns when
+/// its points move.
+priv struct Form {
+    vertex: u64
+    index: u64
+    /// The place that each vertex shares with others.
+    spot: Vec<u32> = []
+    /// The faces around each place, one row after the other, and where each row begins.
+    around: Vec<u32> = []
+    start: Vec<u32> = []
+    /// Twice the area of all faces around a place, as a vector.
+    out: Vec<f64> = []
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Place { x: u32, y: u32, z: u32 }
+
+priv fn Form.of(model: Model, vertex: u64, index: u64) -> Form {
+    let f=Form { vertex, index }
+    let ids: Map<Place,u32>=Map.new()
+    for i in vertex..model.vertices.len()/14 {
+        let v=model.vertices[14*i..14*i+3]
+        let p=Place { x: (v[0]+0.0f32).to_bits(), y: (v[1]+0.0f32).to_bits(), z: (v[2]+0.0f32).to_bits() }
+        if ids.get_cloned(p) is .Some(k) { f.spot.push(k) } else {
+            let k=ids.len().to_u32()
+            ids.insert(p,k)
+            f.spot.push(k)
+        }
+    }
+    let many=Vec.filled(ids.len()+1,0u32)
+    let faces=(model.indices.len()-index)/3
+    for t in 0u64..faces { for k in f.corners(model,t) { many[k+1]+=1 } }
+    for i in 1u64..many.len() { many[i]+=many[i-1] }
+    f.start=many.clone()
+    f.around=Vec.filled(3*faces,0u32)
+    f.out=Vec.filled(3*ids.len(),0.0f64)
+    for t in 0u64..faces {
+        let area=f.area(model,[],t)
+        for k in f.corners(model,t) {
+            f.around[many[k].to_u64()]=t.to_u32()
+            many[k]+=1
+            for j in 0u64..3 { f.out[3*k+j]+=area[j] }
+        }
+    }
+    f
+}
+
+/// The places of the three corners of a face.
+priv fn Form.corners(f: Form, model: Model, face: u64) -> [u64;3] {
+    let at=f.index+3*face
+    [f.spot[model.indices[at].to_u64()-f.vertex].to_u64(), f.spot[model.indices[at+1].to_u64()-f.vertex].to_u64(), f.spot[model.indices[at+2].to_u64()-f.vertex].to_u64()]
+}
+
+/// Twice the area of a face as a vector, with its corners moved by `place` if there is any.
+priv fn Form.area(f: Form, model: Model, place: [f32], face: u64) -> [f64;3] {
+    let p=[0.0f64;9]
+    for c in 0u64..3 {
+        let v=model.indices[f.index+3*face+c].to_u64()
+        for j in 0u64..3 {
+            p[3*c+j]=model.vertices[14*v+j].to_f64()
+            if place.len()>0 { p[3*c+j]+=place[3*(v-f.vertex)+j].to_f64() }
+        }
+    }
+    let (a,b)=([p[3]-p[0],p[4]-p[1],p[5]-p[2]],[p[6]-p[0],p[7]-p[1],p[8]-p[2]])
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+
+/// How the normals change when the vertices move by `place`: each turns as the faces around it turn
+/// together, so a hard edge stays hard and a smooth seam closed.
+priv fn Form.leans(f: Form, model: Model, place: [f32]) -> Vec<f32> {
+    let out=Vec.filled(place.len(),0.0f32)
+    let touched=Vec.filled(f.out.len()/3,false)
+    for i in 0u64..place.len()/3 {
+        if place[3*i]==0.0f32 && place[3*i+1]==0.0f32 && place[3*i+2]==0.0f32 { continue }
+        let k=f.spot[i].to_u64()
+        // A face that moves turns the normals at all of its corners.
+        for r in f.start[k].to_u64()..f.start[k+1].to_u64() { for c in f.corners(model,f.around[r].to_u64()) { touched[c]=true } }
+    }
+    for i in 0u64..place.len()/3 {
+        let k=f.spot[i].to_u64()
+        if !touched[k] { continue }
+        let (a,b)=([f.out[3*k],f.out[3*k+1],f.out[3*k+2]],[0.0f64;3])
+        for r in f.start[k].to_u64()..f.start[k+1].to_u64() {
+            let area=f.area(model,place,f.around[r].to_u64())
+            for j in 0u64..3 { b[j]+=area[j] }
+        }
+        let long=std.f64.sqrt((a[0]*a[0]+a[1]*a[1]+a[2]*a[2])*(b[0]*b[0]+b[1]*b[1]+b[2]*b[2]))
+        if !(long>0.0) { continue }
+        // Turn the normal by the angle from the one direction to the other.
+        let axis=[(a[1]*b[2]-a[2]*b[1])/long,(a[2]*b[0]-a[0]*b[2])/long,(a[0]*b[1]-a[1]*b[0])/long]
+        let cosine=(a[0]*b[0]+a[1]*b[1]+a[2]*b[2])/long
+        if cosine < -0.999 { continue }
+        let at=14*(f.vertex+i)+3
+        let n=[model.vertices[at].to_f64(),model.vertices[at+1].to_f64(),model.vertices[at+2].to_f64()]
+        let along=(axis[0]*n[0]+axis[1]*n[1]+axis[2]*n[2])/(1.0+cosine)
+        let cross=[axis[1]*n[2]-axis[2]*n[1],axis[2]*n[0]-axis[0]*n[2],axis[0]*n[1]-axis[1]*n[0]]
+        for j in 0u64..3 { out[3*i+j]=(n[j]*(cosine-1.0)+cross[j]+axis[j]*along).to_f32() }
+    }
+    out
+}
+
+/// The weights that a clip gives to the shapes of one node.
+struct Tension { times: Span, values: Span, first: u64, many: u64, constant: bool }
+
+/// Read one channel of weights. None: it belongs to a mesh that this skeleton does not carry.
+fn tension(doc: Document, b: [u8], a: Animation, c: Channel, order: Order, at: str) -> Option<Tension> fails { Problem } {
+    let .Some(node)=c.target.node else { return .None }
+    if node>=order.shapes.len() { fail issue("target",at,"unknown animation node") }
+    let (first,many)=order.shapes[node]
+    if many==0 { return .None }
+    if c.sampler>=a.samplers.len() { fail issue("sampler",at,"missing animation sampler") }
+    let s=a.samplers[c.sampler]
+    if s.interpolation!="LINEAR" && s.interpolation!="STEP" { fail issue("interpolation",at,"bake the sampler as LINEAR") }
+    let times=span(doc,s.input,"SCALAR",1,"time")?
+    let values=span(doc,s.output,"SCALAR",1,"tension")?
+    if values.count!=times.count*many { fail issue("count",at,"one weight for each morph target per key time") }
+    // The last digits of STEP are rounding, as with the joints.
+    let (constant,slack)=(true,if s.interpolation=="STEP" { 0.0001f32 } else { 0.0f32 })
+    for i in 0u64..values.count {
+        let x=values.number(b,i,0)
+        if !std.f32.is_finite(x) { fail issue("number",at,"expected finite weights") }
+        if std.f32.abs(x-values.number(b,i%many,0))>slack { constant=false }
+    }
+    if s.interpolation=="STEP" && !constant { fail issue("interpolation",at,"use STEP only for a constant channel") }
+    .Some(Tension { times, values, first, many, constant })
+}
+
+/// Write the weights for the times of the clip. A shape without a channel keeps its own weight.
+fn Clip.tense(mut clip: Clip, b: [u8], given: [Tension], model: Model) {
+    let (rows,n)=(clip.times.len(),model.shapes.len())
+    for _ in 0u64..rows { for s in model.shapes { clip.weights.push(s.rest) } }
+    for g in given {
+        let pair=!g.constant && g.times.count<rows
+        for f in 0u64..rows {
+            // A channel with two keys names only the ends of the clip.
+            let share=if pair && rows>1 { (clip.times[f]-clip.times[0])/(clip.times[rows-1]-clip.times[0]) } else { 0.0f32 }
+            let row=if g.constant || pair { 0u64 } else { f }
+            for k in 0u64..g.many {
+                let x=g.values.number(b,row*g.many+k,0)
+                if pair { x=x*(1.0f32-share)+g.values.number(b,g.many+k,0)*share }
+                clip.weights[f*n+g.first+k]=x
+            }
+        }
+    }
+}
