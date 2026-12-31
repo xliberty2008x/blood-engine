@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 2026-12-31 · feat · [Рівновага мокрого волокна й напрямної](capillary/README.md). [Задача №25](https://github.com/xliberty2008x/blood-engine/issues/25).
+
 - 2026-12-30 · feat · Команда `film` малює [відео зі сцени](docs/agents/engine.md#рух), а з `--frames` лишає й окремі кадри. Кожен такий самий, як намальований окремо. `check --to` проглядає фільм без малювання. [Задача №53](https://github.com/xliberty2008x/blood-engine/issues/53).
 - 2026-12-31 · feat · [Відображення в лаку](live/README.md#відображення-в-лаку): лампа, сусідні кулі й стіл, формулою, без карт і шуму. Краї лампи на гладкому лаку тепер збігаються з еталоном. [Задача №49](https://github.com/xliberty2008x/blood-engine/issues/49).
 - 2026-12-31 · feat · [М’які тіні наживо](live/README.md#мякі-тіні) від прямокутної лампи: кулі й коробки закривають її частково, без карти тіней і шуму. [Задача №48](https://github.com/xliberty2008x/blood-engine/issues/48).
