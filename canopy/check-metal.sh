@@ -129,6 +129,16 @@ kernel void canopyProbe(uint i [[thread_position_in_grid]],
             length+=double(q[j])*q[j];
             aligned+=link*q[j];
         }
+        // Fused arithmetic can leave a spurious tangent even at
+        // the exact antipode. Check the chosen fallback, not just height.
+        if(i%17==0){
+            double x=p[6]/nn,y=p[7]/nn,z=p[8]/nn;
+            bool useX=std::abs(x)<.8;
+            double t[]={useX?0.:-z,useX?z:0.,useX?-y:x};
+            double scale=std::sqrt(.91)/std::hypot(t[0],t[1],t[2]);
+            for(int j=0;j<3;j++)
+                contact=std::max(contact,std::abs(.3*p[6+j]/nn+scale*t[j]-q[j]));
+        }
         double best=h>=.3 ? 1. : h*.3+std::sqrt(.91*std::max(0.,1.-h*h));
         contact=std::max({contact,std::abs(length-1.),std::abs(height-std::max(.3,h)),std::abs(aligned-best)});
     }

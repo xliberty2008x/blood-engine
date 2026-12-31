@@ -18,6 +18,6 @@ inline float3 canopy_slope(float3 v, float3 ref, float3 normal, float crowd, flo
 inline float3 canopy_contact(float3 link, float3 n, float rise) {
     if(dot(link,n)>=rise) return link;
     float3 t=cross(n,cross(link,n));
-    if(dot(t,t)<1.e-16f) t=cross(n,abs(n.x)<.8f ? float3(1,0,0) : float3(0,1,0));
+    if(all(link == -n) || dot(t,t)<1.e-16f) t=cross(n,abs(n.x)<.8f ? float3(1,0,0) : float3(0,1,0));
     return n*rise+normalize(t)*sqrt(max(0.f,1.f-rise*rise));
 }
