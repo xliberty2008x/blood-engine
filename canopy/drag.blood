@@ -1,0 +1,77 @@
+namespace canopy
+
+// Coefficients of a first-order follower of a linearly moving target.
+// A stable small-step expansion avoids subtracting two values near 1.
+fn canopy_terms(r:f64) -> [f64;2] {
+    if r<0.001f64 {
+        let c=r*(0.5f64-r*(1.0f64/6.0f64-r*(1.0f64/24.0f64-r/120.0f64)))
+        return [r*(1.0f64-c),c]
+    }
+    let d=1.0f64-std.f64.exp(-r)
+    [d,1.0f64-d/r]
+}
+
+// Relative displacement of the viscous portion of the bundle.
+// Channel order and units are arbitrary. A periodic track repeats row 0.
+@export("canopy_drag")
+pub fn canopy_drag(base:[f32], stride:u64, dt:f32, tau:f32, periodic:i32, mut out:[f32]) -> i32 {
+    if stride==0 || base.len()!=out.len() || base.len()%stride!=0 || base.len()/stride<2 { return -1 }
+    if !std.f32.is_finite(dt) || !std.f32.is_finite(tau) || dt<=0.0 || tau<=0.0 { return -2 }
+    for v in base { if !std.f32.is_finite(v) { return -2 } }
+    let n=base.len()/stride-1
+    let r=dt.to_f64()/tau.to_f64()
+    let coeff=canopy_terms(r)
+    let d=coeff[0]
+    let c=coeff[1]
+    let a=std.f64.exp(-r)
+    let span=canopy_terms(r*n.to_f64())[0]
+    for k in 0u64..stride {
+        let x0=base[k].to_f64()
+        let offset=0.0f64
+        if periodic!=0 {
+            if base[n*stride+k]!=base[k] { return -3 }
+            // Integrate position relative to the first sample, then solve
+            // the scalar fixed point. No arbitrary number of warm-up turns.
+            let y=0.0f64
+            for i in 0u64..n {
+                let j=i*stride+k
+                y=a*y+(d-c)*(base[j].to_f64()-x0)+c*(base[j+stride].to_f64()-x0)
+            }
+            offset=y/span
+        }
+        for i in 0u64..n {
+            let j=i*stride+k
+            out[j]=offset.to_f32()
+            if !std.f32.is_finite(out[j]) { return -4 }
+            offset=a*offset-(d/r)*(base[j+stride].to_f64()-base[j].to_f64())
+        }
+        let last=if periodic!=0 {out[k]} else {offset.to_f32()}
+        if !std.f32.is_finite(last) { return -4 }
+        out[n*stride+k]=last
+    }
+    1
+}
+
+test "canopy: constant velocity then hold is independent of subdivision" {
+    let a=[0.0f32;3]
+    let b=[0.0f32;5]
+    assert canopy_drag([3.0f32,4.0,4.0],1,0.1,0.1,0,mut a)==1
+    assert canopy_drag([0.0f32,0.5,1.0,1.0,1.0],1,0.05,0.1,0,mut b)==1
+    assert std.f32.abs(a[1]+0.63212056f32)<0.000001
+    assert std.f32.abs(a[2]+0.23254416f32)<0.000001
+    assert a[1]==b[2] && a[2]==b[4]
+}
+
+test "canopy: periodic closure with two independent channels" {
+    let out=[0.0f32;6]
+    let row=[0.0f32,7.0,1.0,7.0,0.0,7.0]
+    assert canopy_drag(row,2,0.1,0.1,1,mut out)==1
+    assert out[0]==out[4] && out[1]==0.0 && out[3]==0.0
+    assert std.f32.abs(out[0]-0.46211716f32)<0.000001 && out[0]==-out[2]
+    assert canopy_drag(row,2,0.00000001,10.0,1,mut out)==1
+    assert std.f32.abs(out[0]-0.5f32)<0.000001
+    assert canopy_drag(row,0,0.1,0.1,0,mut out)==-1
+    assert canopy_drag(row,2,0.1,0.0,0,mut out)==-2
+    row[5]=6.0f32
+    assert canopy_drag(row,2,0.1,0.1,1,mut out)==-3
+}
