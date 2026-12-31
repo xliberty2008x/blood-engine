@@ -44,8 +44,8 @@ static void require(bool ok, NSString *why) {
 // Independently resolve tangent and outward lift in double precision.
 // Unlike the double cross in the package, subtract the projection.
 static double slope(const float *p,int c) {
-    double nn=std::hypot(p[6],p[7],p[8]);
-    double load=std::hypot(p[3],p[4],p[5])*std::sqrt(double(p[9]));
+    double nn=std::hypot(double(p[6]),p[7],p[8]);
+    double load=std::hypot(double(p[3]),p[4],p[5])*std::sqrt(double(p[9]));
     double scale=std::hypot(1.,load);
     double h=0.;
     for(int j=0;j<3;j++)h+=double(p[j])*p[j+6]/nn;
@@ -67,8 +67,11 @@ kernel void canopyProbe(uint i [[thread_position_in_grid]],
                           device const float *rows [[buffer(0)]],
                           device packed_float3 *out [[buffer(1)]]) {
     device const float *p=rows+11*i;
-    out[i]=canopy_slope(float3(p[0],p[1],p[2]),float3(p[3],p[4],p[5]),
+    out[2*i]=canopy_slope(float3(p[0],p[1],p[2]),float3(p[3],p[4],p[5]),
                          float3(p[6],p[7],p[8]),p[9],p[10]);
+    float3 normal=normalize(float3(p[6],p[7],p[8]));
+    float3 link=(i%17==0 ? -normal : normalize(float3(p[0],p[1],p[2])));
+    out[2*i+1]=canopy_contact(link,normal,.3f);
 }
 )MSL";
     auto lib=[gpu newLibraryWithSource:[src stringByAppendingString:[NSString stringWithUTF8String:probe]]
@@ -89,9 +92,9 @@ kernel void canopyProbe(uint i [[thread_position_in_grid]],
     std::vector<float> cpu(n*3,NAN);
     require(canopy_sample(rows.data(),rows.size(),cpu.data(),cpu.size())==1,@"Blood rejected valid rows");
     auto in=[gpu newBufferWithBytes:rows.data() length:rows.size()*sizeof(float) options:MTLResourceStorageModeShared];
-    auto out=[gpu newBufferWithLength:cpu.size()*sizeof(float) options:MTLResourceStorageModeShared];
+    auto out=[gpu newBufferWithLength:2*cpu.size()*sizeof(float) options:MTLResourceStorageModeShared];
     require(in&&out,@"No Metal buffers");
-    std::fill_n(static_cast<float*>(out.contents),cpu.size(),NAN);
+    std::fill_n(static_cast<float*>(out.contents),2*cpu.size(),NAN);
     auto queue=[gpu newCommandQueue];
     auto command=[queue commandBuffer];
     auto encoder=[command computeCommandEncoder];
@@ -107,12 +110,31 @@ kernel void canopyProbe(uint i [[thread_position_in_grid]],
     double error=0,delta=0;
     for(size_t i=0;i<n;i++)for(int j=0;j<3;j++){
         double expected=slope(rows.data()+11*i,j);
-        double a=cpu[3*i+j],b=metal[3*i+j];
+        double a=cpu[3*i+j],b=metal[6*i+j];
         require(std::isfinite(a)&&std::isfinite(b),@"Missing output");
         error=std::max({error,std::abs(a-expected),std::abs(b-expected)});
         delta=std::max(delta,std::abs(a-b));
     }
-    printf("{\"profiles\":3,\"rows\":%zu,\"max_blood_vs_metal\":%.10g,\"max_error\":%.10g}\n",n,delta,error);
+    double contact=0;
+    for(size_t i=0;i<n;i++){
+        auto p=rows.data()+11*i;
+        auto q=metal+6*i+3;
+        double nn=std::hypot(double(p[6]),p[7],p[8]),ll=std::hypot(double(p[0]),p[1],p[2]);
+        double h=0.,height=0.,length=0.,aligned=0.;
+        for(int j=0;j<3;j++){
+            require(std::isfinite(q[j]),@"Missing contact");
+            double normal=p[6+j]/nn,link=(i%17==0 ? -normal : p[j]/ll);
+            h+=link*normal;
+            height+=normal*q[j];
+            length+=double(q[j])*q[j];
+            aligned+=link*q[j];
+        }
+        double best=h>=.3 ? 1. : h*.3+std::sqrt(.91*std::max(0.,1.-h*h));
+        contact=std::max({contact,std::abs(length-1.),std::abs(height-std::max(.3,h)),std::abs(aligned-best)});
+    }
+    if(contact>=1.e-5)fprintf(stderr,"contact error %.12g\n",contact);
+    require(contact<1.e-5,@"Contact changed length, rise or the nearest direction");
+    printf("{\"profiles\":3,\"rows\":%zu,\"max_blood_vs_metal\":%.10g,\"max_error\":%.10g,\"contact_error\":%.10g}\n",n,delta,error,contact);
     require(error<1e-5 && delta<1e-5,@"Unexpected bend");
 } }
 PROBE
