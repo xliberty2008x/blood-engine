@@ -64,8 +64,21 @@ def sample(lib, name, lower, upper, slope):
         areas.append(sum(gaps)/128)
     if err>2e-6 or areas[-1]!=0 or any(a<=b for a,b in zip(areas,areas[1:])):
         raise ValueError((name,err,areas))
+    taper=lib.lidarc_taper
+    taper.argtypes=[ct.c_float]*3
+    taper.restype=ct.c_float
+    factors=[taper(x,.75,.25) for x in xs]
+    for x,k in zip(xs,factors):
+        t=max(0.,(abs(x)-.75)*4)
+        s=10*t**3*(1-t)**2+5*t**4*(1-t)+t**5
+        expect=math.sqrt((1-x*x)/(1-x*x+s/16))
+        if not 0<=k<=1 or abs(k-expect)>1e-7 or (abs(x)<=.75 and k!=1):
+            raise ValueError((name,x,k,expect))
+    narrowed=sum(k*(hi-lo) for k,lo,hi in zip(factors,out[:514:2],out[1:514:2]))/128
+    if not 0<narrowed<areas[0]:
+        raise ValueError((name,narrowed))
     raw=struct.pack("<"+"f"*len(out),*out)
-    return dict(profile=name,pairs=len(out)//2,max_error=err,areas=areas,
+    return dict(profile=name,pairs=len(out)//2,max_error=err,areas=areas,taper_area=narrowed,
                 sha256=hashlib.sha256(raw).hexdigest())
 
 

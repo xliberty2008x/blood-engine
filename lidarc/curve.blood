@@ -146,3 +146,39 @@ test "lidarc: validate all rows and both outputs before writing" {
     assert lidarc_sample(a,b,v,mut out)== -5
     for i in 0u64..4 {assert out[i]==7.0f32}
 }
+
+/// Local multiplier for a finite end slope on either side of a rail.
+/// Inputs are x in [-1,1], start in [0,1) and a nonnegative width.
+/// Zero width bypasses the correction. Invalid inputs return -1.
+@export("lidarc_taper")
+pub fn lidarc_taper(x: f32, start: f32, width: f32) -> f32 {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(start) || !std.f32.is_finite(width) ||
+       std.f32.abs(x)>1.0 || start<0.0 || start>=1.0 || width<0.0 {return -1.0f32}
+    let r=std.f64.abs(x.to_f64())
+    let a=start.to_f64()
+    if width==0.0 || r<=a {return 1.0f32}
+    if r==1.0 {return 0.0f32}
+    let t=(r-a)/(1.0-a)
+    let weight=t*t*t*(10.0+t*(6.0*t-15.0))
+    let q=(1.0-r)*(1.0+r)
+    std.f64.sqrt(q/(q+width.to_f64()*width.to_f64()*weight)).to_f32()
+}
+
+test "lidarc: local taper holds the centre fixed and regularizes the last segment" {
+    let last=1.0f32
+    for i in 0u64..1025 {
+        let x=i.to_f32()/1024.0f32
+        let factor=lidarc_taper(x,0.75f32,0.25f32)
+        assert factor>=0.0 && factor<=last && factor==lidarc_taper(-x,0.75f32,0.25f32)
+        assert lidarc_taper(x,0.75f32,0.0f32)==1.0f32
+        if x<=0.75 {assert factor==1.0f32}
+        last=factor
+    }
+    assert last==0.0f32
+    let x=1.0f32-0.00000095367431640625f32
+    let g=lidarc_gap([0.5f32],x)*lidarc_taper(x,0.75f32,0.25f32)
+    assert std.f32.abs(g/(1.0f32-x)-4.0f32)<0.001
+    assert lidarc_taper(0.5f32,1.0f32,0.1f32)== -1.0f32
+    assert lidarc_taper(0.5f32,0.5f32,-0.1f32)== -1.0f32
+    assert lidarc_taper(1.1f32,0.5f32,0.0f32)== -1.0f32
+}
