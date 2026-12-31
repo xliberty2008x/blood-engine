@@ -29,11 +29,11 @@ priv fn web_shot(table: [f64], pockets: [f64]) -> Option<Shot> {
 @export("balls_shot")
 pub fn ffi_balls_shot(table: [f64], pockets: [f64], centers: [f64], cue: u32, stick: [f64], step: f64,
     mut frames: [f64], mut events: [f64], mut sizes: [u32]) -> u32 {
-    if stick.len() != 7 || sizes.len() != 2 { return 0 }
+    if stick.len() != 8 || sizes.len() != 2 { return 0 }
     let shot = match web_shot(table, pockets) { .Some(s) => s, .None => { return 0 } }
     let hit = Cue {
         speed: stick[0], direction: [stick[1], stick[2]], tip: [stick[3], stick[4]],
-        max_offset: if stick[5] < 0.0 { .None } else { .Some(stick[5]) }, elevation: stick[6]
+        max_offset: if stick[5] < 0.0 { .None } else { .Some(stick[5]) }, elevation: stick[6], grip: stick[7]
     }
     let track = try { shot.play(centers, cue.to_u64(), hit, step, frames.len()/2, events.len()/14)? } catch { e =>
         return if e.code == "frames" || e.code == "events" { 2 } else { 0 }

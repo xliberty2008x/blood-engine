@@ -494,7 +494,10 @@ pub fn Shot.play(s: Shot, centers: [f64], cue_id: u64, cue: Cue, step: f64,
         for j in 0..i { let _ = pair_validate(s.pair, states[j], b)? }
         states.push(b)
     }
-    states[cue_id] = land(s, cue.strike([states[cue_id][0], states[cue_id][1], states[cue_id][2]], s.pair.radius)?)
+    let struck = cue.strike([states[cue_id][0], states[cue_id][1], states[cue_id][2]], s.pair.radius)?
+    // A slip under the centre can lift the ball. Without a bounce there is no flight.
+    if s.bounce == 0.0 && struck[4] > 0.0 { struck[4] = 0.0 }
+    states[cue_id] = rest(s, struck)
     let time = 0.0f64
     let tick = 0.0f64
     while true {
