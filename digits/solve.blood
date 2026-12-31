@@ -95,7 +95,10 @@ pub fn digits_pose(joint:[f32], mut rows:[f32]) -> i32 {
             let b=if i%2==0 {joint[1].to_f64()} else {0.0f64}
             let c=if i%2==0 {joint[2].to_f64()} else {0.0f64}
             let w=sb*(y-b)+cb*(z-c)
-            let q=[(a+cs*(x-a)+ss*w).to_f32(),(b+cb*(y-b)-sb*(z-c)).to_f32(),(c+cs*w-ss*(x-a)).to_f32()]
+            // Do not subtract a remote pivot on the invariant axis.
+            let rx=if spread==0.0 {x} else {a+cs*(x-a)+ss*w}
+            let ry=if bend==0.0 {y} else {b+cb*(y-b)-sb*(z-c)}
+            let q=[rx.to_f32(),ry.to_f32(),(c+cs*w-ss*(x-a)).to_f32()]
             for j in 0u64..3 {
                 if pass==0 {
                     if !std.f32.is_finite(q[j]) {return -4}
@@ -160,4 +163,13 @@ test "digits: validation precedes writes to the mesh" {
     assert digits_pose([0.0f32;4],mut v)== -1
     assert digits_pose([0.0f32,0.0,0.0,0.7853982,0.0],mut v)== -4
     assert v[1]==2.0 && v[2]==3.0 && v[7]==m
+}
+
+test "digits: invariant axes keep unit offsets around remote pivots" {
+    let row=[1.0f32,1.0,1.0,0.0,0.0,1.0]
+    assert digits_pose([1e18f32,0.0,0.0,0.5,0.0],mut row)==1
+    assert row[0]==1.0f32
+    row[1]=1.0f32
+    assert digits_pose([0.0f32,1e18,0.0,0.0,0.5],mut row)==1
+    assert row[1]==1.0f32
 }
