@@ -7,6 +7,17 @@ pub struct SeamProblem {
     pub message: str
 }
 
+// Sum the two largest magnitudes first. When they cancel, the
+// remaining (possibly much smaller) input has not yet been rounded off.
+priv fn seam_sum(a: f64, b: f64, c: f64) -> f64 {
+    let x = std.f64.abs(a)
+    let y = std.f64.abs(b)
+    let z = std.f64.abs(c)
+    if x <= y && x <= z { return (b+c)+a }
+    if y <= z { return (a+c)+b }
+    (a+b)+c
+}
+
 // Orthogonal projection onto lo <= joint <= hi, hi-lo >= width.
 // If the two independent bounds do not suffice, the optimum has
 // hi = lo + width. Minimize on that line, then clip to its feasible part.
@@ -20,14 +31,15 @@ priv fn seam_pair(low: f32, high: f32, joint: f32, width: f32, close: f32) -> [f
     let x = std.num.min(a, s)
     let y = std.num.max(b, s)
     let room = 3.4028234663852886e38
-    let left = std.num.max(-room, s-w)
-    let right = std.num.min(s, room-w)
-    // Subtract width from the larger input first to preserve a small
-    // transverse offset when the other input nearly cancels the width.
-    let sum = if a > b { (a-w)+b } else { (b-w)+a }
-    let edge = std.num.min(right, std.num.max(left, 0.5*sum))
-    let l = if y-x < w { edge } else { x }
-    let h = if y-x < w { std.num.max(s, edge+w) } else { y }
+    let short = seam_sum(y, -x, -w) < 0.0
+    // Round each endpoint separately. Recovering one by adding w to
+    // the other would lose a small offset near the opposite edge.
+    let l = if short {
+        std.num.min(std.num.min(s, room-w), std.num.max(std.num.max(-room, s-w), 0.5*seam_sum(a,b,-w)))
+    } else { x }
+    let h = if short {
+        std.num.min(std.num.min(room, s+w), std.num.max(std.num.max(s, w-room), 0.5*seam_sum(a,b,w)))
+    } else { y }
     let t = close.to_f64()
     // Weighted endpoints preserve a small coordinate at t=0.
     let lo = std.num.min(s, (1.0-t)*l+t*s)
@@ -118,6 +130,18 @@ test "seam: keep finite endpoints at large scales" {
     assert pair[0] == 0.0f32 && pair[1] == big
     let z = seam_pair(-big,big,1.0f32,0.0f32,1.0f32)
     assert z[0] == 1.0f32 && z[1] == 1.0f32
+}
+
+test "seam: cancellation preserves the small opening and the small endpoint" {
+    let big = 1e20f32
+    let a = seam_pair(big,-big,0.0f32,2.0,0.0)
+    assert a[0] == -1.0f32 && a[1] == 1.0f32
+    let b = seam_pair(2.0f32,-big,0.0,big,0.0)
+    assert b[0] == -big && b[1] == 1.0f32
+    let c = seam_pair(-big,-1.0,-2.0,big,0.0)
+    assert c[0] == -big && c[1] == -0.5f32
+    let mirror = seam_pair(big,-2.0,0.0,big,0.0)
+    assert mirror[0] == -1.0f32 && mirror[1] == big
 }
 
 test "seam: report input position and reject the entire batch before writing" {
