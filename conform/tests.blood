@@ -1,0 +1,118 @@
+namespace conform
+
+test "дві однакові цілі на пів радіуса, довільна вісь, повтор і збереження атрибутів" {
+    let sites = [0.0f32,0.0,0.0,1.0,0.01, 0.5,0.0,0.0,1.0,0.01]
+    let work = [0.0f64;6]
+    let axis = [0.0f32,-3.0,4.0]
+    let a = [0.0f32,0.0,0.0,0.0,1.0,0.0,17.0, 0.5,0.0,0.0,0.0,1.0,0.0,23.0, 1.5,0.0,0.0,0.0,2.0,0.0,31.0]
+    let b = a
+    attach(sites, 0.0, 0.0, axis, 0.0, 7, mut work, mut a)?
+    for i in 0u64..2u64 {
+        // Взаємна вага 3/16, отже кожен коефіцієнт дорівнює 16/19 цілі.
+        assert std.f64.abs(work[i]-0.01*16.0/19.0) < 1.0e-9
+        assert std.f32.abs(a[i*7+1]+0.006) < 1.0e-6 && std.f32.abs(a[i*7+2]-0.008) < 1.0e-6
+    }
+    assert a[6] == 17.0 && a[13] == 23.0 && a[20] == 31.0
+    assert a[14] == 1.5 && a[15] == 0.0 && a[16] == 0.0 && a[18] == 2.0
+    assert ffi_apply(sites, work, axis, 0.0, 7, mut b) == 1
+    for k in 0u64..a.len() { assert a[k].to_bits() == b[k].to_bits() }
+}
+
+test "різні радіуси дають несиметричну систему" {
+    let sites = [0.0f32,0.0,0.0,0.5,0.125, 0.5,0.0,0.0,1.0,-0.25]
+    let w = [0.0f64;6]
+    fit(sites, 0.0, 0.0, mut w)?
+    assert w[1] == -0.25 && w[0] == 0.125+0.25*3.0/16.0
+    fit(sites, 0.0, 0.0625, mut w)?
+    assert w[0] == 0.0625 && w[1] == -0.0625
+}
+
+test "збіжні точки потребують регуляризації" {
+    let s = [0.0f32,0.0,0.0,1.0,0.5, 0.0,0.0,0.0,1.0,-0.25]
+    let w = [0.0f64;6]
+    let up = [0.0f32,1.0,0.0]
+    let v = [0.0f32,0.0,0.0,0.0,1.0,0.0]
+    assert ffi_attach(s, 0.0, 0.0, up, 0.0, 6, mut w, mut v) == -5
+    assert v[1] == 0.0
+    attach(s, 0.5, 0.0, up, 0.0, 6, mut w, mut v)?
+    // (2+0,5)(w₁+w₂) = 0,5−0,25
+    assert std.f32.abs(v[1]-0.1) < 1.0e-6
+}
+
+test "зсуви компенсуються, але нахил ненульовий" {
+    let s = [-0.5f32,0.0,0.0,1.0,0.25, 0.5,0.0,0.0,1.0,-0.25]
+    let w = [0.0f64;6]
+    let v = [0.0f32,0.0,0.0,0.0,1.0,0.0]
+    attach(s, 0.0, 0.0, [0.0f32,1.0,0.0], 1.0, 6, mut w, mut v)?
+    assert v[1] == 0.0
+    assert std.f32.abs(v[3]/v[4]-0.625) < 1.0e-6
+}
+
+test "нормаль перпендикулярна двом січним деформованої похилої площини" {
+    let s = [0.05f32,0.1,-0.03,0.8,0.1, 0.3,0.1,0.2,0.6,-0.06]
+    let w = [0.0f64;6]
+    let data = [0.0f32;30]
+    for i in 0u64..5u64 {
+        let x = [0.2f32,0.199,0.201,0.2,0.2]
+        let z = [0.1f32,0.1,0.1,0.099,0.101]
+        data[i*6] = x[i]
+        data[i*6+1] = 0.5*x[i]-0.25*z[i]
+        data[i*6+2] = z[i]
+        data[i*6+3] = -2.0
+        data[i*6+4] = 4.0
+        data[i*6+5] = 1.0
+    }
+    attach(s, 0.02, 0.0, [-1.0f32,2.0,1.0], 0.05, 6, mut w, mut data)?
+    assert std.f32.abs(data[3]*data[3]+data[4]*data[4]+data[5]*data[5]-1.0) < 1.0e-6
+    for i in [6u64,18] {
+        let dot = 0.0f32
+        for k in 0u64..3u64 { dot += data[3+k]*(data[i+6+k]-data[i+k])/0.002 }
+        assert std.f32.abs(dot) < 0.00003
+    }
+}
+
+test "відмова на останній вершині не змінює першу" {
+    let s = [0.0f32,0.0,0.0,1.0,1.0]
+    let up = [0.0f32,1.0,0.0]
+    let data = [0.0f32,0.0,0.0,0.0,1.0,0.0, 0.0,0.5,0.0,0.0,1.0,0.0]
+    assert ffi_apply(s, [1.0f64], up, 0.0, 6, mut data) == -12
+    assert ffi_apply(s, [0.5f64], up, 0.4, 6, mut data) == -12
+    assert data[1] == 0.0 && data[7] == 0.5
+    assert ffi_apply(s, [0.5f64], up, 0.375, 6, mut data) == 1
+    assert data[1] == 0.5 && data[7] == 0.59375
+}
+
+test "неповні записи, хибні параметри та переповнення" {
+    let s = [0.0f32,0.0,0.0,1.0,0.5]
+    let v = [0.0f32,0.0,0.0,1.0,0.0,0.0]
+    let up = [0.0f32,1.0,0.0]
+    let w = [0.0f64;2]
+    let short = [0.0f64;1]
+    let bad = std.f32.from_bits(0x7fc00000u32)
+    assert ffi_attach(up, 0.0, 0.0, up, 0.0, 6, mut w, mut v) == -1
+    assert ffi_attach(s, 0.0, 0.0, up, 0.0, 6, mut short, mut v) == -2
+    assert ffi_attach(s, bad, 0.0, up, 0.0, 6, mut w, mut v) == -3
+    assert ffi_attach(s, 0.0, -1.0, up, 0.0, 6, mut w, mut v) == -4
+    assert ffi_apply(s, [bad.to_f64()], up, 0.0, 6, mut v) == -6
+    assert ffi_apply(s, w, up, 0.0, 0, mut v) == -7
+    assert ffi_apply(s, w, up, bad, 6, mut v) == -8
+    assert ffi_apply(s, w, [0.0f32;3], 0.0, 6, mut v) == -9
+    assert v[1] == 0.0
+    v[1] = bad
+    assert ffi_apply(s, w, up, 0.0, 6, mut v) == -10
+    v[1] = std.f32.MAX
+    v[3] = 0.0
+    assert ffi_apply(s, w, up, 0.0, 6, mut v) == -11
+    v[3] = 1.0
+    s[1] = std.f32.MAX
+    assert ffi_apply(s, [std.f32.MAX.to_f64()], up, 0.0, 6, mut v) == -13
+    assert v[1] == std.f32.MAX
+}
+
+test "велике видовження точно вздовж нормалі зберігає її напрямок" {
+    let s = [0.0f32,0.0,0.0,1.0,1.0]
+    let up = [0.0f32,1.0,0.0]
+    let v = [0.0f32,-0.5,0.0,0.0,1.0,0.0]
+    assert ffi_apply(s, [1.0e20f64], up, 1.0, 6, mut v) == 1
+    assert v[3] == 0.0 && v[4] == 1.0 && v[5] == 0.0
+}

@@ -1,0 +1,93 @@
+namespace conform
+
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+priv fn problem(code: str, at: str, message: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
+}
+
+priv fn validate(sites: [f32]) fails { Problem } {
+    if sites.len()%5 != 0 {
+        fail problem("sites", "sites", "передай точки у форматі x, y, z, радіус, зміщення")
+    }
+    for i in 0u64..sites.len() {
+        if !std.f32.is_finite(sites[i]) || (i%5 == 3 && sites[i] <= 0.0) {
+            fail problem("sites", "sites[$i]", "передай скінченні числа і додатні радіуси")
+        }
+    }
+}
+
+priv fn kernel(t: f64) -> f64 {
+    if t >= 1.0 { return 0.0 }
+    let u = 1.0-t
+    u*u*u*u*(1.0+4.0*t)
+}
+
+/// Перші n чисел work після успіху містять коефіцієнти. Решта є робочою пам'яттю.
+/// Регуляризація безрозмірна. Нульова межа не обмежує величину коефіцієнтів.
+pub fn fit(sites: [f32], smoothing: f32, limit: f32, mut work: [f64]) fails { Problem } {
+    validate(sites)?
+    let n = sites.len()/5
+    if work.len()/(n+1) < n {
+        fail problem("work", "work", "виділи n·(n+1) чисел f64 для n точок")
+    }
+    if !std.f32.is_finite(smoothing) || smoothing < 0.0 {
+        fail problem("smoothing", "smoothing", "вкажи невід’ємну скінченну регуляризацію")
+    }
+    if !std.f32.is_finite(limit) || limit < 0.0 {
+        fail problem("limit", "limit", "вкажи невід’ємну скінченну межу у метрах")
+    }
+    // Рядок i містить вплив кожного центра j на точку i. Радіуси можуть різнитися.
+    for i in 0u64..n {
+        work[i] = sites[5*i+4].to_f64()
+        for j in 0u64..n {
+            let d2 = 0.0f64
+            for k in 0u64..3u64 {
+                let d = sites[5*i+k].to_f64()-sites[5*j+k].to_f64()
+                d2 += d*d
+            }
+            work[n+i*n+j] = kernel(std.f64.sqrt(d2)/sites[5*j+3].to_f64())
+        }
+        work[n+i*n+i] += smoothing.to_f64()
+    }
+    // Несиметрична матриця. Виключення з частковим вибором головного елемента.
+    for i in 0u64..n {
+        let row = i
+        for j in i+1..n {
+            if std.f64.abs(work[n+j*n+i]) > std.f64.abs(work[n+row*n+i]) { row = j }
+        }
+        if std.f64.abs(work[n+row*n+i]) <= 1.0e-12f64*(1.0+smoothing.to_f64()) {
+            fail problem("singular", "sites[$i]", "розділи близькі точки або збільш регуляризацію")
+        }
+        if row != i {
+            let rhs = work[i]
+            work[i] = work[row]
+            work[row] = rhs
+            for k in i..n {
+                let tmp = work[n+i*n+k]
+                work[n+i*n+k] = work[n+row*n+k]
+                work[n+row*n+k] = tmp
+            }
+        }
+        for j in i+1..n {
+            let f = work[n+j*n+i]/work[n+i*n+i]
+            for k in i+1..n { work[n+j*n+k] -= f*work[n+i*n+k] }
+            work[j] -= f*work[i]
+        }
+    }
+    for step in 0u64..n {
+        let i = n-1-step
+        for j in i+1..n { work[i] -= work[n+i*n+j]*work[j] }
+        work[i] = work[i]/work[n+i*n+i]
+        if !std.f64.is_finite(work[i]) {
+            fail problem("range", "sites[$i]", "збільш регуляризацію або зменш зміщення")
+        }
+    }
+    // Обмеження лише після повного розв'язку, інакше змінюється права частина.
+    for i in 0u64..n {
+        if limit > 0.0 { work[i] = std.num.max(-limit.to_f64(), std.num.min(limit.to_f64(), work[i])) }
+        if !std.f32.is_finite(work[i].to_f32()) {
+            fail problem("range", "sites[$i]", "обмеж величину коефіцієнтів")
+        }
+    }
+}
