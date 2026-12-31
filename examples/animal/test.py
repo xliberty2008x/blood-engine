@@ -19,6 +19,7 @@ def run(lib, config, out, *, error=False):
     assert result.returncode == (2 if error else 0), (result.returncode, result.stderr)
     if error:
         assert not result.stdout and result.stderr and b"Traceback" not in result.stderr
+        return result.stderr
     else:
         return json.loads(result.stdout)["profiles"]
 
@@ -234,8 +235,20 @@ def errors(lib, tmp):
         config.write_text(data, encoding="utf-8")
         run(lib, config, out, error=True)
         assert not out.exists(), data
+    # Відмовляємо за реальною геометрією, без порога кута або довжини.
+    for p in (dict(BASE, bend=[0, 0, 10, 0]), dict(BASE, bend=[20, 0, 0, 0]),
+              dict(BASE, shape=[1e12, 0.8, 0.7, 1.25, 0])):
+        config.write_text(json.dumps([BASE, p]), encoding="utf-8")
+        message = run(lib, config, out, error=True)
+        assert b"002.obj" in message and not out.exists(), p
     run(tmp / "missing", HERE / "profiles.json", out, error=True)
     assert not out.exists()
+    valid = [dict(BASE, bend=[12, 0, 0, 0]), dict(BASE, shape=[1e12, 8e11, 7e11, 1.25, 0])]
+    config.write_text(json.dumps(valid), encoding="utf-8")
+    reports = run(lib, config, out)
+    assert len(reports) == len(valid)
+    for i, p in enumerate(valid, 1):
+        inspect(out, p, reports[i-1], i)
 
 
 if __name__ == "__main__":

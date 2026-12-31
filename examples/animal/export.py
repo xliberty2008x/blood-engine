@@ -94,13 +94,32 @@ class Mesh:
         self.lines = [f"mtllib {stem}.mtl"]
         self.colors = {}
         self.vertices = self.faces = 0
+        self.positions, self.normals = [None], [None]
+
+    def begin(self, name):
+        self.part = name
+        self.lines.append("o " + name)
 
     def vertex(self, position, normal):
+        # Перевіряємо саме ті координати й нормалі, які прочитає імпортер.
+        v, vn = xyz(position), xyz(normal)
+        self.positions.append(tuple(map(float, v.split())))
+        self.normals.append(tuple(map(float, vn.split())))
+        self.lines.extend(("v " + v, "vn " + vn))
         self.vertices += 1
-        self.lines.extend(("v " + xyz(position), "vn " + xyz(normal)))
         return self.vertices
 
     def triangle(self, a, b, c):
+        x, y, z = self.positions[a]
+        u, v, w = self.positions[b]
+        i, j, k = self.positions[c]
+        dx, dy, dz = cross((u-x, v-y, w-z), (i-x, j-y, k-z))
+        for index in (a, b, c):
+            nx, ny, nz = self.normals[index]
+            if not dx*nx + dy*ny + dz*nz > 0:
+                raise ValueError(f"Профіль {self.stem}.obj, {self.part}, грань {self.faces+1}: "
+                                 "вироджений або перевернутий трикутник. "
+                                 "Перевірте пропорції осей і вигин пасом.")
         self.lines.append(f"f {a}//{a} {b}//{b} {c}//{c}")
         self.faces += 1
 
@@ -124,7 +143,7 @@ class Mesh:
 def orbit(mesh, api, shape):
     data = api.call("orbit_mesh", shape, 12*SIDES*ROWS, SIDES, ROWS)
     for layer, name in enumerate(("globe", "socket")):
-        mesh.lines.append("o " + name)
+        mesh.begin(name)
         mesh.material((0.12, 0.25, 0.31) if layer == 0 else (0.78, 0.57, 0.36))
         previous = []
         for row in range(ROWS):
@@ -181,7 +200,7 @@ def ribbon(mesh, root, length, tangents, response):
 
 
 def brush(mesh, api, p):
-    mesh.lines.append("o brush")
+    mesh.begin("brush")
     local = api.call("reed_tangents", p["bend"], 3*SEGMENTS)
     strands, rows = [], []
     for i in range(STRANDS):

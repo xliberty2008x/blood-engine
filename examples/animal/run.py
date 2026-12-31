@@ -1,5 +1,6 @@
 """Зібрати три пакети Blood і вивести набір синтетичних 3D-зразків."""
 import argparse
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import shutil
@@ -50,13 +51,15 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--config", type=Path, default=HERE / "profiles.json")
     cli.add_argument("--blood", help="Власний компілятор замість збірки scripts/setup.sh")
-    cli.add_argument("--test", action="store_true", help="Перевірити експорт")
+    cli.add_argument("--test", action="store_true", help="Виконати тести на вбудованих профілях")
     cli.add_argument("--out", type=Path, help="Нова тека для OBJ та MTL")
     cli.add_argument("--lib-out", type=Path, help="Зберегти бібліотеку для повторних викликів")
     args = cli.parse_args()
     if not (args.out or args.test or args.lib_out):
         cli.error("Вкажіть --out, --test або --lib-out")
     for path in (args.out, args.lib_out):
+        if path and not path.parent.is_dir():
+            cli.error(f"Батьківська тека відсутня — {path.parent}")
         if path and os.path.lexists(path):
             cli.error(f"Шлях уже існує — {path}")
     if args.out and args.lib_out and args.out.resolve() == args.lib_out.resolve():
@@ -71,14 +74,17 @@ def main():
             if args.test:
                 sp.run([sys.executable, "-B", HERE / "test.py", "--lib", lib],
                        check=True, stdout=sys.stderr)
-            if args.out:
-                start = perf_counter()
-                sp.run([sys.executable, "-B", HERE / "export.py", "--lib", lib,
-                        "--config", args.config, "--out", args.out], check=True)
-                print(f"Експорт усіх профілів — {perf_counter()-start:.3f} с", file=sys.stderr)
-            if args.lib_out:
-                with lib.open("rb") as src, args.lib_out.open("xb") as dest:
-                    shutil.copyfileobj(src, dest)
+            with ExitStack() as cleanup:
+                if args.lib_out:
+                    with lib.open("rb") as src, args.lib_out.open("xb") as dest:
+                        cleanup.callback(args.lib_out.unlink, missing_ok=True)
+                        shutil.copyfileobj(src, dest)
+                if args.out:
+                    start = perf_counter()
+                    sp.run([sys.executable, "-B", HERE / "export.py", "--lib", lib,
+                            "--config", args.config, "--out", args.out], check=True)
+                    print(f"Експорт усіх профілів — {perf_counter()-start:.3f} с", file=sys.stderr)
+                cleanup.pop_all()
     except (sp.CalledProcessError, OSError) as exc:
         cli.error(str(exc))
 
