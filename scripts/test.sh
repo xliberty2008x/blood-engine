@@ -29,6 +29,9 @@ example() {
     python3 "$REPO/tests/studio/run.py" "$TOOLS/luau/luau" "$out"
 }
 
+# The same shots in Node and in native code, byte for byte.
+balls_web() ( engine_toolchain; PATH="$(dirname "$BLOOD"):$PATH" python3 "$REPO/balls/web_test.py" )
+
 names=() pids=()
 part() { # name command...
   [[ "$1" == *"$only"* ]] || return
@@ -58,6 +61,7 @@ part patches blood_test src/geometry/io/mesh3d_extract_tests.blood src/geometry/
 # macOS denoises with Bloodshot's own code.
 [[ "$MACHINE" == Linux* ]] && part denoiser denoiser
 [[ "$MACHINE" == Linux* ]] && part live-frame "$REPO/live/ci.sh"
+[[ "$MACHINE" == Linux* ]] && part balls-web balls_web
 part example-studio example
 
 ((${#names[@]})) || { echo "no part is called $only" >&2; exit 2; }

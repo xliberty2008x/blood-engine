@@ -1,0 +1,66 @@
+namespace balls
+
+// A whole shot as one flat call for WebAssembly and C. The arrays belong to the caller, see web.md.
+
+priv fn web_shot(table: [f64], pockets: [f64]) -> Option<Shot> {
+    if table.len() != 22 || pockets.len()%6 != 0 { return .None }
+    let shot = Shot {
+        origin: [table[0], table[1]], size: [table[2], table[3]],
+        pair: Pair { radius: table[4], mass: table[5], restitution: table[6],
+            friction: if table[7] < 0.0 { .Alciatore } else { .Constant(table[7]) } },
+        stiffness: table[8],
+        cushion: Cushion { radius: table[4], height: table[9], restitution: table[10], friction: table[11] },
+        gravity: table[12], sliding: table[13], rolling: table[14], spin_decay: table[15],
+        bounce: table[16], hop: table[17],
+        line: if table[20] == 0.0 && table[21] == 0.0 { .None }
+            else { .Some(ShotLine { point: [table[18], table[19]], normal: [table[20], table[21]] }) }
+    }
+    for i in 0..pockets.len()/6 {
+        let p = pockets[6*i..6*i+6]
+        // Rails are 0 to 3. The second is -1 for a pocket in the middle of a rail.
+        if !(p[0] >= 0.0 && p[0] <= 3.0 && p[1] >= -1.0 && p[1] <= 3.0) || p[0] != std.f64.floor(p[0]) || p[1] != std.f64.floor(p[1]) { return .None }
+        let site: PocketSite = if p[1] < 0.0 { .Side(p[0].to_u64(), p[2]) } else { .Corner(p[0].to_u64(), p[1].to_u64()) }
+        shot.pockets.push(Pocket { site: site, width: p[3], depth: p[4], slope: p[5] })
+    }
+    .Some(shot)
+}
+
+/// 1: the whole shot is in frames and events. 2: they are too small for it. 0: the input is wrong.
+@export("balls_shot")
+pub fn ffi_balls_shot(table: [f64], pockets: [f64], centers: [f64], cue: u32, stick: [f64], step: f64,
+    mut frames: [f64], mut events: [f64], mut sizes: [u32]) -> u32 {
+    if stick.len() != 7 || sizes.len() != 2 { return 0 }
+    let shot = match web_shot(table, pockets) { .Some(s) => s, .None => { return 0 } }
+    let hit = Cue {
+        speed: stick[0], direction: [stick[1], stick[2]], tip: [stick[3], stick[4]],
+        max_offset: if stick[5] < 0.0 { .None } else { .Some(stick[5]) }, elevation: stick[6]
+    }
+    let track = try { shot.play(centers, cue.to_u64(), hit, step, frames.len()/2, events.len()/14)? } catch { e =>
+        return if e.code == "frames" || e.code == "events" { 2 } else { 0 }
+    }
+    if track.positions.len() > frames.len()/2 || track.events.len() > events.len()/14 { return 2 }
+    for i in 0..track.positions.len()/3 {
+        for k in 0u64..3 {
+            frames[6*i+k] = track.positions[3*i+k]
+            frames[6*i+3+k] = track.spins[3*i+k]
+        }
+    }
+    for i in 0..track.events.len() {
+        let e = track.events[i]
+        let (kind, a, b): (f64, f64, f64) = match e.kind {
+            .Hit(other) => (0.0, other.to_f64(), 0.0)
+            .Rail(side) => (1.0, side.to_f64(), 0.0)
+            .Cross(way) => (2.0, way.to_f64(), 0.0)
+            .Stop => (3.0, 0.0, 0.0)
+            .Jaw(p, side) => (4.0, p.to_f64(), side.to_f64())
+            .Pocket(p) => (5.0, p.to_f64(), 0.0)
+            .Land => (6.0, 0.0, 0.0)
+            .Off(side) => (7.0, side.to_f64(), 0.0)
+        }
+        for (k, v) in [(0u64, e.time), (1, e.id.to_f64()), (2, kind), (3, a), (4, b)] { events[14*i+k] = v }
+        for k in 0u64..9 { events[14*i+5+k] = e.state[k] }
+    }
+    sizes[0] = track.times.len().to_u32()
+    sizes[1] = track.events.len().to_u32()
+    1
+}

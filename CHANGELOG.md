@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 2026-12-31 · feat · [Удар одним викликом](balls/web.md) для WebAssembly і C: масиви того, хто викликає, без окремого формату. [Задача №30](https://github.com/xliberty2008x/blood-engine/issues/30).
 - 2026-12-31 · feat · [Кулі в повітрі](balls/flight.md): нахил кия, стрибок, масе, удар куль на різній висоті, відскок від борту вгору й виліт за стіл. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
 - 2026-12-30 · feat · Команда `film` малює [відео зі сцени](docs/agents/engine.md#рух), а з `--frames` лишає й окремі кадри. Кожен такий самий, як намальований окремо. `check --to` проглядає фільм без малювання. [Задача №53](https://github.com/xliberty2008x/blood-engine/issues/53).
 - 2026-12-31 · feat · [Відображення в лаку](live/README.md#відображення-в-лаку): лампа, сусідні кулі й стіл, формулою, без карт і шуму. Краї лампи на гладкому лаку тепер збігаються з еталоном. [Задача №49](https://github.com/xliberty2008x/blood-engine/issues/49).
