@@ -2,12 +2,11 @@ namespace rigglb
 
 /// Where the points of a mesh go before the skeleton moves them. A skinned mesh is already there.
 /// A mesh that hangs on a joint, such as an eye, follows that joint alone.
-priv enum Seat { Skin, Joint { index: u64, m: [f32;12] } }
+enum Seat { Skin, Joint { index: u64, m: [f32;12] } }
 
 priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, seat: Seat, at: str, mut model: Model) fails { Problem } {
     let a=p.attributes
     if p.mode!=4 { fail issue("topology",at,"triangulate the mesh") }
-    if p.targets.len()!=0 { fail issue("morph",at,"bake morph targets into the base mesh") }
     if a.more_joints is .Some(_) || a.more_weights is .Some(_) {
         fail issue("influences",at,"reduce to four weights per vertex before export")
     }
@@ -251,6 +250,7 @@ fn geometry(doc: Document, bin: [u8], skin: u64, mut order: Order, mut model: Mo
         if id>=doc.meshes.len() { fail issue("mesh","nodes[$i].mesh","invalid mesh index") }
         let mesh=doc.meshes[id]
         if mesh.primitives.len()==0 { fail issue("mesh","meshes[$id]","no primitives") }
+        let first=(model.surfaces.len(),model.vertices.len()/14,model.indices.len())
         for j in 0u64..mesh.primitives.len() {
             let p=mesh.primitives[j]
             let (vertex,index)=(model.vertices.len()/14,model.indices.len())
@@ -265,6 +265,8 @@ fn geometry(doc: Document, bin: [u8], skin: u64, mut order: Order, mut model: Mo
                 uv: p.attributes.uv.is_some(), color: p.attributes.color.is_some()
             })
         }
+        order.shapes[i]=(model.shapes.len(),mesh.primitives[0].targets.len())
+        shapes(doc,bin,i,seat,first,mut model)?
     }
     if model.indices.len()==0 { fail issue("mesh","skins[$skin]","no triangles reference the selected skin") }
 }

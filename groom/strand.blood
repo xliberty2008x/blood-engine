@@ -1,0 +1,113 @@
+namespace groom
+
+// One strand in a frame with +Y pointing away from its support plane.
+// Each row holds a posed direction (including any lag), then a rest length.
+// Output XYZ knots are relative to the root, including the root at zero.
+// Work in f64 so squaring either extreme of an f32 direction stays finite.
+pub fn strand(clearance: f32, links: [f32], mut knots: [f32]) -> i32 {
+    if links.len()%4!=0 || knots.len()!=3*(links.len()/4+1) { return -1 }
+    if !std.f32.is_finite(clearance) || clearance<0.0f32 { return -2 }
+    let floor = -clearance.to_f64()
+    let x = 0.0
+    let y = 0.0
+    let z = 0.0
+    for i in 0u64..3 { knots[i]=0.0f32 }
+    for i in 0u64..links.len()/4 {
+        let a = 4*i
+        for j in 0u64..4 {
+            if !std.f32.is_finite(links[a+j]) { return -2 }
+        }
+        let dx = links[a].to_f64()
+        let dy = links[a+1].to_f64()
+        let dz = links[a+2].to_f64()
+        let length = links[a+3].to_f64()
+        let horizontal = dx*dx + dz*dz
+        let norm = std.f64.sqrt(horizontal + dy*dy)
+        if length<0.0 || (length>0.0 && norm==0.0) { return -2 }
+        if length>0.0 {
+            let next = y + (dy/norm)*length
+            if next<floor {
+                // Intersect the sphere about the previous knot with the
+                // plane. Preserve azimuth, choosing +X for a vertical ray.
+                let h = std.num.min(length,y-floor)
+                let span = std.f64.sqrt((length-h)*(length+h))
+                if horizontal==0.0 {
+                    x += span
+                } else {
+                    let across = std.f64.sqrt(horizontal)
+                    x += (dx/across)*span
+                    z += (dz/across)*span
+                }
+                y = floor
+            } else {
+                x += (dx/norm)*length
+                y = next
+                z += (dz/norm)*length
+            }
+        }
+        let k = 3*(i+1)
+        knots[k] = x.to_f32()
+        knots[k+1] = y.to_f32()
+        knots[k+2] = z.to_f32()
+        for j in 0u64..3 {
+            if !std.f32.is_finite(knots[k+j]) { return -4 }
+        }
+        if length>0.0 && knots[k]==knots[k-3] && knots[k+1]==knots[k-2] && knots[k+2]==knots[k-1] { return -4 }
+    }
+    1
+}
+
+@export("groom_strand")
+pub fn ffi_strand(clearance: f32, links: [f32], mut knots: [f32]) -> i32 {
+    strand(clearance,links,mut knots)
+}
+
+test "contact keeps length, azimuth and the next free link" {
+    // First link descends from height 6 to 3. Next link of length 5
+    // reaches the plane after a run of 4 in the ratio -3:4.
+    let links = [0.0f32,-3.0f32,4.0f32,5.0f32, -3.0f32,-12.0f32,4.0f32,5.0f32,
+                 0.0f32,1.0f32,0.0f32,2.0f32]
+    let knots = [9.0f32;12]
+    assert strand(6.0f32,links,mut knots)==1
+    let expected = [0.0f32,0.0f32,0.0f32, 0.0f32,-3.0f32,4.0f32,
+                    -2.4f32,-6.0f32,7.2f32, -2.4f32,-4.0f32,7.2f32]
+    for i in 0u64..12 { assert std.f32.abs(knots[i]-expected[i])<0.00001f32 }
+}
+
+test "zero length and vertical contact have deterministic limits" {
+    let links = [0.0f32;8]
+    links[5] = -2.0f32
+    links[7] = 5.0f32
+    let knots = [0.0f32;9]
+    assert strand(3.0f32,links,mut knots)==1
+    assert knots[6]==4.0f32 && knots[7]== -3.0f32 && knots[8]==0.0f32
+    assert strand(0.0f32,links,mut knots)==1
+    assert knots[6]==5.0f32 && knots[7]==0.0f32
+    assert strand(5.0f32,links,mut knots)==1
+    assert knots[6]==0.0f32 && knots[7]== -5.0f32
+}
+
+test "direction scale cannot stretch a strand" {
+    let links = [0.0f32,1.0e-30f32,0.0f32,3.0f32, 0.0f32,0.0f32,1.0e30f32,4.0f32]
+    let knots = [0.0f32;9]
+    assert strand(0.0f32,links,mut knots)==1
+    assert knots[6]==0.0f32 && knots[7]==3.0f32 && knots[8]==4.0f32
+    links[3]=3.0e38f32
+    links[5]=1.0e30f32
+    links[6]=0.0f32
+    assert strand(0.0f32,links,mut knots)==-4
+    links[7]=3.0e38f32
+    assert strand(0.0f32,links,mut knots)==-4
+}
+
+test "strand validates shape, support and guide" {
+    let links = [0.0f32;4]
+    let knots = [0.0f32;6]
+    assert strand(0.0f32,knots,mut links)==-1
+    assert strand(0.0f32,links,mut knots[0..3])==-1
+    assert strand(-1.0f32,links,mut knots)==-2
+    links[3] = -1.0f32
+    assert strand(0.0f32,links,mut knots)==-2
+    links[3] = 1.0f32
+    assert strand(0.0f32,links,mut knots)==-2
+}

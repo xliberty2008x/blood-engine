@@ -127,3 +127,69 @@ test "cue: invalid inputs identify the field and never return nonfinite spin" {
     cue_error(Cue { max_offset: .Some(0.51), ..shot }, 0.5, "limit", "max_offset")
     cue_error(Cue { speed: std.f64.MAX, tip: [0.0, 0.5], ..shot }, 0.5, "overflow", "spin")
 }
+
+priv fn slip_at(share: f64) -> Cue {
+    // A cone of 30 degrees, half a radius.
+    Cue { speed: 2.0, direction: [1.0, 0.0], tip: [share*0.034, 0.0], max_offset: .None, grip: 1.0 / std.f64.sqrt(3.0) }
+}
+
+test "cue: past the cone of friction the tip slips" {
+    let p: [f64; 3] = [0.0, 0.034, 0.0]
+    // Inside the cone nothing changes, bit for bit.
+    for share in [0.0f64, 0.2, 0.4999999] {
+        assert slip_at(share).strike(p, 0.034)? == Cue { grip: 0.0, ..slip_at(share) }.strike(p, 0.034)?
+    }
+    // Tangent law: the ball leaves by the angle of the offset less that of the cone, away from the tip.
+    for row in [[0.55f64, 3.367013], [0.6, 6.869898], [0.8, 23.130102]] {
+        let s = slip_at(row[0]).strike(p, 0.034)?
+        assert std.f64.abs(std.f64.atan2(0.0 - s[5], s[3])*180.0/std.f64.PI - row[1]) < 1e-5
+        assert s[4] == 0.0
+        // The force lies on the edge of the cone: spin of half a radius for the speed that is left.
+        let v = std.f64.sqrt(s[3]*s[3] + s[5]*s[5])
+        assert std.f64.abs(s[7]*0.4*0.034/v - 0.5) < 1e-12
+        assert v < 2.0
+    }
+    // No jump at the edge of the cone.
+    let a = slip_at(0.5 - 1e-9).strike(p, 0.034)?
+    let b = slip_at(0.5 + 1e-9).strike(p, 0.034)?
+    for i in 3u64..9 { assert std.f64.abs(a[i] - b[i]) < 1e-5 }
+    cue_error(Cue { grip: -0.1, ..slip_at(0.0) }, 0.034, "grip", "grip")
+}
+
+test "cue: a slip keeps the moment of its impulse at any tilt" {
+    let r = 0.034
+    for elevation in [0.0f64, 0.4, 1.2] {
+        for tip in [[0.02f64, 0.012], [-0.021, -0.01], [0.0, -0.025], [0.022, 0.0]] {
+            let c = Cue { speed: 3.0, direction: [0.6, -0.8], tip, max_offset: .None, elevation, grip: 0.5 }
+            let s = c.strike([0.0, r, 0.0], r)?
+            let (sin, cos) = std.f64.sin_cos(elevation)
+            let d = [0.6f64*cos, 0.0 - sin, -0.8*cos]
+            let right = [0.8f64, 0.0, 0.6]
+            let up = [0.6f64*sin, cos, -0.8*sin]
+            let depth = std.f64.sqrt(r*r - tip[0]*tip[0] - tip[1]*tip[1])
+            let arm: [f64; 3] = [0.0, 0.0, 0.0]
+            for i in 0u64..3 { arm[i] = tip[0]*right[i] + tip[1]*up[i] - depth*d[i] }
+            // Iω = r × J with J = m v.
+            let k = 2.5/(r*r)
+            assert std.f64.abs(s[6] - k*(arm[1]*s[5] - arm[2]*s[4])) < 1e-9
+            assert std.f64.abs(s[7] - k*(arm[2]*s[3] - arm[0]*s[5])) < 1e-9
+            assert std.f64.abs(s[8] - k*(arm[0]*s[4] - arm[1]*s[3])) < 1e-9
+        }
+    }
+}
+
+test "cue: a slip under the centre lifts the ball only where flight is on" {
+    let table = Shot {
+        origin: [0.0, 0.0], size: [3.0, 1.5],
+        pair: Pair { radius: 0.03, mass: 0.17, restitution: 0.95, friction: .Alciatore },
+        cushion: Cushion { radius: 0.03, height: 0.008, restitution: 0.75, friction: 0.2 },
+        gravity: 9.81, sliding: 0.2, rolling: 0.01, spin_decay: 10.0, line: .None, bounce: 0.6
+    }
+    let low = Cue { speed: 4.0, direction: [1.0, 0.0], tip: [0.0, -0.021], max_offset: .None, grip: 0.577 }
+    let air = table.play([0.5, 0.03, 0.75], 0, low, 0.01)?
+    let flat = Shot { bounce: 0.0, ..table }.play([0.5, 0.03, 0.75], 0, low, 0.01)?
+    let top = 0.0f64
+    for i in 0..air.times.len() { top = std.num.max(top, air.positions[3*i+1]) }
+    assert top > 0.035
+    for i in 0..flat.times.len() { assert flat.positions[3*i+1] == 0.03 }
+}

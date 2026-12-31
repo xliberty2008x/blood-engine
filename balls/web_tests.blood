@@ -1,0 +1,61 @@
+namespace balls
+
+// 0..3 origin and size, 4..8 pair, 9..11 cushion, 12..15 cloth, 16..17 flight, 18..21 line.
+priv fn web_table() -> [f64; 22] {
+    [0.0, 0.0, 3.0, 1.5, 0.03, 0.17, 0.95, -1.0, 5e8, 0.008, 0.75, 0.2, 9.81, 0.2, 0.01, 10.0, 0.6, 0.1, 1.5, 0.0, 1.0, 0.0]
+}
+
+priv fn web_centers() -> [f64; 9] { [0.8, 0.03, 0.75, 1.8, 0.03, 0.74, 2.4, 0.03, 0.4] }
+
+test "the flat call returns every number of the shot" {
+    let table = web_table()
+    let pockets: [f64; 12] = [0.0, 2.0, 0.0, 0.074, 0.035, -0.05, 3.0, -1.0, 1.5, 0.083, 0.028, 0.0]
+    let shot = match web_shot(table, pockets) { .Some(s) => s, .None => { assert false; return } }
+    assert shot.pockets.len() == 2
+    assert shot.pockets[0].site is .Corner(0, 2)
+    assert shot.pockets[1].site is .Side(3, _)
+    let stick: [f64; 8] = [4.0, 1.0, 0.02, 0.004, 0.002, -1.0, 0.3, 0.1]
+    let cue = Cue { speed: 4.0, direction: [1.0, 0.02], tip: [0.004, 0.002], max_offset: .None, elevation: 0.3, grip: 0.1 }
+    let track = shot.play(web_centers(), 0, cue, 0.02)?
+    let frames = Vec.filled(track.positions.len()*2, 0.0f64)
+    let events = Vec.filled(track.events.len()*14, 0.0f64)
+    let sizes: [u32; 2] = [0, 0]
+    assert ffi_balls_shot(table, pockets, web_centers(), 0, stick, 0.02, mut frames, mut events, mut sizes) == 1
+    assert sizes[0].to_u64() == track.times.len()
+    assert sizes[1].to_u64() == track.events.len()
+    for i in 0..track.positions.len() {
+        assert frames[i/3*6 + i%3] == track.positions[i]
+        assert frames[i/3*6 + 3 + i%3] == track.spins[i]
+    }
+    let seen = [false, false, false, false, false, false, false, false]
+    for i in 0..track.events.len() {
+        let e = track.events[i]
+        assert events[14*i] == e.time
+        assert events[14*i+1] == e.id.to_f64()
+        for k in 0u64..9 { assert events[14*i+5+k] == e.state[k] }
+        let kind: u64 = match e.kind { .Hit(_) => 0, .Rail(_) => 1, .Cross(_) => 2, .Stop => 3, .Jaw(_, _) => 4, .Pocket(_) => 5, .Land => 6, .Off(_) => 7 }
+        assert events[14*i+2] == kind.to_f64()
+        seen[kind] = true
+    }
+    assert seen[0] && seen[1] && seen[2] && seen[3] && seen[6]
+    // One number short in either array is said, not cut.
+    assert ffi_balls_shot(table, pockets, web_centers(), 0, stick, 0.02, mut frames[0..frames.len()-1], mut events, mut sizes) == 2
+    assert ffi_balls_shot(table, pockets, web_centers(), 0, stick, 0.02, mut frames, mut events[0..events.len()-1], mut sizes) == 2
+}
+
+test "the flat call refuses a wrong description" {
+    let frames = Vec.filled(60000, 0.0f64)
+    let events = Vec.filled(1400, 0.0f64)
+    let sizes: [u32; 2] = [0, 0]
+    let none: [f64; 0] = []
+    let stick: [f64; 8] = [1.0, 1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0]
+    let table = web_table()
+    assert ffi_balls_shot(table, none, web_centers(), 0, stick, 0.1, mut frames, mut events, mut sizes) == 1
+    assert ffi_balls_shot(table[0..21], none, web_centers(), 0, stick, 0.1, mut frames, mut events, mut sizes) == 0
+    assert ffi_balls_shot(table, none, web_centers(), 3, stick, 0.1, mut frames, mut events, mut sizes) == 0
+    assert ffi_balls_shot(table, none, web_centers(), 0, stick[0..7], 0.1, mut frames, mut events, mut sizes) == 0
+    for bad in [[4.0f64, -1.0], [0.5, -1.0], [0.0, 4.0], [std.f64.NAN, 2.0]] {
+        let pocket: [f64; 6] = [bad[0], bad[1], 1.5, 0.083, 0.028, 0.0]
+        assert ffi_balls_shot(table, pocket, web_centers(), 0, stick, 0.1, mut frames, mut events, mut sizes) == 0
+    }
+}

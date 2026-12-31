@@ -1,0 +1,230 @@
+namespace balls
+
+priv fn hall(r: f64) -> Shot {
+    Shot {
+        origin: [-60.0, -60.0], size: [120.0, 120.0],
+        pair: Pair { radius: r, mass: 0.281, restitution: 0.95, friction: .Alciatore },
+        cushion: Cushion { radius: r, height: 0.008, restitution: 0.85, friction: 0.14 },
+        gravity: 9.80665, sliding: 0.2, rolling: 0.01, spin_decay: 10.0, line: .None,
+        bounce: 0.6, hop: 0.2
+    }
+}
+
+priv fn felt(r: f64) -> Shot { Shot { origin: [0.0, 0.0], size: [3.5, 1.75], ..hall(r) } }
+
+priv fn raised(speed: f64, tip: [f64; 2], degrees: f64) -> Cue {
+    Cue { speed, direction: [1.0, 0.0], tip, max_offset: .None, elevation: degrees*std.f64.PI/180.0 }
+}
+
+priv fn near(a: f64, b: f64, error: f64) { assert std.f64.abs(a-b) <= error }
+
+priv fn energy(s: Shot, b: [f64; 9]) -> f64 {
+    let r = s.pair.radius
+    0.5*(b[3]*b[3]+b[4]*b[4]+b[5]*b[5]) + 0.2*r*r*(b[6]*b[6]+b[7]*b[7]+b[8]*b[8]) + s.gravity*(b[1]-r)
+}
+
+// Alciatore, TP B.10: a draw shot with the tip half a radius low, 11.194 mph,
+// friction 0.2, restitution 0.6. After every bounce: distance to the next one
+// in feet, speed in mph, spin in turns per second, angle in degrees.
+priv fn check_hops(degrees: f64, rows: [[f64; 4]]) fails { Problem } {
+    let r = 0.028575f64
+    let s = hall(r)
+    let track = s.play([0.0, r, 0.0], 0, raised(11.194*0.44704, [0.0, -0.5*r], degrees), 0.01)?
+    let from = 0.0f64
+    let k = 0u64
+    for e in track.events {
+        if e.kind != .Land || k >= rows.len() { continue }
+        let want = rows[k]
+        let v = std.f64.sqrt(e.state[3]*e.state[3] + e.state[4]*e.state[4])
+        near((e.state[0]-from)/0.3048, want[0], 0.002)
+        near(v/0.44704, want[1], 0.002)
+        near(e.state[8]/(2.0*std.f64.PI), want[2], 0.003)
+        near(-e.state[4]/e.state[3], std.f64.tan(want[3]*std.f64.PI/180.0), 0.00002)
+        from = e.state[0]
+        k += 1
+    }
+    assert k == rows.len()
+}
+
+test "air: bounces of a raised draw shot match the published table" {
+    check_hops(5.0, [[0.848, 10.855, 32.897, 3.091], [0.500, 10.658, 31.731, 1.889], [0.297, 10.542, 31.031, 1.145]])?
+    check_hops(12.0, [[1.906, 10.300, 30.205, 7.792], [1.093, 9.794, 27.423, 4.908]])?
+}
+
+// Coriolis: a ball struck at depth b below and a beside the centre by a cue raised
+// by φ ends in tan θ = a sin φ/(R cos φ − b), whatever the friction. Alciatore, TP A.19.
+test "air: the final direction of a curved shot is the one of Coriolis" {
+    let r = 0.034f64
+    for (degrees, side, low) in [(3.0f64, 0.354f64, -0.354f64), (4.0, 0.354, 0.354), (30.0, 0.25, 0.0), (45.0, 0.25, 0.25), (45.0, -0.25, 0.25), (70.0, 0.3, 0.1)] {
+        let angle = degrees*std.f64.PI/180.0
+        let (sin, cos) = std.f64.sin_cos(angle)
+        for bounce in [0.0f64, 0.6] {
+            let s = Shot { bounce, ..hall(r) }
+            let track = s.play([0.0, r, 0.0], 0, raised(2.0, [side*r, -low*r], degrees), 0.05)?
+            let n = track.times.len()
+            let a = 3*(n-2)
+            let b = 3*(n-6)
+            let x = track.positions[a]-track.positions[b]
+            let z = track.positions[a+2]-track.positions[b+2]
+            near(z*(cos-low), x*side*sin, 1e-6*pair_length(x, z))
+            assert x > 0.0 && z*side > 0.0
+        }
+    }
+}
+
+test "air: zero bounce and a level cue keep the old shot bit for bit" {
+    let r = 0.034f64
+    let old = Shot { bounce: 0.0, hop: 0.0, ..felt(r) }
+    let c: [f64; 9] = [0.8, r, 0.8, 1.9, r, 0.83, 2.4, r, 0.5]
+    let level = raised(5.0, [0.005, -0.006], 0.0)
+    let a = old.play(c, 0, level, 0.02)?
+    let b = old.play(c, 0, Cue { speed: 5.0, direction: [1.0, 0.0], tip: [0.005, -0.006], max_offset: .None }, 0.02)?
+    same_events(a.events, b.events)
+    for i in 0..a.positions.len()/3 { assert a.positions[3*i+1] == r }
+}
+
+test "air: a jump shot clears a ball that the level one hits" {
+    let r = 0.034f64
+    let s = felt(r)
+    let c: [f64; 6] = [0.6, r, 0.875, 1.0, r, 0.875]
+    let level = s.play(c, 0, raised(4.0, [0.0, 0.0], 0.0), 0.01)?
+    assert level.events[0].kind == .Hit(1)
+    let jump = s.play(c, 0, raised(5.0, [0.0, 0.0], 45.0), 0.01)?
+    assert jump.events[0].kind == .Land && jump.events[0].state[0] > 1.0 + 2.0*r
+    // Height from the bounce alone, v² sin² φ e²/2g.
+    let top = 0.0f64
+    for i in 0..jump.times.len() { top = std.num.max(top, jump.positions[6*i+1]) }
+    near(top - r, 0.36*12.5/(2.0*s.gravity), 0.002)
+}
+
+test "air: a jump is the parabola of the bounce" {
+    let r = 0.034f64
+    let s = Shot { bounce: 0.5, gravity: 9.81, ..hall(r) }
+    let track = s.play([0.0, r, 0.0], 0, raised(4.0, [0.0, 0.0], 45.0), 1.0)?
+    let up = 4.0*std.f64.sin(0.25*std.f64.PI)*0.5
+    // Coulomb's 0.2 × 1.5 v sin φ is more than the slip needs, so the ball leaves rolling.
+    let along = 4.0*std.f64.cos(0.25*std.f64.PI)*5.0/7.0
+    let e = track.events[0]
+    assert e.kind == .Land
+    near(e.time, 2.0*up/9.81, 1e-9)
+    near(e.state[0], along*2.0*up/9.81, 1e-9)
+    // The same shot meets a ball whose side it just reaches, never one it clears.
+    let far = e.state[0] + r
+    let c: [f64; 6] = [0.0, r, 0.0, far, r, 0.0]
+    let hit = s.play(c, 0, raised(4.0, [0.0, 0.0], 45.0), 1.0)?
+    assert hit.events[0].kind == .Hit(1) && hit.events[0].time < e.time
+    let t = hit.events[0].time
+    let y = up*t - 4.905*t*t
+    let x = far - along*t
+    near(pair_length(x, y), 2.0*r, 1e-9)
+}
+
+test "air: frames carry the spin of the same instant" {
+    let r = 0.034f64
+    let s = felt(r)
+    let track = s.play([1.0, r, 0.8], 0, raised(3.0, [0.2*r, 0.1*r], 30.0), 0.01)?
+    assert track.spins.len() == track.positions.len()
+    let first = land(s, raised(3.0, [0.2*r, 0.1*r], 30.0).strike([1.0, r, 0.8], r)?)
+    for k in 0u64..3 { assert track.spins[k] == first[6+k] }
+    // At the end of the slide it rolls: v = (−Rωz, Rωx).
+    let n = track.times.len() - 20
+    near(-r*track.spins[3*n+2], (track.positions[3*n+3]-track.positions[3*n-3])/0.02, 1e-9)
+}
+
+test "air: mirrored side gives the mirrored curve" {
+    let r = 0.034f64
+    let s = hall(r)
+    let a = s.play([0.0, r, 0.0], 0, raised(3.0, [0.3*r, -0.1*r], 60.0), 0.05)?
+    let b = s.play([0.0, r, 0.0], 0, raised(3.0, [-0.3*r, -0.1*r], 60.0), 0.05)?
+    assert a.positions.len() == b.positions.len()
+    for i in 0..a.times.len() {
+        near(a.positions[3*i], b.positions[3*i], 1e-12)
+        near(a.positions[3*i+2], -b.positions[3*i+2], 1e-12)
+    }
+}
+
+test "air: a dropped ball against another keeps momentum and loses energy" {
+    let p = Pair { radius: 0.034, mass: 0.281, restitution: 0.95, friction: .Constant(0.05) }
+    let d = 0.068/std.f64.sqrt(3.0)
+    let a: [f64; 9] = [0.0, 0.034+d, 0.0, 2.0, -1.0, 0.5, 10.0, -30.0, 5.0]
+    let b: [f64; 9] = [d, 0.034, d, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let (x, y, impulse) = strike_air(p, a, b)
+    assert impulse > 0.0
+    let s = hall(0.034)
+    for k in 3u64..6 { near(x[k]+y[k], a[k]+b[k], 1e-13) }
+    assert energy(s, x)+energy(s, y) < energy(s, a)+energy(s, b)
+    // Normal restitution along the line of centres.
+    let before = (a[3]-b[3]) - (a[4]-b[4]) + (a[5]-b[5])
+    let after = (x[3]-y[3]) - (x[4]-y[4]) + (x[5]-y[5])
+    near(after, -0.95*before, 1e-12)
+}
+
+test "air: hard shots hop off the rail, soft ones stay down" {
+    let r = 0.034f64
+    let s = felt(r)
+    let tops: Vec<f64> = []
+    for speed in [1.0f64, 4.0, 8.0] {
+        let track = s.play([2.5, r, 0.875], 0, raised(speed, [0.0, 0.0], 0.0), 0.002)?
+        let top = 0.0f64
+        for i in 0..track.times.len() { top = std.num.max(top, track.positions[3*i+1]-r) }
+        tops.push(top)
+    }
+    assert tops[0] == 0.0 && tops[1] < tops[2]
+    assert tops[2] > 0.002 && tops[2] < 0.03
+}
+
+test "air: a flying ball meets the nose from above or leaves the table" {
+    let r = 0.034f64
+    let s = felt(r)
+    // Steep and hard, close to the rail: over the nose.
+    let out = s.play([3.1, r, 0.875], 0, raised(6.0, [0.0, 0.0], 40.0), 0.01)?
+    assert out.events[out.events.len()-1].kind == .Off(1)
+    assert out.pocketed_at[0] is .Some(_)
+    // A centre slightly above the nose is thrown up, slightly below it down.
+    for (high, sign) in [(0.010f64, 1.0f64), (-0.004, -1.0)] {
+        let h = nose(s)+high
+        let reach = std.f64.sqrt(r*r-high*high)
+        let b: [f64; 9] = [3.5-reach, h, 0.8, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let e = rail_air(s, b, [-1.0, 0.0], reach)
+        assert e[3] < 0.0 && e[4]*sign > 0.0
+        assert energy(s, e) < energy(s, b)
+    }
+}
+
+// Nothing may gain energy, fall through the cloth or stay inside another ball.
+test "air: five hundred raised shots into a rack end at rest" {
+    let r = 0.034f64
+    let s = felt(r)
+    s.stiffness = 5.7e8
+    for (x, z) in [(0u64, 2u64), (1, 2), (0, 3), (1, 3)] { s.pockets.push(Pocket { site: .Corner(x, z), width: 0.074, depth: 0.0055, slope: 0.0 }) }
+    for z in [2u64, 3] { s.pockets.push(Pocket { site: .Side(z, 1.75), width: 0.083, depth: 0.0005, slope: 0.0 }) }
+    let c: Vec<f64> = [0.7, r, 0.875]
+    for i in 0u64..5 { for j in 0..i+1 {
+        c.push(2.625+i.to_f64()*0.0681*0.8660254037844386)
+        c.push(r)
+        c.push(0.875+(j.to_f64()-0.5*i.to_f64())*0.0681)
+    } }
+    let off = 0u64
+    for n in 0u64..500 {
+        let q = n.to_f64()
+        let a = 0.13*std.f64.sin(q*1.7)
+        let cue = Cue { speed: 2.0+7.0*std.f64.abs(std.f64.sin(q*0.61)), direction: [std.f64.cos(a), std.f64.sin(a)],
+                        tip: [0.4*r*std.f64.sin(q*2.3), 0.4*r*std.f64.cos(q*3.1)], max_offset: .None,
+                        elevation: 1.3*std.f64.abs(std.f64.sin(q*0.37)) }
+        let track = s.play(c, 0, cue, 0.05)?
+        for i in 0..track.positions.len()/3 { assert track.positions[3*i+1] >= r - 1e-9 }
+        for e in track.events {
+            assert energy(s, e.state) <= 0.5*cue.speed*cue.speed*2.0
+            if e.kind is .Off(_) { off += 1 }
+        }
+        let last = track.times.len()-1
+        for i in 0u64..16 { for j in 0..i {
+            if track.pocketed_at[i] is .Some(_) || track.pocketed_at[j] is .Some(_) { continue }
+            let p = 48*last+3*i
+            let q = 48*last+3*j
+            assert track.positions[p+1] == r
+            assert pair_length(track.positions[p]-track.positions[q], track.positions[p+2]-track.positions[q+2]) >= 2.0*r-1e-7
+        } }
+    }
+    assert off > 0
+}

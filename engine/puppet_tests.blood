@@ -8,7 +8,7 @@ priv struct Bag { bin: Vec<u8> = [], views: Vec<str> = [], accessors: Vec<str> =
 priv fn Bag.view(mut b: Bag, count: u64, component: u64, shape: str, bytes: u64) -> u64 {
     b.accessors.push("{\"bufferView\":${b.views.len()},\"componentType\":$component,\"count\":$count,\"type\":\"$shape\"}")
     b.views.push("{\"buffer\":0,\"byteOffset\":${b.bin.len()},\"byteLength\":$bytes}")
-    b.views.len() - 1
+    b.accessors.len() - 1
 }
 
 priv fn Bag.put(mut b: Bag, shape: str, lanes: u64, values: [f32]) -> u64 {
@@ -38,13 +38,21 @@ priv fn Bag.surface(mut b: Bag, m: bloodshot.Mesh3D, held: [(u16, f32)], materia
     "{\"attributes\":{$list},\"indices\":$indices,\"material\":$material}"
 }
 
+/// The same primitive with a morph target. It moves the corners by `moves`, or none of `count`.
+priv fn Bag.target(mut b: Bag, primitive: str, count: u64, moves: [f32]) -> str {
+    let id = if moves.len() > 0 { b.put("VEC3", 3, moves) } else {
+        b.accessors.push("{\"componentType\":5126,\"count\":$count,\"type\":\"VEC3\"}")
+        b.accessors.len() - 1
+    }
+    "${primitive[0..primitive.len() - 1]},\"targets\":[{\"POSITION\":$id}]}"
+}
+
 /// A clip from rows of a joint, what changes, and its values at `times`.
 priv fn Bag.clip(mut b: Bag, name: str, times: [f32], rows: [(u64, str, Vec<f32>)]) -> str {
     let input = b.put("SCALAR", 1, times)
     let (channels, samplers): (Vec<str>, Vec<str>) = ([], [])
     for row in rows {
-        let turns = row.1 == "rotation"
-        let output = if turns { b.put("VEC4", 4, row.2) } else { b.put("VEC3", 3, row.2) }
+        let output = if row.1 == "rotation" { b.put("VEC4", 4, row.2) } else if row.1 == "weights" { b.put("SCALAR", 1, row.2) } else { b.put("VEC3", 3, row.2) }
         channels.push("{\"sampler\":${samplers.len()},\"target\":{\"node\":${row.0},\"path\":\"${row.1}\"}}")
         samplers.push("{\"input\":$input,\"output\":$output}")
     }
@@ -68,6 +76,9 @@ const HALF: f32 = 0.70710678
 /// and up again, then 10 cm in 0.4 s. turn: a quarter turn to its left and 10 cm to that side in
 /// 0.5 s. reel: the same quarter turn on the spot while it leans over by 30 degrees. wave: the hand
 /// turns down in 1 s.
+///
+/// Its skin has one shape, `perk`: the tip of the scarf goes up by 1 cm. perk: its weight goes from 0
+/// to 2 in 1 s. bow: the same with the hand held down.
 fn puppet() -> Vec<u8> {
     let b = Bag {}
     let (body, shoes, scarf, eye) = (bloodshot.Mesh3D {}, bloodshot.Mesh3D {}, bloodshot.Mesh3D {}, bloodshot.Mesh3D {})
@@ -84,6 +95,7 @@ fn puppet() -> Vec<u8> {
         b.surface(scarf, [(3u16, 0.0f32), (3u16, 2.0f32 / 3.0f32), (3u16, 0.0f32)], 2)
     ]
     let own = b.surface(eye, [], 3)
+    skinned = [b.target(skinned[0], 24, []), b.target(skinned[1], 48, []), b.target(skinned[2], 3, [0.0f32, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.0])]
     let bind: Vec<f32> = []
     for p in [bloodshot.v3(0.0, 0.1, 0.0), bloodshot.v3(0.03, 0.0, 0.0), bloodshot.v3(-0.03, 0.0, 0.0), bloodshot.v3(0.0, 0.15, 0.05)] {
         for x in [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -p.x, -p.y, -p.z, 1.0] { bind.push(x) }
@@ -107,13 +119,15 @@ fn puppet() -> Vec<u8> {
         b.clip("reel", [0.0f32, 0.5], [(0u64, "rotation", [0.25881905f32, 0.0, 0.0, 0.96592583, 0.1830127, 0.6830127, -0.1830127, 0.6830127])])
         b.clip("wave", [0.0f32, 1.0], [(3u64, "rotation", [0.0f32, 0.0, 0.0, 1.0, HALF, 0.0, 0.0, HALF])])
         b.clip("stand", [0.0f32, 1.0], [(0u64, move_.clone(), [0.0f32, 0.1, 0.0, 0.0, 0.1, 0.0])])
+        b.clip("perk", [0.0f32, 1.0], [(5u64, "weights", [0.0f32, 2.0])])
+        b.clip("bow", [0.0f32, 1.0], [(3u64, "rotation", [HALF, 0.0f32, 0.0, HALF, HALF, 0.0, 0.0, HALF]), (5u64, "weights", [0.0f32, 2.0])])
     ]
     let json: Vec<u8> = []
     json.push_str(r##"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,5]}],"nodes":[
 {"name":"root","translation":[0,0.1,0],"children":[1,2,3,4]},{"name":"foot.L","translation":[0.03,-0.1,0]},{"name":"foot.R","translation":[-0.03,-0.1,0]},
 {"name":"hand","translation":[0,0.05,0.05]},{"name":"eye","mesh":1,"translation":[0,0.07,0.05]},{"name":"body","mesh":0,"skin":0}],
 "materials":[{"name":"fur"},{"name":"shoe"},{"name":"scarf"},{"name":"eye"}],"##)
-    json.push_str("\"skins\":[{\"joints\":[0,1,2,3],\"inverseBindMatrices\":$bind}],\"meshes\":[{\"primitives\":[${skinned[0]},${skinned[1]},${skinned[2]}]},{\"primitives\":[$own]}],")
+    json.push_str("\"skins\":[{\"joints\":[0,1,2,3],\"inverseBindMatrices\":$bind}],\"meshes\":[{\"primitives\":[${skinned[0]},${skinned[1]},${skinned[2]}],\"extras\":{\"targetNames\":[\"perk\"]}},{\"primitives\":[$own]}],")
     json.push_str("\"animations\":[${std.text.join(Vec.from_fn(clips.len(), |i| clips[i].clone()), ",")}],")
     json.push_str("\"accessors\":[${std.text.join(b.accessors, ",")}],\"bufferViews\":[${std.text.join(b.views, ",")}],\"buffers\":[{\"byteLength\":${b.bin.len()}}]}")
     while json.len() % 4 != 0 { json.push(' ') }

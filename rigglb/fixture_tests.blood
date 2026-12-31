@@ -327,7 +327,7 @@ test "rigglb: reject inconsistent joint trees and transforms" {
     assert rejection(b) == "bind"
 }
 
-test "rigglb: report incompatible samplers, extra influences and morph targets" {
+test "rigglb: report incompatible samplers and extra influences" {
     assert rejection(changed("LINEAR","STEP")) == "interpolation"
     assert rejection(changed("\"node\":0,\"path\":\"rotation\"","\"node\":2,\"path\":\"translation\"")) == "duplicate"
     // A second clock that aliases the first two floats of the translation data.
@@ -336,7 +336,6 @@ test "rigglb: report incompatible samplers, extra influences and morph targets" 
         "\"type\":\"VEC4\"},{\"bufferView\":5,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}\n  ]")
     assert rejection(triangle_bytes(extra)) == "clock"
     assert rejection(changed("\"WEIGHTS_0\":3","\"WEIGHTS_0\":3,\"JOINTS_1\":2")) == "influences"
-    assert rejection(changed("\"indices\":4","\"indices\":4,\"targets\":[{\"POSITION\":0}]")) == "morph"
 }
 
 test "rigglb: join skinned instances, infer sequential indices and use identity binds" {

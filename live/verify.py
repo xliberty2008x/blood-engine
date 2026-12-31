@@ -289,7 +289,7 @@ def verify_shadow(folder):
         # Straight down, X to the right, +Z down the image. The scale at the table is 270/height px/m.
         scene = dict(scene, camera=[1, 0, 0, -x, 0, 0, -1, z, 0, 1, 0, -height])
         path.write_text(json.dumps(scene))
-        subprocess.run([EXE, "--scene", path], cwd=folder, check=True, capture_output=True)
+        subprocess.run([EXE, "--scene", path], cwd=folder, check=True, capture_output=True, timeout=60)
         raw = struct.unpack(f"<{3*W*H}f", (Path(folder) / "light.f32").read_bytes())
         return lambda px, pz: raw[3*(W*min(H-1, max(0, int(H/2+(pz-z)*270/height)))+int(W/2+(px-x)*270/height))]
 
@@ -358,6 +358,22 @@ def verify_shadow(folder):
             errors.append(level(raw[3*(W*py+px)]) - level(expected))
     print(f"moving camera: {min(errors):+.2f} to {max(errors):+.2f} of 255 against the lamp itself")
     assert max(errors)-min(errors) <= 1
+
+    # More balls than one point can take: a tight triangle of 15 far from the lamp, its middle ball listed last.
+    r = 0.034
+    rack = sorted(((1.2+0.0589*i, r, (j-i/2)*2*r, r) for i in range(5) for j in range(i+1)),
+                  key=lambda b: -math.hypot(b[0]-1.3767, b[2]-r))
+    pixel = look(dict(table, spheres=sum(map(list, rack), [])), 1.36, 0)
+    tests = [crosses_ball(b) for b in rack]
+    worst = 0
+    for px, pz in [(1.32, 0), (1.34, 0.03), (1.36, 0), (1.36, 0.05), (1.38, 0.03), (1.41, 0.01), (1.41, 0.07), (1.48, 0)]:
+        qx = (int(W/2+(px-1.36)*135)+0.5-W/2)/135+1.36
+        qz = (int(H/2+pz*135)+0.5-H/2)/135
+        expected = lamp_reference((qx, qz), lambda p, d: any(test(p, d) for test in tests))
+        worst = max(worst, abs(pixel(px, pz)-expected))
+    here = lamp_reference((1.36, 0), lambda p, d: False)
+    print(f"rack of 15: worst difference {100*worst/here:.2f}% of the open table there")
+    assert worst < 0.02*here
 
     for bad, code in [(dict(table, spheres=[0, 0, 0]), "length"), (dict(table, boxes=[0]*6), "range"), (dict(table, spheres=[0, 0, 0, -1]), "range")]:
         path.write_text(json.dumps(dict(bad, camera=looking((0, 1, 1), (0, 0, 0)))))

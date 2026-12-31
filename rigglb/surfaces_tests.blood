@@ -2,14 +2,14 @@
 namespace rigglb
 
 /// The triangle of the other tests, and the same mesh once more without a skin.
-priv fn hanging(joint: str, chain: str) -> str {
+fn hanging(joint: str, chain: str) -> str {
     let child=if joint=="child" {("{\"translation\":[2,0,0]}","{\"translation\":[2,0,0],\"children\":[3]}")} else {("{\"translation\":[1,0,0],\"children\":[0]}","{\"translation\":[1,0,0],\"children\":[0,3]}")}
     TRIANGLE_DOC.replace(child.0,child.1)
         .replace(",\"children\":[0]}\n  ]",",\"children\":[0]},$chain\n  ]").replace(",\"children\":[0,3]}\n  ]",",\"children\":[0,3]},$chain\n  ]")
         .replace("\"indices\":4\n  }]}]","\"indices\":4\n  }]},{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"indices\":4}]}]")
 }
 
-priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a-b)<0.000002f32 }
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a-b)<0.000002f32 }
 
 test "rigglb: surfaces name their node and material and keep UVs and linear colours" {
     let doc=TRIANGLE_DOC.replace("{\"mesh\":0,\"skin\":0}","{\"name\":\"body\",\"mesh\":0,\"skin\":0}")

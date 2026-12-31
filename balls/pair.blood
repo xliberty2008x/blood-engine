@@ -94,7 +94,7 @@ priv const CONTACT_GAP: f64 = 1e-9
 priv fn pair_approach(a: [f64; 9], b: [f64; 9], distance: f64) -> f64 fails { Problem } {
     let nx = (b[0] - a[0]) / distance
     let nz = (b[2] - a[2]) / distance
-    let speed = (a[3] - b[3]) * nx + (a[5] - b[5]) * nz
+    let speed = (a[3] - b[3]) * nx + (a[5] - b[5]) * nz + (a[4] - b[4]) * ((b[1] - a[1]) / distance)
     if !std.f64.is_finite(speed) { fail pair_range("velocity") }
     if speed <= 1e-9 { return 0.0 }
     speed
@@ -158,11 +158,11 @@ pub fn Pair.impact(p: Pair, a: [f64; 9], b: [f64; 9]) -> PairImpact fails { Prob
     hit
 }
 
-// Relative position q(t) = (x,z) + v t + h t² on a common interval
+// Relative position q(t) = (x,y,z) + v t + h t² on a common interval
 // of constant accelerations. The contact equation |q|² - D² is quartic.
-@derive(Copy)
 priv struct PairArc {
     x: f64, z: f64, vx: f64, vz: f64, hx: f64, hz: f64, diameter: f64
+    y: f64 = 0.0, vy: f64 = 0.0, hy: f64 = 0.0
 }
 
 // Sign of the contact function (order 0) or one of its first three
@@ -170,13 +170,15 @@ priv struct PairArc {
 priv fn PairArc.value(c: PairArc, order: u64, t: f64) -> f64 fails { Problem } {
     let dx = c.vx + 2.0 * c.hx * t
     let dz = c.vz + 2.0 * c.hz * t
+    let dy = c.vy + 2.0 * c.hy * t
     let x = c.x + (c.vx + c.hx * t) * t
     let z = c.z + (c.vz + c.hz * t) * t
+    let y = c.y + (c.vy + c.hy * t) * t
     let v = match order {
-        0 => pair_length(x, z) - c.diameter
-        1 => x * dx + z * dz
-        2 => dx * dx + dz * dz + 2.0 * (x * c.hx + z * c.hz)
-        _ => dx * c.hx + dz * c.hz
+        0 => std.f64.sqrt(x * x + z * z + y * y) - c.diameter
+        1 => x * dx + z * dz + y * dy
+        2 => dx * dx + dz * dz + dy * dy + 2.0 * (x * c.hx + z * c.hz + y * c.hy)
+        _ => dx * c.hx + dz * c.hz + dy * c.hy
     }
     if !std.f64.is_finite(v) { fail pair_range("contact_time") }
     v
@@ -215,10 +217,17 @@ pub fn Pair.contact_time(p: Pair, a: [f64; 9], b: [f64; 9], aa: [f64; 3], ab: [f
         x: b[0] - a[0], z: b[2] - a[2], vx: b[3] - a[3], vz: b[5] - a[5],
         hx: 0.5 * (ab[0] - aa[0]), hz: 0.5 * (ab[2] - aa[2]), diameter: 2.0 * p.radius
     }
+    let closing = pair_approach(a, b, distance)? > 0.0
+    arc_first(arc, distance, closing, seconds)?
+}
+
+// First time in [0, seconds] when |q| falls to the diameter. Distance is |q(0)|,
+// closing tells whether touching things approach already.
+priv fn arc_first(arc: PairArc, distance: f64, closing: bool, seconds: f64) -> Option<f64> fails { Problem } {
     let touching = distance - arc.diameter <= CONTACT_GAP
     if touching {
-        if pair_approach(a, b, distance)? > 0.0 { return .Some(0.0) }
-        if arc.hx == 0.0 && arc.hz == 0.0 { return .None }
+        if closing { return .Some(0.0) }
+        if arc.hx == 0.0 && arc.hz == 0.0 && arc.hy == 0.0 { return .None }
     }
     if seconds == 0.0 { return .None }
 

@@ -108,6 +108,22 @@ fn Motion.plan(d: SceneDoc, move bodies: Vec<Body>, worn: [Option<u64>], mut r: 
         m.learn(next, d.models[i], "models[$i].play", mut r)
         next += 1
     }
+    m.holds = Vec.filled(m.actors.len(), .None)
+    if !r.ok { return m }
+    for i in 0..m.bodies.len() {
+        let (walks, plays): (Vec<u64>, Vec<u64>) = ([], [])
+        for a in m.actors {
+            if a.body != i { continue }
+            for q in a.cues { if q.grip && !walks.contains(q.clip) { walks.push(q.clip) }; if !plays.contains(q.clip) { plays.push(q.clip) } }
+        }
+        if walks.len() == 0 { continue }
+        m.bodies[i].find_feet(walks)
+        for c in plays {
+            if m.bodies[i].traces[c].is_none() { m.bodies[i].traces[c] = .Some(m.bodies[i].trace(c)) }
+            m.bodies[i].stances[c] = m.bodies[i].stance(c)
+        }
+    }
+    for i in 0..m.actors.len() { m.holds[i] = m.plant(i) }
     m
 }
 
@@ -167,7 +183,11 @@ priv fn Motion.learn(mut m: Motion, actor: u64, doc: ModelDoc, at: str, mut r: R
             return
         }
         if c.start > m.bodies[body].length(k) { r.error("out_of_range", "$at[$j].start", "clip ${c.clip} is ${m.bodies[body].length(k)} seconds long") }
-        if c.grip && m.bodies[body].strides[k].is_none() { m.bodies[body].strides[k] = .Some(m.bodies[body].stride(k)) }
+        if c.grip && m.bodies[body].strides[k].is_none() {
+            let trace = m.bodies[body].trace(k)
+            m.bodies[body].strides[k] = .Some(m.bodies[body].stride(trace))
+            m.bodies[body].traces[k] = .Some(trace)
+        }
         let base = if j > 0 { m.reached(actor, j - 1, c.from) } else { Shift {} }
         m.actors[actor].cues.push(Cue {
             clip: k, from: c.from, blend: c.blend, start: c.start, speed: c.speed
