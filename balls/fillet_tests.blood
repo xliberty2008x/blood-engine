@@ -1,0 +1,200 @@
+namespace balls
+
+priv fn fillet_table(radius: f64) -> Shot {
+    let s = sample_shot()
+    s.size = [2.4, 1.2]
+    s.pockets.push(Pocket { site: .Side(2, 1.2), width: 0.1, depth: 0.025, slope: 0.0, fillet: radius })
+    s
+}
+
+test "fillet: mirrored normals and contact times at both heights" {
+    for (h, rho, z) in [(0.0f64, 0.0f64, 0.022360680f64), (0.0, 0.010, 0.016457513),
+                        (0.006, 0.0, 0.021540659), (0.006, 0.010, 0.015531893)] {
+        let s = fillet_table(rho)
+        s.cushion.height = h
+        let ms = mouths(s)?
+        let cue = center_cue(1.4)
+        cue.direction = [0.0, -1.0]
+        let time = 0.0f64
+        for (x, side, sign) in [(1.17f64, 0u64, 1.0f64), (1.23, 1, -1.0)] {
+            let tr = s.play([x, 0.03, 0.4], 0, cue, 0.008)?
+            let e = tr.events[0]
+            assert e.kind == .Jaw(0, side)
+            near(e.state[2], z, 1e-9)
+            if side == 0 { time = e.time } else { near(e.time, time, 1e-12) }
+            // The right arc centre is (1.25 + rho, -rho), the left one mirrors it.
+            let n = jaw_normal(ms[0].jaws[side], x, e.state[2])
+            let r = std.f64.sqrt(0.0009 - h*h)
+            near(n[0]/r, sign*(0.020+rho)/(r+rho), 1e-12)
+            near(n[1]/r, (e.state[2]+rho)/(r+rho), 1e-12)
+        }
+    }
+}
+
+test "fillet: one impulse at each seam, a flush roll clears the arc" {
+    let s = fillet_table(0.010)
+    // Normal incidence at the rail and face tangencies.
+    for (x,z,vx,vz) in [(1.26f64, 0.2f64, 0.0f64, -1.0f64), (1.20, -0.01, 1.0, 0.0)] {
+        let cue = center_cue(1.0)
+        cue.direction = [vx, vz]
+        let tr = s.play([x, 0.03, z], 0, cue, 0.008)?
+        let hit = tr.events[0]
+        assert hit.kind is .Jaw(_, _) || hit.kind == .Rail(2)
+        near(hit.state[0], x+vx*0.02, 1e-12)
+        near(hit.state[2], z+vz*0.17, 1e-12)
+        assert tr.events[1].time - hit.time > 0.001
+    }
+    s.cushion.height = 0.006
+    s.line = .Some(ShotLine { point: [1.15, 0.0], normal: [1.0, 0.0] })
+    let cue = center_cue(1.0)
+    cue.tip = [0.0, 0.012]
+    let z = std.f64.sqrt(864.0)/1000.0
+    let tr = s.play([1.0, 0.03, z], 0, cue, 0.008)?
+    assert tr.events[0].kind == .Cross(1)
+    assert tr.events[0].state[2] == z && tr.events[0].state[5] == 0.0
+}
+
+test "fillet: shallow shelf, initial clearance and invalid cuts" {
+    let s = fillet_table(0.010)
+    let cue = center_cue(1.4)
+    cue.direction = [0.0, -1.0]
+    let tr = s.play([1.23, 0.03, 0.019], 0, cue, 0.008)?
+    assert tr.events[0].kind == .Jaw(0, 1)
+    let .Err(a) = try s.play([1.23, 0.03, 0.015], 0, cue, 0.008) else { assert false; return }
+    assert a.code == "jaw"
+    s.pockets[0].width = 0.059
+    s.pockets[0].depth = 0.0005
+    let short = s.play([1.2, 0.03, 0.1], 0, cue, 0.008)?
+    assert short.events.len() == 1 && short.events[0].kind == .Pocket(0)
+    for bad in [-0.001f64, std.f64.INFINITY, std.f64.NAN] {
+        s.pockets[0].fillet = bad
+        let .Err(b) = try s.play([1.2, 0.03, 0.1], 0, cue, 0.008) else { assert false; return }
+        assert b.code == "fillet"
+    }
+    let wide = fillet_table(0.010)
+    wide.pockets.push(Pocket { site: .Side(2, 1.31), width: 0.1, depth: 0.025, slope: 0.0, fillet: 0.010 })
+    let .Err(c) = try mouths(wide) else { assert false; return }
+    assert c.code == "mouths"
+}
+
+// Straight rays isolate the cushion geometry. Use the shot solver and its
+// impulse, but no cloth acceleration, and count only the first visit.
+priv fn strip(corner: bool, rho: f64, angle: f64) -> u64 fails { Problem } {
+    let s = break_table()
+    s.cushion.height = 0.008
+    s.cushion.restitution = 0.8
+    s.cushion.friction = 0.0
+    if corner {
+        s.pockets.push(Pocket { site: .Corner(0, 2), width: 0.072, depth: 0.0055, slope: 0.0, fillet: rho })
+    } else {
+        s.pockets.push(Pocket { site: .Side(2, 1.75), width: 0.083, depth: 0.028, slope: 0.0, fillet: rho })
+    }
+    let ms = mouths(s)?
+    let bounds = limits(s, [1.0, 0.034, 1.0], 0, 0.008)?
+    let u = std.f64.cos(angle)
+    let v = std.f64.sin(angle)
+    let k = 1.0/std.f64.sqrt(2.0)
+    let falls = 0u64
+    for i in 0u64..1801 {
+        // Perpendicular offset from the ray through the original mouth centre.
+        let y = ((i.to_f64()-900.0)*0.00002 - 0.23*v)/u
+        let b: [f64; 9] = [1.75+y, 0.034, 0.23, v, 0.0, -u, 0.0, 0.0, 0.0]
+        if corner {
+            b[0] = (0.266+y)*k
+            b[2] = (0.266-y)*k
+            b[3] = (-u+v)*k
+            b[5] = (-u-v)*k
+        }
+        let states: Vec<[f64; 9]> = [b]
+        let events: Vec<ShotEvent> = []
+        for _ in 0u64..100 {
+            let f = Flight { state: states[0], acc: [0.0, 0.0, 0.0], span: 10.0, sliding: false }
+            let edge = next_boundary(s, [f], bounds, ms)?
+            if edge.impact is .Some(.Pocket(_)) { falls += 1; break }
+            if !(edge.impact is .Some(.Jaw(_, _))) { break }
+            for axis in [0u64, 2] { states[0][axis] += states[0][axis+3]*edge.dt }
+            resolve(s, bounds, 0, 0.0, edge, mut states, mut events, ms)?
+        }
+        assert events.len() < 100
+    }
+    falls
+}
+
+test "fillet: perpendicular capture strips on a 20 micrometre grid" {
+    let a = 40.0*std.f64.PI/180.0
+    assert strip(true, 0.0, 0.0)? == 667
+    assert strip(true, 0.005, 0.0)? == 699
+    assert strip(true, 0.0, a)? == 147
+    assert strip(true, 0.005, a)? == 120
+    assert strip(false, 0.0, 0.0)? == 1401
+    assert strip(false, 0.011, 0.0)? == 1513
+    assert strip(false, 0.0, a)? == 688
+    assert strip(false, 0.011, a)? == 654
+}
+
+test "fillet: 200 dense breaks reach rest without overlap or energy gain" {
+    let s = pocket_table()
+    for i in 0..s.pockets.len() { s.pockets[i].fillet = if i < 4 { 0.005 } else { 0.011 } }
+    for n in 0u64..200 {
+        let cue = center_cue(2.0 + 6.0*((n*3911)%10000).to_f64()/10000.0)
+        cue.direction = [1.0, 0.18*((n*991)%10000).to_f64()/10000.0-0.09]
+        cue.tip = [0.024*((n*8171)%10000).to_f64()/10000.0-0.012, 0.024*((n*1223)%10000).to_f64()/10000.0-0.012]
+        check_break_energy(s, cue)?
+    }
+}
+
+test "fillet: the bridge distinguishes both 42-number layouts" {
+    let legacy: Vec<f64> = []
+    let rounded: Vec<f64> = []
+    for i in 0u64..7 {
+        let row = [2.0f64, -1.0, 0.25 + 0.3*i.to_f64(), 0.083, 0.028, 0.0]
+        for x in row { legacy.push(x) }
+        if i < 6 {
+            for x in row { rounded.push(x) }
+            rounded.push(0.011)
+        }
+    }
+    let .Some(a) = web_shot(web_table(), legacy) else { assert false; return }
+    let .Some(b) = web_shot(web_table(), rounded, 7) else { assert false; return }
+    assert a.pockets.len() == 7 && a.pockets[6].fillet == 0.0
+    assert b.pockets.len() == 6 && b.pockets[5].fillet == 0.011
+}
+
+test "fillet: the descent into a shallow mouth lands, clears the nose or hits it once" {
+    let s = break_table()
+    s.bounce = 0.6
+    s.hop = 0.1
+    s.cushion.restitution = 0.8
+    s.pockets.push(Pocket { site: .Side(2, 1.75), width: 0.083, depth: 0.01, slope: -0.05, fillet: 0.011 })
+    // On descent a midpoint alone can miss the shoulder and leave the
+    // centre inside the lower profile when the flight segment ends.
+    s.cushion.height = 0.008
+    let cue = center_cue(2.04178124)
+    cue.direction = [0.12988157, -1.0]
+    cue.elevation = 0.47938939
+    let tr = s.play([1.768771325, 0.034, 0.178504766], 0, cue, 0.008)?
+    assert tr.events[0].kind == .Jaw(0, 1) && tr.events[0].state[1] > 0.042
+    assert tr.events[1].kind == .Land && tr.events[1].time > tr.events[0].time
+    assert tr.events[tr.events.len()-1].kind == .Stop
+    s.cushion.height = 0.006
+    s.pockets[0].slope = -0.2
+    cue.speed = 1.9745
+    cue.direction = [0.18088, -1.0]
+    cue.elevation = 1.21304
+    let over = s.play([1.77777, 0.034, 0.0579], 0, cue, 0.008)?
+    assert over.events.len() == 1 && over.events[0].kind == .Off(2)
+    assert over.events[0].state[1] > 0.04 + 0.034
+}
+
+test "fillet: a narrow entrance pinches once at the two arc centres" {
+    let s = fillet_table(0.01)
+    s.pockets[0].width = 0.058
+    let cue = center_cue(1.0)
+    cue.direction = [0.0, -1.0]
+    let tr = s.play([1.2, 0.03, 0.1], 0, cue, 0.008)?
+    let z = std.f64.sqrt(0.04*0.04 - 0.039*0.039) - 0.01
+    assert tr.events[0].kind == .Jaw(0, 0) && tr.events[1].kind == .Jaw(0, 1)
+    assert tr.events[0].time == tr.events[1].time && tr.events[2].time > tr.events[1].time
+    near(tr.events[0].state[2], z, 1e-12)
+    assert tr.pocketed_at[0] is .None
+}
