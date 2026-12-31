@@ -49,6 +49,12 @@ pub fn refract_plane(data: [f32], mut hit: [f32]) -> i32 {
     let denominator=tx*bx+ty*by+tz*bz
     let depth=px*bx+py*by+pz*bz
     if denominator==0.0 || depth*denominator>0.0 { return 0 }
+    // The start is the exact hit even for a nearly parallel ray. Avoid
+    // cancelling large terms before division by a tiny denominator.
+    if depth==0.0 {
+        for j in 0u64..3 { hit[j]=data[j] }
+        return 1
+    }
     // Equivalent to P - T*(P dot B)/(T dot B). The cross product
     // retains small offsets for long rays aimed close to the origin.
     let ux=py*tz-pz*ty
@@ -119,4 +125,13 @@ test "malformed and out of range projections leave the output untouched" {
     data[12]=0.0f32
     assert refract_plane(data,mut hit)== -2
     for v in hit { assert v==7.0f32 }
+}
+
+test "a nearly parallel ray starting in the target keeps its offset" {
+    let data=[1.0f32,0.0,-1.0, 1.0,-1.0,1.0e-20, 0.0,1.0,0.0, 1.0,1.0,1.0,1.0]
+    let out=[0.0f32;3]
+    assert refract_plane(data,mut out)==1
+    for j in 0u64..3 {assert out[j]==data[j]}
+    data[5]=0.0
+    assert refract_plane(data,mut out)==0
 }
