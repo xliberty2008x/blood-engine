@@ -1,0 +1,148 @@
+namespace lidarc
+
+@derive(Show, std.Json)
+pub struct LidarcProblem {
+    pub code: i32
+    pub index: u64
+    pub message: str
+}
+
+// Uniform cubic B-spline with replicated boundary controls.
+// x in [-1,1]. Supply a nonempty profile of finite nonnegative distances.
+priv fn lidarc_field(profile: [f32], x: f32) -> f64 {
+    let last=profile.len()-1
+    if last==0 { return profile[0].to_f64() }
+    let q=(x.to_f64()+1.0)*0.5*last.to_f64()
+    let j=std.num.min(std.f64.floor(q).to_u64(),last)
+    let t=std.f64.clamp(q-j.to_f64(),0.0,1.0)
+    let u=1.0-t
+    let i=if j>0 {j-1} else {0u64}
+    let k=std.num.min(j+1,last)
+    let l=std.num.min(k+1,last)
+    let a=u*u*u
+    let b=4.0-3.0*t*t*(2.0-t)
+    let c=4.0-3.0*u*u*(2.0-u)
+    let d=t*t*t
+    let value=(profile[i].to_f64()*a+profile[j].to_f64()*b+profile[k].to_f64()*c+profile[l].to_f64()*d)/6.0
+    std.num.min(3.4028234663852886e38,value)
+}
+
+/// Distance from the contact rail at full opening. The elliptic factor
+/// makes the endpoints stationary even if the control heights change.
+pub fn lidarc_gap(profile: [f32], x: f32) -> f32 {
+    if x<= -1.0 || x>=1.0 {return 0.0f32}
+    let m=x.to_f64()
+    (std.f64.sqrt((1.0-m)*(1.0+m))*lidarc_field(profile,x)).to_f32()
+}
+
+priv fn lidarc_pair(lo: [f32], hi: [f32], x: f32, rail: f32, shut: f32) -> [f64;2] {
+    let s=rail.to_f64()
+    let open=1.0-shut.to_f64()
+    [s-open*lidarc_gap(lo,x).to_f64(),s+open*lidarc_gap(hi,x).to_f64()]
+}
+
+/// Disjoint buffers. Each sample is [x, rail, closure]. One output pair per sample.
+pub fn lidarc_rows(lo: [f32], hi: [f32], rows: [f32], mut out: [f32]) fails { LidarcProblem } {
+    if lo.len()==0 || hi.len()==0 || rows.len()%3!=0 || rows.len()/3*2!=out.len() {
+        fail LidarcProblem {code:-1,index:rows.len(),message:"Provide two nonempty profiles, three inputs and two outputs per sample."}
+    }
+    for i in 0u64..lo.len() {
+        if !std.f32.is_finite(lo[i]) || lo[i]<0.0 {
+            fail LidarcProblem {code:-2,index:i,message:"Use a finite nonnegative distance in the lower profile."}
+        }
+    }
+    for i in 0u64..hi.len() {
+        if !std.f32.is_finite(hi[i]) || hi[i]<0.0 {
+            fail LidarcProblem {code:-3,index:i,message:"Use a finite nonnegative distance in the upper profile."}
+        }
+    }
+    for i in 0u64..rows.len() {
+        let v=rows[i]
+        if !std.f32.is_finite(v) || (i%3==0 && std.f32.abs(v)>1.0) || (i%3==2 && (v<0.0 || v>1.0)) {
+            fail LidarcProblem {code:-4,index:i,message:"Use finite x in [-1,1], a finite contact height and closure in [0,1]."}
+        }
+    }
+    for pass in 0u64..2 {
+        for j in 0u64..rows.len()/3 {
+            let p=lidarc_pair(lo,hi,rows[3*j],rows[3*j+1],rows[3*j+2])
+            if std.f64.abs(p[0])>3.4028234663852886e38 || std.f64.abs(p[1])>3.4028234663852886e38 {
+                fail LidarcProblem {code:-5,index:3*j+1,message:"Reduce the profile or contact height to fit f32."}
+            }
+            if pass==1 {
+                out[2*j]=p[0].to_f32()
+                out[2*j+1]=p[1].to_f32()
+            }
+        }
+    }
+}
+
+@export("lidarc_sample")
+pub fn lidarc_sample(lo: [f32], hi: [f32], rows: [f32], mut out: [f32]) -> i32 {
+    try { lidarc_rows(lo,hi,rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "lidarc: constant and affine interior reproduce the analytic envelope" {
+    let linear=[0.0f32,0.25,0.5,0.75,1.0]
+    for i in 0u64..257 {
+        let x=(i.to_f32()-128.0f32)/128.0f32
+        let w=std.f32.sqrt(1.0f32-x*x)
+        assert std.f32.abs(lidarc_gap([0.5f32],x)-0.5f32*w)<1e-6
+        assert std.f32.abs(lidarc_gap([0.5f32,0.5,0.5],x)-0.5f32*w)<1e-6
+        if std.f32.abs(x)<=0.5 {
+            assert std.f32.abs(lidarc_gap(linear,x)-w*(1.0f32+x)*0.5f32)<1e-6
+        }
+    }
+}
+
+test "lidarc: compact support, knot derivatives and the cubic impulse" {
+    let p=[0.0f32,0.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    assert lidarc_field(p,0.0f32)==0.0
+    assert std.f64.abs(lidarc_field(p,-0.5f32)-2.0/3.0)<1e-12
+    assert std.f64.abs(lidarc_field(p,-0.375f32)-23.0/48.0)<1e-12
+    let h=0.0009765625f32
+    for i in 1u64..8 {
+        let x=i.to_f32()*0.25f32-1.0f32
+        let y=lidarc_field(p,x)
+        let a=lidarc_field(p,x-h)-y
+        let b=lidarc_field(p,x-2.0f32*h)-y
+        let c=lidarc_field(p,x-3.0f32*h)-y
+        let d=lidarc_field(p,x+h)-y
+        let e=lidarc_field(p,x+2.0f32*h)-y
+        let f=lidarc_field(p,x+3.0f32*h)-y
+        assert std.f64.abs((18.0*(a+d)-9.0*(b+e)+2.0*(c+f))/(6.0*h.to_f64()))<1e-8
+        assert std.f64.abs((5.0*(a-d)-4.0*(b-e)+(c-f))/(h.to_f64()*h.to_f64()))<1e-7
+    }
+}
+
+test "lidarc: closure preserves rail, order and endpoints for unequal profiles" {
+    let a=[0.0f32,0.2,1.0,0.3]
+    let b=[0.5f32,0.0]
+    let out=[0.0f32;2]
+    for i in 0u64..129 {
+        let x=(i.to_f32()-64.0f32)/64.0f32
+        let s=x*0.2f32
+        let last=2.0f32
+        for k in 0u64..17 {
+            assert lidarc_sample(a,b,[x,s,k.to_f32()/16.0f32],mut out)==1
+            assert out[0]<=s && out[1]>=s && out[1]-out[0]<=last
+            if k==16 || i==0 || i==128 { assert out[0]==s && out[1]==s }
+            last=out[1]-out[0]
+        }
+    }
+}
+
+test "lidarc: validate all rows and both outputs before writing" {
+    let a=[0.5f32]
+    let b=[3.4028234663852886e38f32]
+    let v=[0.0f32;6]
+    let out=[7.0f32;4]
+    assert lidarc_sample(a,a,[0.0f32],mut out)== -1
+    assert lidarc_sample([-1.0f32],a,v,mut out)== -2
+    assert lidarc_sample(a,[-1.0f32],v,mut out)== -3
+    v[5]=1.01f32
+    assert lidarc_sample(a,a,v,mut out)== -4
+    v[5]=0.0f32
+    v[4]=b[0]
+    assert lidarc_sample(a,b,v,mut out)== -5
+    for i in 0u64..4 {assert out[i]==7.0f32}
+}
