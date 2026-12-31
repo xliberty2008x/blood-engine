@@ -90,6 +90,13 @@ kernel void skylobeProbe(uint i [[thread_position_in_grid]],
         float y=(j && i==0)?std::sqrt(1.f-s*s):-x;
         rows.insert(rows.end(),{s,i==1?s:i==2?-s:x,y,j/20.f});
     }
+    // Filter widths approaching single-precision angular resolution.
+    for(float s:{.125f,.5f,.70710677f,.93f,.99f,.999f,.9999f,1.f}){
+        float y=float(std::sqrt(1.-double(s)*s));
+        for(float b:{1.e-2f,1.e-3f,5.e-4f,2.e-4f,1.e-4f,5.e-5f,1.e-5f,1.e-6f,1.e-7f})
+            rows.insert(rows.end(),{s,0.f,y,b});
+    }
+    rows.insert(rows.end(),{1.f,0.f,-1.e-8f,1.e-7f});
     const size_t n=rows.size()/4;
     std::vector<float> cpu(n*2,NAN);
     require(skylobe_sample(rows.data(),rows.size(),cpu.data(),cpu.size())==1,@"Blood rejected valid rows");
