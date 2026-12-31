@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 2026-12-31 · feat · [Короткі волокна на рухомій поверхні](vellus/README.md), спільний нахил пасом і покриття пікселя в Blood та Metal. Задача [#172](https://github.com/xliberty2008x/blood-engine/issues/172).
+
 - 2026-12-31 · fix · Кулі, що торкаються точно, розходяться після ковзного удару за кілька подій, а не зустрічаються в ту саму мить без кінця. Задача [#18](https://github.com/xliberty2008x/blood-engine/issues/18)
 - 2026-12-31 · feat · [Зісковзування наклейки](balls/cue.md#зісковзування-наклейки): за конусом тертя куля йде вбік і слабше. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
 - 2026-12-31 · feat · [Удар одним викликом](balls/web.md) для WebAssembly і C: масиви того, хто викликає, без окремого формату. [Задача №30](https://github.com/xliberty2008x/blood-engine/issues/30).
