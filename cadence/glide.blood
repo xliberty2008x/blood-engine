@@ -1,0 +1,188 @@
+/// Numbers that move while somebody watches: a camera, a lamp, a panel. Every answer depends on the
+/// time alone, and a new goal takes over the place and the speed that the thing has at that moment.
+namespace cadence
+
+/// What the number is. A turn in radians takes the shorter way round. A ratio, such as a distance or a
+/// zoom, changes by equal parts in equal time and stays above zero.
+@derive(Copy, Eq)
+pub enum Kind { Plain, Turn, Ratio }
+
+@derive(Copy)
+pub enum How {
+    /// At once, and then it stands.
+    Jump,
+    /// At one speed.
+    Even { seconds: f64 },
+    /// From rest to full speed: a thing that leaves, or a blow.
+    Leave { seconds: f64 },
+    /// Settles in about `seconds`. A `bounce` above 0 runs past the goal and comes back.
+    Spring { seconds: f64, bounce: f64 },
+    /// Settles the same way and then never stands: `reach` to each side of the goal, once in `period`.
+    Sway { seconds: f64, reach: f64, period: f64 },
+}
+
+/// From `at` seconds on the number goes to `to`, from wherever it is by then.
+@derive(Copy)
+pub struct Leg { pub at: f64, pub to: f64, pub how: How }
+
+/// The number before its first leg, and the speed it brings into it.
+@derive(Copy)
+pub struct Start { pub x: f64, pub v: f64 = 0.0, pub kind: Kind = .Plain }
+
+/// `still`: the number stands, and no later leg will move it.
+@derive(Copy)
+pub struct State { pub x: f64, pub v: f64, pub still: bool }
+
+// Less than this part of the way is left: the number lands on its goal.
+priv const LANDED: f64 = 0.0001
+
+priv fn finite(x: f64) -> bool { x - x == 0.0 }
+
+priv fn positive(x: f64) -> bool { finite(x) && x > 0.0 }
+
+priv fn check(s: Start, legs: [Leg], t: f64) fails { Problem } {
+    if !finite(t) { fail problem("time", "t", "pass finite seconds") }
+    if !finite(s.x) || !finite(s.v) { fail problem("number", "start", "pass a finite place and speed") }
+    if s.kind == .Ratio && s.x <= 0.0 { fail problem("ratio", "start", "a ratio starts above zero") }
+    for i in 0u64..legs.len() {
+        let l = legs[i]
+        if !finite(l.at) || !finite(l.to) { fail problem("number", "legs[$i]", "pass a finite time and goal") }
+        if i > 0 && l.at < legs[i - 1].at { fail problem("order", "legs[$i]", "sort the legs of one number by time") }
+        if s.kind == .Ratio && l.to <= 0.0 { fail problem("ratio", "legs[$i]", "a ratio goes to a value above zero") }
+        let good = match l.how {
+            .Jump => true
+            .Even { seconds } => positive(seconds)
+            .Leave { seconds } => positive(seconds)
+            .Spring { seconds, bounce } => positive(seconds) && bounce > -1.0 && bounce < 1.0
+            .Sway { seconds, reach, period } => positive(seconds) && finite(reach) && positive(period)
+        }
+        if !good { fail problem("how", "legs[$i]", "durations are above zero, and a bounce lies between -1 and 1") }
+    }
+}
+
+/// The goal as seen from `x`: for a turn, the same direction less than half a round away.
+priv fn goal(kind: Kind, x: f64, to: f64) -> f64 {
+    match kind {
+        .Plain => to
+        .Turn => {
+            let round = 2.0 * std.f64.PI
+            let d = to - x
+            x + (d - round * std.f64.floor(d / round + 0.5))
+        }
+        .Ratio => std.f64.ln(to)
+    }
+}
+
+/// Place, speed and whether it stands, `t` seconds after a leg took over the place `x` and speed `v`.
+priv fn run(x: f64, v: f64, to: f64, how: How, t: f64) -> (f64, f64, bool) {
+    match how {
+        .Jump => (to, 0.0, true)
+        .Even { seconds } => {
+            if t > seconds { return (to, 0.0, true) }
+            (if t == seconds { to } else { x + (to - x) * (t / seconds) }, (to - x) / seconds, false)
+        }
+        .Leave { seconds } => {
+            if t > seconds { return (to, 0.0, true) }
+            let u = t / seconds
+            (if t == seconds { to } else { x + (to - x) * u * u * u }, 3.0 * u * u * (to - x) / seconds, false)
+        }
+        .Spring { seconds, bounce } => settle(x, v, to, seconds, bounce, t)
+        .Sway { seconds, reach, period } => {
+            let (y, w, _) = settle(x, v, to, seconds, 0.0, t)
+            // It grows from a standstill, as fast as the spring settles.
+            let (rate, turn) = (2.0 * std.f64.PI / seconds, 2.0 * std.f64.PI / period)
+            let fade = std.f64.exp(-rate * t)
+            let (grown, growth) = (1.0 - (1.0 + rate * t) * fade, rate * rate * t * fade)
+            let (s, c) = (std.f64.sin(turn * t), std.f64.cos(turn * t))
+            (y + reach * grown * s, w + reach * (growth * s + grown * turn * c), false)
+        }
+    }
+}
+
+/// A damped spring in closed form, counted from the goal. What is left is measured as energy: that only
+/// falls, so a number that has landed never wakes up again.
+priv fn settle(x: f64, v: f64, to: f64, seconds: f64, bounce: f64, t: f64) -> (f64, f64, bool) {
+    let rate = 2.0 * std.f64.PI / seconds
+    let damp = if bounce < 0.0 { 1.0 / (1.0 + bounce) } else { 1.0 - bounce }
+    let d = x - to
+    // `c` and `s` are the two parts of the way: waves, a straight line or two fading curves.
+    let (fade, c, s) = if damp < 1.0 {
+        let w = rate * std.f64.sqrt(1.0 - damp * damp)
+        (std.f64.exp(-damp * rate * t), std.f64.cos(w * t), std.f64.sin(w * t) / w)
+    } else if damp == 1.0 {
+        (std.f64.exp(-rate * t), 1.0f64, t)
+    } else {
+        let w = rate * std.f64.sqrt(damp * damp - 1.0)
+        let q = std.f64.exp(-2.0 * w * t)
+        (std.f64.exp((w - damp * rate) * t), 0.5 * (1.0 + q), 0.5 * (1.0 - q) / w)
+    }
+    let y = fade * (d * c + (v + damp * rate * d) * s)
+    let u = fade * (v * c - (rate * d + damp * v) * rate * s)
+    if y * y + u * u / (rate * rate) <= LANDED * LANDED * (d * d + v * v / (rate * rate)) { return (to, 0.0, true) }
+    (to + y, u, false)
+}
+
+/// Where the number is at `t` seconds. Legs go by time. One that has begun rules until the next.
+pub fn sample(start: Start, legs: [Leg], t: f64) -> State fails { Problem } {
+    check(start, legs, t)?
+    let ratio = start.kind == .Ratio
+    let (x, v, still) = if ratio { (std.f64.ln(start.x), start.v / start.x, true) } else { (start.x, start.v, true) }
+    if legs.len() == 0 || t < legs[0].at { return State { x: start.x, v: 0.0, still: legs.len() == 0 } }
+    for i in 0u64..legs.len() {
+        let l = legs[i]
+        if l.at > t { still = false; break }
+        let until = if i + 1 < legs.len() && legs[i + 1].at <= t { legs[i + 1].at } else { t }
+        let next = run(x, v, goal(start.kind, x, l.to), l.how, until - l.at)
+        x = next.0
+        v = next.1
+        still = next.2
+    }
+    if ratio {
+        let r = std.f64.exp(x)
+        return State { x: r, v: v * r, still }
+    }
+    State { x, v, still }
+}
+
+priv fn refusal(code: str) -> i32 {
+    if code == "time" { -2 }
+    else if code == "number" { -3 }
+    else if code == "order" { -4 }
+    else if code == "ratio" { -5 }
+    else { -6 }
+}
+
+/// Many numbers at once, for a page or a game: README.md has the layout. A refusal leaves `out` as it was.
+pub fn table(starts: [f64], legs: [f64], t: f64, mut out: [f64]) -> i32 {
+    if starts.len() % 3 != 0 || legs.len() % 7 != 0 || out.len() != starts.len() { return -1 }
+    let many = starts.len() / 3
+    let ways: Vec<Vec<Leg>> = []
+    for _ in 0u64..many { ways.push([]) }
+    for i in 0u64..legs.len() / 7 {
+        let l = legs[7 * i..7 * i + 7]
+        if !(l[0] >= 0.0 && l[0] < many.to_f64()) { return -1 }
+        let how: How = if l[3] == 0.0 { .Jump }
+            else if l[3] == 1.0 { .Even { seconds: l[4] } }
+            else if l[3] == 2.0 { .Leave { seconds: l[4] } }
+            else if l[3] == 3.0 { .Spring { seconds: l[4], bounce: l[5] } }
+            else if l[3] == 4.0 { .Sway { seconds: l[4], reach: l[5], period: l[6] } }
+            else { return -6 }
+        ways[l[0].to_u64()].push(Leg { at: l[1], to: l[2], how })
+    }
+    let all: Vec<State> = []
+    for i in 0u64..many {
+        let k = starts[3 * i + 2]
+        let kind: Kind = if k == 0.0 { .Plain } else if k == 1.0 { .Turn } else if k == 2.0 { .Ratio } else { return -6 }
+        all.push(try { sample(Start { x: starts[3 * i], v: starts[3 * i + 1], kind }, ways[i], t)? } catch { e => return refusal(e.code) })
+    }
+    for i in 0u64..many {
+        let s = all[i]
+        out[3 * i] = s.x
+        out[3 * i + 1] = s.v
+        out[3 * i + 2] = if s.still { 1.0 } else { 0.0 }
+    }
+    1
+}
+
+@export("glide_sample")
+pub fn ffi_sample(starts: [f64], legs: [f64], t: f64, mut out: [f64]) -> i32 { table(starts, legs, t, mut out) }
