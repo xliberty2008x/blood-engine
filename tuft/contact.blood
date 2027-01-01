@@ -1,0 +1,116 @@
+namespace tuft
+
+// Equal-mobility samples on adjacent fibers. Each input row holds the
+// relative vector A - B, a fallback direction, rest gap, bridge range and
+// saturation. Return the displacement of A. Apply its opposite to B.
+// Evaluate all pairs on the same immutable prediction, before projection.
+pub fn contact(pairs: [f32], mut offsets: [f32]) -> i32 {
+    if pairs.len()%9!=0 || offsets.len()!=pairs.len()/3 { return -1 }
+    for i in 0u64..pairs.len()/9 {
+        let p = 9*i
+        for j in 0u64..9 {
+            if !std.f32.is_finite(pairs[p+j]) { return -2 }
+        }
+        let gap = pairs[p+6].to_f64()
+        let reach = pairs[p+7].to_f64()
+        let wet = pairs[p+8].to_f64()
+        if gap<0.0 || reach<gap || wet<0.0 || wet>1.0 { return -2 }
+        // The norm and projection also work for axes outside the scale at
+        // which a squared f32 length underflows or overflows.
+        let x = pairs[p].to_f64()
+        let y = pairs[p+1].to_f64()
+        let z = pairs[p+2].to_f64()
+        let distance = std.f64.sqrt(x*x+y*y+z*z)
+        let axis = distance
+        let strength = 0.0
+        if distance<gap {
+            strength = (gap-distance)*0.5
+            if distance==0.0 {
+                x = pairs[p+3].to_f64()
+                y = pairs[p+4].to_f64()
+                z = pairs[p+5].to_f64()
+                axis = std.f64.sqrt(x*x+y*y+z*z)
+                if axis==0.0 { return -3 }
+            }
+        } else if distance>gap && distance<reach && wet>0.0 {
+            // Smooth loss of the liquid bridge at its outer edge.
+            let u = (reach-distance)/(reach-gap)
+            strength = (gap-distance)*0.5*wet*u*u*(3.0-2.0*u)
+        }
+        if strength==0.0 {
+            for j in 0u64..3 { offsets[3*i+j]=0.0f32 }
+        } else {
+            offsets[3*i] = ((x/axis)*strength).to_f32()
+            offsets[3*i+1] = ((y/axis)*strength).to_f32()
+            offsets[3*i+2] = ((z/axis)*strength).to_f32()
+        }
+    }
+    1
+}
+
+@export("tuft_contact")
+pub fn ffi_contact(pairs: [f32], mut offsets: [f32]) -> i32 {
+    contact(pairs,mut offsets)
+}
+
+test "a dry pair retains its centre and opens to the prescribed gap" {
+    // Separation length 5 must grow to 15. Each sample moves 5.
+    let rows = [3.0f32, -4.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 15.0f32, 15.0f32, 0.0f32,
+               -3.0f32,  4.0f32, 0.0f32, 0.0f32,-1.0f32, 0.0f32, 15.0f32, 15.0f32, 0.0f32]
+    let out = [1.0f32;6]
+    assert contact(rows,mut out)==1
+    assert out[0]==3.0f32 && out[1]== -4.0f32 && out[2]==0.0f32
+    for j in 0u64..3 { assert out[j]+out[j+3]==0.0f32 }
+}
+
+test "midpoint bridge pulls in proportion to saturation and does not overshoot" {
+    // A wet bridge midway between 2 and 10 removes half the excess gap.
+    let row = [0.0f32,0.0f32,6.0f32, 0.0f32,0.0f32,0.0f32, 2.0f32,10.0f32,1.0f32]
+    let out = [1.0f32;3]
+    assert contact(row,mut out)==1
+    assert out[0]==0.0f32 && out[1]==0.0f32 && out[2]== -1.0f32
+    row[8]=0.25f32
+    assert contact(row,mut out)==1 && out[2]== -0.25f32
+    row[8]=0.0f32
+    assert contact(row,mut out)==1 && out[2]==0.0f32
+    row[8]=1.0f32
+    for d in 2u64..12 {
+        row[2]=d.to_f32()
+        assert contact(row,mut out)==1
+        assert out[2]<=0.0f32 && row[2]+2.0f32*out[2]>=2.0f32
+        if d==2 || d>=10 { assert out[2]==0.0f32 }
+    }
+}
+
+test "only a coincident pair with positive gap needs its fallback direction" {
+    let row = [0.0f32;9]
+    let out = [7.0f32;3]
+    assert contact(row,mut out)==1
+    for v in out { assert v==0.0f32 }
+    row[6]=4.0f32
+    row[7]=5.0f32
+    assert contact(row,mut out)== -3
+    row[4]= -1.0e30f32
+    assert contact(row,mut out)==1 && out[1]== -2.0f32
+    row[0]=1.0e-30f32
+    assert contact(row,mut out)==1 && out[0]==2.0f32 && out[1]==0.0f32
+    row[0]=1.0e30f32
+    assert contact(row,mut out)==1 && out[0]==0.0f32
+}
+
+test "invalid shapes and incompatible parameters are rejected" {
+    let row = [0.0f32;9]
+    let out = [0.0f32;3]
+    assert contact(row[0..0],mut out[0..0])==1
+    assert contact(row[0..8],mut out)== -1
+    assert contact(row,mut out[0..2])== -1
+    row[6]= -1.0f32
+    assert contact(row,mut out)== -2
+    row[6]=1.0f32
+    assert contact(row,mut out)== -2
+    row[7]=2.0f32
+    row[8]= -0.1f32
+    assert contact(row,mut out)== -2
+    row[8]=1.1f32
+    assert contact(row,mut out)== -2
+}
