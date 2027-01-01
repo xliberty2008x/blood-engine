@@ -42,7 +42,7 @@ priv fn World.part(w: World, id: str) -> u64 {
     w.parts.len()
 }
 
-priv fn Report.number(r: Report, name: str) -> f64 {
+fn Report.number(r: Report, name: str) -> f64 {
     for m in r.measures { if m.name == name { return m.value } }
     -1.0
 }

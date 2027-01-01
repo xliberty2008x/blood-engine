@@ -12,9 +12,11 @@ const NEAREST: f64 = 0.01
 const REACH: u64 = 3
 /// Nothing is there, or the third point of a piece of hair.
 const NOWHERE: u32 = std.u32.MAX
+/// A plant is there. They never move and share their shapes, so their pieces are not counted.
+const PLANT: u32 = 4294967294
 
 /// A frame, and what is where in it.
-priv struct Moment {
+struct Moment {
     eye: contact.V
     ahead: contact.V
     right: contact.V
@@ -28,6 +30,8 @@ priv struct Moment {
     of: Vec<u32>
     a: Vec<f32>
     b: Vec<f32>
+    /// Which pixel of those around each, two to every side, shows the nearest thing.
+    before: Vec<u32>
     /// The light of each pixel, three numbers, and its knots.
     light: Vec<f32>
     knots: Vec<f32>
@@ -39,10 +43,14 @@ struct Steady {
     high: u64
     /// So many frames before and after a frame are laid over it.
     around: u64
+    /// Dots for a surface of a far plant in each pixel of the space that it takes up.
+    dots: f64 = 3.0
     /// Points that never move. A point of a piece below their number is one of them, any other is in `Moment.points`.
     still: Vec<f32>
     /// Three points for each piece of a surface, and two for each piece of a hair.
     pieces: Vec<u32>
+    /// The first piece of each coat of hair. All before them are of surfaces.
+    hair: Vec<u32>
     /// Radius of each point, of hairs only, by its place in `Moment.points`.
     radius: Vec<f32>
     /// The parts that may move, and a few hairs of each hide.
@@ -69,7 +77,7 @@ fn Apart.steps(a: Apart, hair: bool) -> Option<f64> {
 }
 
 fn Steady.new(w: World, wide: u64, high: u64, around: u64) -> Steady fails { bloodshot.Error } {
-    let s = Steady { wide, high, around, still: [], pieces: [], radius: [], moving: [], coats: [], frames: [], last: [] }
+    let s = Steady { wide, high, around, still: [], pieces: [], hair: [], radius: [], moving: [], coats: [], frames: [], last: [] }
     for moves in [false, true] {
         for i in 0..w.parts.len() {
             let p = w.parts[i]
@@ -88,6 +96,7 @@ fn Steady.new(w: World, wide: u64, high: u64, around: u64) -> Steady fails { blo
         }
         let first = (s.still.len() / 3 + s.radius.len()).to_u32()
         let knots = h.pelt.knots
+        s.hair.push((s.pieces.len() / 3).to_u32())
         for i in 0..some.hairs.len() {
             for j in 0..knots {
                 s.radius.push(1.0)
@@ -106,7 +115,7 @@ fn Steady.take(mut s: Steady, w: World, c: CameraDoc, rgb: [u8]) fails { bloodsh
     let n = s.wide * s.high
     let m = Moment {
         eye: v.eye, ahead: v.ahead, right: v.ahead.cross(v.up), up: v.up, zoom: 1.0 / v.pixel, points: Vec.with_capacity(3 * s.radius.len())
-        near: Vec.filled(n, 0.0f32), of: Vec.filled(n, NOWHERE), a: Vec.filled(n, 0.0f32), b: Vec.filled(n, 0.0f32), light: Vec.with_capacity(3 * n), knots: []
+        near: Vec.filled(n, 0.0f32), of: Vec.filled(n, NOWHERE), a: Vec.filled(n, 0.0f32), b: Vec.filled(n, 0.0f32), before: [], light: Vec.with_capacity(3 * n), knots: []
     }
     for x in rgb { m.light.push(bright[x.to_u64()]) }
     m.knots = s.knots(m.light)
@@ -119,6 +128,8 @@ fn Steady.take(mut s: Steady, w: World, c: CameraDoc, rgb: [u8]) fails { bloodsh
         }
     }
     s.place(mut m)
+    for g in w.groves { for t in g.stands { m.plant(s, g, t) } }
+    m.before = s.nearest(m.near)
     s.frames.push(move m)
 }
 
@@ -204,6 +215,60 @@ priv fn Steady.place(s: Steady, mut m: Moment) {
     }
 }
 
+/// Put a plant into the picture. Far away its leaves are finer than a pixel and lie between the middles of them.
+/// There some of them are enough, a dot for each: as many as `dots` in a pixel of the space that the plant takes up.
+priv fn Moment.plant(mut m: Moment, s: Steady, g: Grove, t: Growth) {
+    let (way, size) = (solid(t.place.origin).sub(m.eye), t.place.y.length().to_f64())
+    let (deep, reach, wide) = (way.dot(m.ahead), size * g.reach[t.sort].to_f64(), size * g.wide[t.sort].to_f64())
+    let (x, y) = (0.5 * s.wide.to_f64() / m.zoom, 0.5 * s.high.to_f64() / m.zoom)
+    for (off, side) in [(way.dot(m.right), x), (way.dot(m.up), y)] {
+        if std.f64.abs(off) > side * deep + reach * std.f64.sqrt(1.0 + side * side) { return }
+    }
+    let near = deep - wide - reach * std.f64.abs(m.ahead.y)
+    let most = if near > 0.0 { std.f64.max(1.0, s.dots * 2.0 * wide * reach * (m.zoom / near) * (m.zoom / near)) } else { std.f64.INFINITY }
+    for n in 0u64..3 {
+        let mesh = g.sorts[t.sort].surface(n).mesh
+        let all = mesh.indices.len() / 3
+        if all.to_f64() > 2.0 * most {
+            let step = (all.to_f64() / most).to_u64()
+            let k = step / 2
+            while k < all {
+                let p = m.shown(s, solid(t.place.point(mesh.positions[mesh.indices[3 * k].to_u64()])))
+                k += step
+                if !(p.2 > 0.0 && p.0 >= 0.0 && p.1 >= 0.0 && p.0 < s.wide.to_f64() && p.1 < s.high.to_f64()) { continue }
+                let z = p.1.to_u64() * s.wide + p.0.to_u64()
+                if p.2.to_f32() > m.near[z] { m.near[z] = p.2.to_f32(); m.of[z] = PLANT }
+            }
+            continue
+        }
+        let at: Vec<(f64, f64, f64)> = Vec.with_capacity(mesh.positions.len())
+        for p in mesh.positions { at.push(m.shown(s, solid(t.place.point(p)))) }
+        for k in 0..all {
+            let (p, q, r) = (at[mesh.indices[3 * k].to_u64()], at[mesh.indices[3 * k + 1].to_u64()], at[mesh.indices[3 * k + 2].to_u64()])
+            if p.2 == 0.0 || q.2 == 0.0 || r.2 == 0.0 { continue }
+            m.face(s, PLANT, Tip { x: p.0, y: p.1, near: p.2, b: 0.0, a: 0.0 }, Tip { x: q.0, y: q.1, near: q.2, b: 1.0, a: 0.0 }, Tip { x: r.0, y: r.1, near: r.2, b: 0.0, a: 1.0 })
+        }
+    }
+}
+
+/// Which pixel of those around each, two to every side, shows the nearest thing.
+priv fn Steady.nearest(s: Steady, near: [f32]) -> Vec<u32> {
+    let at: Vec<u32> = Vec.from_fn(near.len(), |i| i.to_u32())
+    for turn in 0u64..2 {
+        let (long, rows, step, next) = if turn == 0 { (s.wide, s.high, 1u64, s.wide) } else { (s.high, s.wide, s.wide, 1u64) }
+        let line: Vec<u32> = Vec.filled(long, 0u32)
+        for r in 0..rows {
+            for i in 0..long { line[i] = at[r * next + i * step] }
+            for i in 0..long {
+                let best = line[i]
+                for j in (if i > 2 { i - 2 } else { 0u64 })..std.num.min(long, i + 3) { if near[line[j].to_u64()] > near[best.to_u64()] { best = line[j] } }
+                at[r * next + i * step] = best
+            }
+        }
+    }
+    at
+}
+
 /// A corner of a face in the picture: where, one divided by how deep, and how much it has of the second and of the
 /// third point of its piece.
 @derive(Copy)
@@ -259,13 +324,13 @@ priv fn Moment.face(mut m: Moment, s: Steady, t: u32, p: Tip, q: Tip, r: Tip) {
 
 /// Where what is in a pixel of frame `m` was or will be in the picture of frame `o`: how far it moves, and how deep
 /// it is there. 0: it is not in sight of it.
-priv fn Steady.way(s: Steady, m: Moment, o: Moment, x: u64, y: u64) -> (f64, f64, f64) {
+fn Steady.way(s: Steady, m: Moment, o: Moment, x: u64, y: u64) -> (f64, f64, f64) {
     let z = y * s.wide + x
     let (u, v) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
-    if m.of[z] == NOWHERE {
-        // Far away, where only the way that the camera looks counts.
+    if m.of[z] >= PLANT {
+        // What stands still is where it is seen now. Far away only the way that the camera looks counts.
         let way = m.ahead.add(m.right.mul((u - 0.5 * s.wide.to_f64()) / m.zoom)).add(m.up.mul((0.5 * s.high.to_f64() - v) / m.zoom))
-        let t = o.shown(s, o.eye.add(way.mul(1.0e6)))
+        let t = o.shown(s, if m.of[z] == PLANT { m.eye.add(way.mul(1.0 / m.near[z].to_f64())) } else { o.eye.add(way.mul(1.0e6)) })
         return (t.0 - u, t.1 - v, t.2)
     }
     let t = 3 * m.of[z].to_u64()
@@ -335,41 +400,60 @@ priv fn Steady.read(s: Steady, knots: [f32], x: f64, y: f64) -> (f64, f64, f64) 
 /// Frame `o` laid over frame `k`: three numbers for each pixel, and minus one where it does not show the same place.
 priv fn Steady.lay(s: Steady, k: u64, o: u64, knots: [f32]) -> Vec<f32> {
     let m = s.frames[k]
-    let to = s.frames[o]
     let n = s.wide * s.high
     let way: Vec<(f32, f32, f32)> = Vec.with_capacity(n)
-    for y in 0..s.high { for x in 0..s.wide { let t = s.way(m, to, x, y); way.push((t.0.to_f32(), t.1.to_f32(), t.2.to_f32())) } }
+    for y in 0..s.high { for x in 0..s.wide { let t = s.way(m, s.frames[o], x, y); way.push((t.0.to_f32(), t.1.to_f32(), t.2.to_f32())) } }
     let out: Vec<f32> = Vec.filled(3 * n, -1.0f32)
     for y in 0..s.high {
         for x in 0..s.wide {
-            // On an outline a pixel goes with the thing in front.
             let z = y * s.wide + x
-            let (front, fx, fy) = (z, x, y)
+            let front = z
             for (dx, dy) in [(0u64, 1u64), (1u64, 0u64), (2u64, 1u64), (1u64, 2u64)] {
                 if x + dx == 0 || y + dy == 0 || x + dx > s.wide || y + dy > s.high { continue }
                 let q = (y + dy - 1) * s.wide + x + dx - 1
-                if m.near[q] > 1.02f32 * m.near[front] { front = q; fx = x + dx - 1; fy = y + dy - 1 }
+                if m.near[q] > 1.02f32 * m.near[front] { front = q }
             }
-            let t = way[front]
-            let (u, v) = (x.to_f64() + 0.5 + t.0.to_f64(), y.to_f64() + 0.5 + t.1.to_f64())
-            if !(u >= 0.0 && v >= 0.0 && u < s.wide.to_f64() && v < s.high.to_f64()) { continue }
-            // Is it in sight there?
-            let (pu, pv) = (fx.to_f64() + t.0.to_f64(), fy.to_f64() + t.1.to_f64())
-            let fine = false
-            for (dx, dy) in [(0.0f64, 0.0f64), (1.0f64, 0.0f64), (0.0f64, 1.0f64), (1.0f64, 1.0f64)] {
-                let (i, j) = (std.f64.floor(pu) + dx, std.f64.floor(pv) + dy)
-                if !(i >= 0.0 && j >= 0.0 && i < s.wide.to_f64() && j < s.high.to_f64()) { continue }
-                let there = to.near[j.to_u64() * s.wide + i.to_u64()]
-                if std.f32.abs(there - t.2) <= 0.01f32 * t.2 || (there == 0.0f32 && m.of[front] == NOWHERE) { fine = true }
+            // On an outline a pixel may be a part of the thing in front or just beside it. What is more alike tells.
+            let best = 9.0f32
+            for with in [front, z] {
+                let c = s.light_there(k, o, z, with, way[with], knots)
+                if c.0 < 0.0f32 { continue }
+                let off = std.f32.abs(c.0 - m.light[3 * z]) + std.f32.abs(c.1 - m.light[3 * z + 1]) + std.f32.abs(c.2 - m.light[3 * z + 2])
+                if off < best { best = off; out[3 * z] = c.0; out[3 * z + 1] = c.1; out[3 * z + 2] = c.2 }
+                if front == z || s.coat(m.of[front]) > 0 && s.coat(m.of[front]) == s.coat(m.of[z]) { break }
             }
-            if !fine { continue }
-            let c = s.read(knots, u, v)
-            out[3 * z] = c.0.to_f32()
-            out[3 * z + 1] = c.1.to_f32()
-            out[3 * z + 2] = c.2.to_f32()
         }
     }
     out
+}
+
+/// The light in frame `o` of what pixel `z` of frame `k` shows, if it goes the way that pixel `with` does. Minus one:
+/// it is not in sight there.
+priv fn Steady.light_there(s: Steady, k: u64, o: u64, z: u64, with: u64, way: (f32, f32, f32), knots: [f32]) -> (f32, f32, f32) {
+    let none = (-1.0f32, -1.0f32, -1.0f32)
+    let m = s.frames[k]
+    let to = s.frames[o]
+    let (u, v) = ((z % s.wide).to_f64() + 0.5 + way.0.to_f64(), (z / s.wide).to_f64() + 0.5 + way.1.to_f64())
+    if !(u >= 0.0 && v >= 0.0 && u < s.wide.to_f64() && v < s.high.to_f64()) { return none }
+    let (i, j) = (std.f64.floor((with % s.wide).to_f64() + way.0.to_f64()), std.f64.floor((with / s.wide).to_f64() + way.1.to_f64()))
+    let found = false
+    for (dx, dy) in [(0.0f64, 0.0f64), (1.0f64, 0.0f64), (0.0f64, 1.0f64), (1.0f64, 1.0f64)] {
+        let (x, y) = (i + dx, j + dy)
+        if !(x >= 0.0 && y >= 0.0 && x < s.wide.to_f64() && y < s.high.to_f64()) { continue }
+        let there = to.near[y.to_u64() * s.wide + x.to_u64()]
+        if std.f32.abs(there - way.2) <= 0.01f32 * way.2 || (there == 0.0f32 && m.of[with] == NOWHERE) { found = true }
+    }
+    if !found { return none }
+    // Light near an outline is mixed with that of the thing in front. When that thing stands elsewhere in the two
+    // frames, its rim would stay behind it.
+    let (here, other) = (m.before[with].to_u64(), to.before[v.to_u64() * s.wide + u.to_u64()].to_u64())
+    let rise = to.near[other] / std.f32.max(way.2, 1.0e-9f32) - 1.0f32
+    if rise > 0.02f32 && rise > 1.5f32 * (m.near[here] / std.f32.max(m.near[with], 1.0e-9f32) - 1.0f32) {
+        let coat = s.coat(m.of[with])
+        if coat == 0 || coat != s.coat(to.of[other]) { return none }
+    }
+    let c = s.read(knots, u, v)
+    (c.0.to_f32(), c.1.to_f32(), c.2.to_f32())
 }
 
 /// The mean of a square of pixels around each, of those that have a number, in place. `has` says which.
@@ -392,8 +476,16 @@ priv fn Steady.smooth(s: Steady, mut x: Vec<f32>, has: [bool]) {
     }
 }
 
+/// The coat that a piece belongs to, counted from 1. 0: it is a surface, or nothing.
+priv fn Steady.coat(s: Steady, piece: u32) -> u64 {
+    if piece >= PLANT { return 0 }
+    let k = s.hair.len()
+    while k > 0 && s.hair[k - 1] > piece { k -= 1 }
+    k
+}
+
 /// 1 when there is hair in pixel `i` of frame `k`.
-priv fn Steady.hairy(s: Steady, k: u64, i: u64) -> u64 { let o = s.frames[k].of[i]; if o != NOWHERE && s.pieces[3 * o.to_u64() + 2] == NOWHERE { 1 } else { 0 } }
+priv fn Steady.hairy(s: Steady, k: u64, i: u64) -> u64 { std.num.min(1, s.coat(s.frames[k].of[i])) }
 
 /// Frame `k` with its neighbours laid over it. `k` counts from the first frame that is still here.
 priv fn Steady.blend(s: Steady, k: u64) -> Vec<f32> {
@@ -419,7 +511,7 @@ priv fn Steady.blend(s: Steady, k: u64) -> Vec<f32> {
         for h in 0u64..2 {
             some[h].sort()
             let noise = if some[h].len() > 0 { some[h][some[h].len() / 2] } else { 0.0f32 }
-            widths.push(std.num.clamp(8.0f32 * noise, 0.016f32, 0.1f32))
+            widths.push(if h == 1 { std.num.clamp(8.0f32 * noise, 0.016f32, 0.1f32) } else { std.num.clamp(4.0f32 * noise, 0.008f32, 0.06f32) })
         }
         for i in 0..n {
             if !has[i] { continue }

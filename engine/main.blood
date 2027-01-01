@@ -10,7 +10,9 @@ const USAGE: str = "blood-engine <command> SCENE.json [options]
   export SCENE.json --out DIR                      write the Roblox package
   audit  SCENE.json --out DIR                      read the package back and compare it with the scene
   film   SCENE.json --out DIR --to S [--from S] [--fps 1..120] [--camera ID] [--samples 1..1024] [--frames]
-                                                   draw a video, and with --frames keep its pictures
+         [--steady 0..8] [--drawn DIR]             draw a video, and with --frames keep its pictures. Each frame is
+                                                   averaged with 3 before and 3 after it: --steady says with how many.
+                                                   With --drawn its pictures are 00000.png, 00001.png … in DIR already
   check, render and film take --hair 0.01..1: draw only this share of all hairs, each as much wider.
   All but settle and film take --time S: the scene S seconds after its beginning. 50/30 is frame 50 at 30
   frames a second. check SCENE.json --to S looks through a film without drawing it.
@@ -29,7 +31,7 @@ struct Args {
     to: f64 = 0.0
     fps: u64 = 30
     frames: bool = false
-    /// Where the pictures of a film are, when they were drawn before.
+    /// Where the pictures of a film are, when they were drawn before, and with how many on each side they are averaged.
     drawn: str = ""
     around: u64 = 3
     hair: f64 = 1.0

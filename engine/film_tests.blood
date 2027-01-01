@@ -30,7 +30,7 @@ priv fn pictures_in(mp4: [u8]) -> u64 {
     0
 }
 
-test "engine: a frame of a film is the same as the one drawn alone" {
+test "engine: a frame of a film is the same as the one drawn alone, when its neighbours are left out" {
     provide { bloodshot.FilmHost } {
         let dir = folder("film")
         defer { std.sys.Fs.remove_tree(dir) ?? () }
@@ -40,7 +40,7 @@ test "engine: a frame of a film is the same as the one drawn alone" {
         let hashes: Vec<str> = []
         for name in ["one", "two"] {
             let r = Report.new("film")
-            w.film(d, 0, k, FrameOptions { samples: 2 }, true, std.path.join(dir, name), mut r)?
+            w.film(d, 0, k, FrameOptions { samples: 2, around: 0 }, true, std.path.join(dir, name), mut r)?
             assert r.outputs.len() == 2
             hashes.push(r.outputs[1].sha256.clone())
         }
@@ -53,8 +53,8 @@ test "engine: a frame of a film is the same as the one drawn alone" {
             w.pose(t)
             let now = w.motion.freeze(d, t)
             w.render(now, now.cameras[0], FrameOptions { samples: 2 }, alone)?
-            let picture = std.sys.Fs.read(alone)?
-            assert std.sys.Fs.read(std.path.join(dir, "one/front/0000$n.png"))? == picture
+            let picture = bloodshot.load_rgb_image(alone)?.rgb
+            assert bloodshot.load_rgb_image(std.path.join(dir, "one/front/0000$n.png"))?.rgb == picture
             assert before != picture
             before = picture
         }
@@ -64,6 +64,44 @@ test "engine: a frame of a film is the same as the one drawn alone" {
         assert std.sys.Fs.list(std.path.join(dir, "three"))?.len() == 1
         w.film(d, 0, Reel { first: 3, end: 4, fps: 10 }, FrameOptions { samples: 2 }, true, std.path.join(dir, "one"), mut r)?
         assert r.has("old_frames")
+    }
+}
+
+/// A furry ball that turns and goes by in front of a wall, and a camera that goes the other way.
+priv const ROLLS: str = r##"{"format":"blood.scene/1","name":"rolls","materials":[{"id":"coat","color":"#a08060","fur":{"length_mm":12,"per_cm2":60,"lift":0.6,"flow_deg":30}},{"id":"plain","color":"#808890"}],
+"objects":[{"id":"ball","shape":{"kind":"sphere","radius":0.05},"at":[0,0,0],"material":"coat"},{"id":"wall","shape":{"kind":"box","size":[1,1,0.01]},"at":[0,0,-0.2],"material":"plain"}],
+"moves":[{"id":"ball","keys":[{"t":0,"at":[-0.02,0,0]},{"t":1,"at":[0.02,0,0],"turn":[0,20,0]}]},{"id":"front","keys":[{"t":0,"at":[0.03,0.02,0.6]},{"t":1,"at":[-0.03,0.02,0.6]}]}],
+"lights":[{"id":"lamp","at":[0.3,0.6,0.8],"power":3,"kind":{"kind":"area","size":[0.3,0.3],"target":[0,0,0]}}],
+"cameras":[{"id":"front","eye":[0.03,0.02,0.6],"target":[0,0,0],"fov_deg":18}],"render":{"width":96,"height":64,"samples":4}}"##
+
+test "engine: fur boils less in a film, which can also be made of frames that were drawn before" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("rolls")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let r = Report.new("film")
+        let .Some(d) = SceneDoc.parse(ROLLS, mut r) else { assert false; return }
+        d.check(mut r)
+        let w = World.load(d, ".", 256, mut r)?
+        w.grow(d, 1.0, mut r)
+        assert r.ok && w.hides.len() == 1
+        let k = Reel { first: 2, end: 9, fps: 20 }
+        let told: Vec<Report> = []
+        // At once; as they are drawn; and from those.
+        for (name, around, from) in [("whole", 3u64, ""), ("raw", 0, ""), ("later", 3, std.path.join(dir, "raw/front"))] {
+            let r = Report.new("film")
+            w.film(d, 0, k, FrameOptions { samples: 4, around, drawn: from.clone() }, true, std.path.join(dir, name), mut r)?
+            assert r.ok && r.outputs.len() == 2
+            told.push(r)
+        }
+        assert told[0].outputs[1].sha256 == told[2].outputs[1].sha256 && told[0].outputs[1].sha256 != told[1].outputs[1].sha256
+        let (before, after) = (told[0].number("front.hair_flicker_drawn"), told[0].number("front.hair_flicker"))
+        assert after > 0.0 && after < 0.6 * before
+        assert told[1].number("front.hair_flicker") == told[1].number("front.hair_flicker_drawn")
+        // Frames that are not there are named before anything is made.
+        let r = Report.new("film")
+        w.film(d, 0, Reel { first: 2, end: 12, fps: 20 }, FrameOptions { samples: 4, drawn: std.path.join(dir, "raw/front") }, true, std.path.join(dir, "gaps"), mut r)?
+        assert r.has("no_picture") && r.findings[0].message == "3 of 10 pictures are not here, the first is 00009.png"
+        assert !std.sys.Fs.exists(std.path.join(dir, "gaps"))?
     }
 }
 
