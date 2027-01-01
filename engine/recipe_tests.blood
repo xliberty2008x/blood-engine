@@ -44,3 +44,11 @@ test "engine: a broken expression is a finding" {
         assert r.has("bad_expression")
     }
 }
+
+test "engine: brackets nested without end are a finding, not a crash" {
+    let deep = "(".repeat(100000)
+    let r = Report.new("check")
+    let text = "{\"params\":{},\"x\":\"=${deep}1\"}"
+    assert fill_recipe(text, std.json.Value.Null, "use[0]", mut r).is_none()
+    assert r.has("bad_expression")
+}
