@@ -10,6 +10,7 @@
 - 2026-12-31 · feat · [Нормаль мікрорельєфу](relief/README.md) за двома похідними висоти враховує розтяг, перекіс і віддзеркалення поверхні. [Задача №23](https://github.com/xliberty2008x/blood-engine/issues/23).
 - 2026-12-31 · feat · [Парні краї](seam/README.md) змикаються на спільній лінії без перетину в контрольних перерізах. [Задача №148](https://github.com/xliberty2008x/blood-engine/issues/148).
 - 2026-12-31 · feat · [Профіль пружного стрижня](reed/README.md) дає напрямки ланок за природним вигином і розподіленим навантаженням. [Задача №150](https://github.com/xliberty2008x/blood-engine/issues/150).
+- 2026-12-31 · feat · [Посадка ока в параметричній очниці](orbit/README.md). [Задача №152](https://github.com/xliberty2008x/blood-engine/issues/152).
 
 - 2026-12-31 · fix · Кулі, що торкаються точно, розходяться після ковзного удару за кілька подій, а не зустрічаються в ту саму мить без кінця. Задача [#18](https://github.com/xliberty2008x/blood-engine/issues/18)
 - 2026-12-31 · feat · [Зісковзування наклейки](balls/cue.md#зісковзування-наклейки): за конусом тертя куля йде вбік і слабше. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
