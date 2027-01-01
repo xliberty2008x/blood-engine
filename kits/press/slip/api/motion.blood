@@ -33,36 +33,122 @@ priv fn direction(axis:[f32],start:u64,end:u64,hz:u64) -> f64 fails {Problem} {
     std.f64.sqrt(s)
 }
 
-priv fn tangent(d:[f64;3],axis:[f32],length:f64) -> f64 {
-    let sum=0.0f64
-    for i in 0u64..3 {
-        let j=(i+1)%3
-        let q=d[i]*axis[j].to_f64()-d[j]*axis[i].to_f64()
-        sum+=q*q
-    }
-    std.f64.sqrt(sum)/length
+// При великому сумісному русі двох поверхонь не віднімаємо два вже
+// заокруглені шляхи. Зберігаємо старші й молодші частини добутків та
+// додаємо їх від найменшої частини суми до найбільшої.
+priv fn halves(x:f64,y:f64) -> (f64,f64) {
+    let sx=134217729.0f64*x
+    let sy=134217729.0f64*y
+    let a=sx-(sx-x)
+    let b=sy-(sy-y)
+    let p=x*y
+    let r=((a*b-p)+(x-a)*b)+a*(y-b)
+    (p,r+(x-a)*(y-b))
 }
 
-// Обидві сітки можуть рухатись. Номер вершини один і той самий на обох
-// кінцях кроку. Номер грані потрібний тільки в момент вибору пари.
-priv fn track(a:[f32],b:[f32],c:[f32],d:[f32],top:[u32],base:[u32],g:clearance.Gap,
-              axis:[f32],length:f64) -> (f64,f64) {
-    let delta=[0.0f64,0.0,0.0]
+priv fn insert(mut parts:[f64],len:u64,term:f64) -> u64 {
+    if term==0.0 { return len }
+    let write=0u64
+    let hi=term
+    for i in 0u64..len {
+        let x=parts[i]
+        if std.f64.abs(x)>std.f64.abs(hi) { let t=x; x=hi; hi=t }
+        let sum=hi+x
+        let lo=x-(sum-hi)
+        if lo!=0.0 { parts[write]=lo; write+=1 }
+        hi=sum
+    }
+    if hi!=0.0 { parts[write]=hi; write+=1 }
+    write
+}
+
+priv fn weighted(mut parts:[f64],len:u64,x:f64,y:f64) -> u64 {
+    if x==0.0 || y==0.0 { return len }
+    let (hi,lo)=halves(x,y)
+    let n=insert(mut parts,len,lo)
+    insert(mut parts,n,hi)
+}
+
+priv fn value(parts:[f64],len:u64) -> f64 {
+    let sum=0.0f64
+    for i in 0u64..len { sum+=parts[i] }
+    sum
+}
+
+// Номер вершини зберігається на обох кінцях кроку. Номер грані
+// потрібний тільки в момент вибору пари. Проєктуємо до заокруглення
+// вектора руху. Добуток двох f32 (координата й напрямок) точний у f64.
+priv fn component(a:[f32],b:[f32],c:[f32],d:[f32],top:[u32],base:[u32],
+                  g:clearance.Gap,dir:[f32]) -> f64 {
+    // 9 пар × 3 осі × 4 координати × 2 частини ваги × 2 частини добутку.
+    let parts=[0.0f64;432]
+    let len=0u64
     for i in 0u64..3 {
+        if g.upper_weights[i]==0.0 { continue }
         let u=3*top[3*g.upper_id+i].to_u64()
         for j in 0u64..3 {
+            if g.lower_weights[j]==0.0 { continue }
             let v=3*base[3*g.lower_id+j].to_u64()
-            let w=g.upper_weights[i]*g.lower_weights[j]
+            let (hi,lo)=halves(g.upper_weights[i],g.lower_weights[j])
             for k in 0u64..3 {
-                let upper=c[u+k].to_f64()-a[u+k].to_f64()
-                let lower=d[v+k].to_f64()-b[v+k].to_f64()
-                delta[k]+=w*(upper-lower)
+                if dir[k]==0.0 { continue }
+                for q in [c[u+k],-a[u+k],b[v+k],-d[v+k]] {
+                    let x=q.to_f64()*dir[k].to_f64()
+                    len=weighted(mut parts,len,x,hi)
+                    len=weighted(mut parts,len,x,lo)
+                }
             }
         }
     }
-    let normal=0.0f64
-    for k in 0u64..3 { normal+=delta[k]*axis[k].to_f64() }
-    (tangent(delta,axis,length),std.f64.abs(normal)/length)
+    value(parts,len)
+}
+
+// Квадрат малого, але ще представного зміщення може округлитися до
+// нуля. Для дуже малих аргументів спершу виносимо спільний масштаб.
+// Для проєкцій координат f32 переповнення при піднесенні до квадрата
+// немає. Звичний діапазон лишаємо без додаткового округлення.
+priv fn magnitude(x:f64,y:f64,z:f64,factor:f64) -> f64 {
+    let peak=std.num.max(std.f64.abs(x),std.num.max(std.f64.abs(y),std.f64.abs(z)))
+    if peak==0.0 { return 0.0 }
+    if peak>=1.0e-140 { return std.f64.sqrt(factor*(x*x+y*y+z*z)) }
+    let a=x/peak
+    let b=y/peak
+    let c=z/peak
+    peak*std.f64.sqrt(factor*(a*a+b*b+c*c))
+}
+
+priv fn track(a:[f32],b:[f32],c:[f32],d:[f32],top:[u32],base:[u32],g:clearance.Gap,
+              axis:[f32],length:f64) -> (f64,f64) {
+    let normal=component(a,b,c,d,top,base,g,axis)
+    let cross=[0.0f64;3]
+    for i in 0u64..3 {
+        let j=(i+1)%3
+        if axis[i]==0.0 && axis[j]==0.0 { continue }
+        let dir=[0.0f32;3]
+        dir[i]=axis[j]
+        dir[j]= -axis[i]
+        let q=component(a,b,c,d,top,base,g,dir)
+        cross[i]=q
+    }
+    (magnitude(cross[0],cross[1],cross[2],1.0)/length,std.f64.abs(normal)/length)
+}
+
+// Для руху самого мінімуму маємо тільки дві точки f64 з clearance.
+priv fn migration(g:clearance.Gap,h:clearance.Gap,axis:[f32],length:f64) -> f64 {
+    let cross=[0.0f64;3]
+    for i in 0u64..3 {
+        let j=(i+1)%3
+        let x=axis[i].to_f64()
+        let y=axis[j].to_f64()
+        let parts=[0.0f64;8]
+        let len=weighted(mut parts,0,h.upper[i],y)
+        len=weighted(mut parts,len,-g.upper[i],y)
+        len=weighted(mut parts,len,g.upper[j],x)
+        len=weighted(mut parts,len,-h.upper[j],x)
+        let q=value(parts,len)
+        cross[i]=q
+    }
+    magnitude(cross[0],cross[1],cross[2],1.0)/length
 }
 
 priv fn hit(a:[f32],ia:[u32],b:[f32],ib:[u32],axis:[f32]) -> Option<clearance.Gap> fails {Problem} {
@@ -81,11 +167,9 @@ priv fn compare(a:[f32],ia:[u32],b:[f32],ib:[u32],c:[f32],ic:[u32],d:[f32],id:[u
     let .Some(h)=last else { return .None }
     let (forward,x)=track(a,b,c,d,ia,ib,g,axis,length)
     let (backward,y)=track(a,b,c,d,ic,id,h,axis,length)
-    let distance=std.f64.sqrt(0.5*(forward*forward+backward*backward))
-    let shift=[0.0f64,0.0,0.0]
-    for i in 0u64..3 { shift[i]=h.upper[i]-g.upper[i] }
+    let distance=magnitude(forward,backward,0.0,0.5)
     .Some(Motion{forward,backward,distance,speed:distance/dt,normal:std.num.max(x,y),
-                 migration:tangent(shift,axis,length),gap_change:h.distance-g.distance})
+                 migration:migration(g,h,axis,length),gap_change:h.distance-g.distance})
 }
 
 priv fn find(parts:[meshframe.Part],name:str) -> u64 fails {Problem} {

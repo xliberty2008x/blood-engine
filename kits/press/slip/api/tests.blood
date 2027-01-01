@@ -139,3 +139,52 @@ test "незмінність результату FFI без пари та пр�
     assert ffi_step(a,i,a,i,c,i,a,[0u32,1,9],n,t,mut out)== -3
     assert out==v
 }
+
+test "закриття малого зазору при великому спільному зсуві" {
+    let a=items(0.0,0.25,0.0)
+    for r in [4503599627370496.0f32,1.0e+30,-1.0e+30] {
+        let b=[tile("tab",0.0,r,0.0),tile("plate",0.0,r,0.0)]
+        let .Some(s)=step(pair(),on(17),a,on(167),b)? else { assert false; return }
+        assert s.normal==0.25 && s.gap_change== -0.25
+        assert s.forward==0.0 && s.backward==0.0 && s.speed==0.0
+        let .Some(t)=step(pair(),on(17),b,on(167),a)? else { assert false; return }
+        assert t.normal==0.25 && t.gap_change==0.25 && t.distance==0.0
+    }
+}
+
+test "зустрічний рух кінців опори не приховує рух середини накладки" {
+    let a=items(0.0,0.0,0.0)
+    let b=items(0.0,0.0,0.0)
+    a[0].positions=[0.0f32,0.0,0.0,0.0,0.25,1.0,0.5,0.5,0.0]
+    b[0].positions=[0.125f32,0.25,0.0,0.0,0.0,1.0,0.5,0.5,0.0]
+    b[1].positions=[-1.0f32,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
+    for r in [4503599627370496.0f32,1.0e+30] {
+        a[1].positions=[-r,0.0,0.0,r,0.0,0.0,0.0,0.0,1.0]
+        let .Some(s)=step(pair(),on(17),a,on(167),b)? else { assert false; return }
+        assert s.forward==0.125 && s.backward==0.0 && s.normal==0.25
+        assert near(s.distance,std.f64.sqrt(1.0f64/128.0)) && near(s.speed,4.0*s.distance)
+        let .Some(t)=step(pair(),on(17),b,on(167),a)? else { assert false; return }
+        assert t.backward==s.forward && t.forward==s.backward && t.speed==s.speed
+    }
+}
+
+test "спільний масштаб осі не губить малий дотичний рух" {
+    let m=1.0f32
+    let r=1.0f32
+    let expected=1.0f64
+    for i in 0u64..149 { m*=0.5 }
+    for i in 0u64..127 { r*=2.0 }
+    for i in 0u64..425 { expected*=0.5 }
+    let a=items(0.0,0.0,0.0)
+    a[0].positions=[m,0.0,0.0, m,0.25,0.25, 0.5,0.25,0.0]
+    a[1].positions=[0.0f32,0.0,0.0, r,0.0,0.0, 0.0,0.0,1.0]
+    let b=a.clone()
+    b[1].positions[5]= -m
+    for scale in [1.0f32,m,r] {
+        let p=pair()
+        p.axis[1]=scale
+        let .Some(s)=step(p,on(17),a,on(167),b)? else { assert false; return }
+        assert s.forward==expected && s.backward==expected
+        assert s.distance==expected && s.speed==4.0*expected
+    }
+}
