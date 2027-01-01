@@ -1,0 +1,171 @@
+namespace loadlag
+
+@derive(Show, std.Json)
+pub struct LoadlagProblem {
+    pub code:i32
+    pub index:u64
+    pub message:str
+}
+
+// Time is measured in radians of undamped phase, velocity in units per radian.
+// A unit step response C=1-A has derivative B. A linear ramp contributes
+// the mean R of C over the interval. Return [C, B, R, det(I-M)].
+priv fn loadlag_coeff(u:f64, z:f64) -> [f64;4] {
+    let r=std.f64.sqrt((1.0-z)*(1.0+z))
+    let decay=std.f64.exp(-z*u)
+    let b=decay*std.f64.sin(r*u)/r
+    let h=std.f64.sin(0.5*r*u)
+    let loss=1.0-decay
+    // Preserve weak damping at multiples of the natural period.
+    if z*u<0.00001 {
+        let a=z*u
+        loss=a*(1.0-a*(0.5-a/6.0))
+    }
+    let c=loss+2.0*decay*h*h-z*b
+    let ramp=1.0-(b+2.0*z*c)/u
+    if u<0.125 {
+        // The subtraction for R loses the entire response on short steps.
+        // Integrate the series of C''+2*z*C'+C=1 term by term instead.
+        let prev=0.0
+        let term=0.5*u*u
+        c=term
+        ramp=term/3.0
+        for j in 3u64..14u64 {
+            let k=j.to_f64()
+            let next=-(2.0*z*u*term+u*u*prev/(k-1.0))/k
+            prev=term
+            term=next
+            c+=term
+            ramp+=term/(k+1.0)
+        }
+    }
+    return [c,b,ramp,loss*loss+4.0*decay*h*h]
+}
+
+// Equilibrium positions are force/stiffness, linear between keys.
+// The periodic endpoint duplicates the first key. Solve for both initial
+// displacement and velocity by inverting I-M over one complete period.
+pub fn loadlag_track(target:[f32],dt:f32,hz:f32,damping:f32,periodic:i32,mut out:[f32]) fails { LoadlagProblem } {
+    if target.len()<2 || out.len()!=target.len() {
+        fail LoadlagProblem {code:-1,index:out.len(),message:"Supply two or more keys and one output per key."}
+    }
+    if !(dt>0.0 && hz>0.0 && damping>0.0 && damping<1.0 && std.f32.is_finite(dt) && std.f32.is_finite(hz)) {
+        fail LoadlagProblem {code:-2,index:0,message:"Use positive finite seconds and hertz and damping in (0,1)."}
+    }
+    for i in 0u64..target.len() {
+        if !std.f32.is_finite(target[i]) {
+            fail LoadlagProblem {code:-2,index:i,message:"Supply finite equilibrium positions."}
+        }
+    }
+    let n=target.len()-1
+    if periodic!=0 && (periodic!=1 || target[n]!=target[0]) {
+        fail LoadlagProblem {code:-3,index:n,message:"Use mode 0 or close the last key exactly in mode 1."}
+    }
+    let u=2.0*std.f64.PI*hz.to_f64()*dt.to_f64()
+    let z=damping.to_f64()
+    let m=loadlag_coeff(u,z)
+    // Separate the static mode. A constant cycle has an exact equilibrium
+    // even when the free response closes to within machine precision.
+    let offset=if periodic==1 {target[0].to_f64()} else {0.0}
+    if periodic==1 {
+        let steady=true
+        for f in target { if f!=target[0] {steady=false} }
+        if steady {
+            for i in 0u64..target.len() { out[i]=target[0] }
+            return
+        }
+    }
+    let x=target[0].to_f64()-offset
+    let v=0.0
+    let passes=if periodic==1 {2u64} else {1u64}
+    for pass in 0u64..passes {
+        let emit=pass+1==passes
+        if !emit {x=0.0}
+        for i in 0u64..n {
+            if emit {
+                out[i]=(x+offset).to_f32()
+                if !std.f32.is_finite(out[i]) {
+                    fail LoadlagProblem {code:-4,index:i,message:"Rescale the load for finite output."}
+                }
+            }
+            let a=target[i].to_f64()
+            let diff=target[i+1].to_f64()-a
+            let gap=(a-offset)-x
+            x+=m[0]*gap+m[1]*v+m[2]*diff
+            v+=m[1]*gap-(m[0]+2.0*z*m[1])*v+(m[0]/u)*diff
+        }
+        if !emit {
+            let phase=n.to_f64()*u
+            let p=loadlag_coeff(phase,z)
+            // Near a full turn, phase roundoff is amplified by the
+            // squared pole distance. Compare f64 and f32 resolutions.
+            // Short cycles have no full turn and use the series above.
+            let phase_error=phase*std.f64.exp(-z*phase)*1.862645149230957e-9
+            if phase>=std.f64.PI && p[3]<=phase_error {
+                fail LoadlagProblem {code:-5,index:n,message:"Ill-conditioned cycle. Increase damping or detune the period."}
+            }
+            let first=((p[0]+2.0*z*p[1])*x+p[1]*v)/p[3]
+            v=(p[0]*v-p[1]*x)/p[3]
+            x=first
+        }
+    }
+    out[n]=if periodic==1 {out[0]} else {x.to_f32()}
+    if !std.f32.is_finite(out[n]) {
+        fail LoadlagProblem {code:-4,index:n,message:"Rescale the load for finite output."}
+    }
+}
+
+@export("loadlag_sample")
+pub fn loadlag_sample(target:[f32],dt:f32,hz:f32,damping:f32,periodic:i32,mut out:[f32]) -> i32 {
+    try { loadlag_track(target,dt,hz,damping,periodic,mut out)?; 1 } catch { e => e.code }
+}
+
+
+test "loadlag: constant equilibrium and exact seam" {
+    let y=[0.0f32;4]
+    assert loadlag_sample([2.0f32;4],0.025,5.0,0.72,0,mut y)==1
+    for x in y {assert x==2.0}
+    assert loadlag_sample([2.0f32;4],0.025,5.0,0.72,1,mut y)==1
+    for x in y {assert x==2.0}
+    assert loadlag_sample([0.0f32,1.0,-1.0,0.0],0.025,5.0,0.72,1,mut y)==1
+    assert y[0]==y[3] && y[0]!=0.0
+}
+
+test "loadlag: ramp and subdivision" {
+    let y=[0.0f32;3]
+    let p=[0.0f32;5]
+    assert loadlag_sample([0.0f32,1.0,0.0],0.125,2.0,0.5,0,mut y)==1
+    assert loadlag_sample([0.0f32,0.5,1.0,0.5,0.0],0.0625,2.0,0.5,0,mut p)==1
+    assert y[0]==0.0 && y[1]>0.0 && y[1]<y[2]
+    assert std.f32.abs(y[1]-p[2])<0.000001 && std.f32.abs(y[2]-p[4])<0.000001
+}
+
+test "loadlag: short ramp starts cubically in time at fixed slope" {
+    let y=[0.0f32;2]
+    assert loadlag_sample([0.0f32,1.0],0.00000001,1.0,0.75,0,mut y)==1
+    assert y[1]>6.57e-16f32 && y[1]<6.59e-16f32
+}
+
+test "loadlag: reject bad shape, bad parameters, open cycles and overflow" {
+    let y=[0.0f32;3]
+    let k=[0.0f32,1.0,2.0]
+    assert loadlag_sample([1.0f32],0.1,1.0,0.5,0,mut y)==-1
+    assert loadlag_sample(k,0.0,1.0,0.5,0,mut y)==-2
+    assert loadlag_sample(k,0.1,1.0,1.0,0,mut y)==-2
+    assert loadlag_sample(k,0.1,1.0,0.5,1,mut y)==-3
+    assert loadlag_sample(k,0.1,1.0,0.5,2,mut y)==-3
+    let large=3.0e38f32
+    assert loadlag_sample([-large,large,large],0.25,1.0,0.05,0,mut y)==-4
+    k[2]=large*large
+    try {loadlag_track(k,0.1,1.0,0.5,0,mut y)?; assert false} catch {e => assert e.index==2 && e.code==-2}
+}
+
+test "loadlag: separate constant mode and diagnose a near-resonant cycle" {
+    let y=[0.0f32;5]
+    assert loadlag_sample([2.0f32;5],0.25,1.0,1.0e-18f32,1,mut y)==1
+    for x in y {assert x==2.0}
+    let q=[0.0f32;3]
+    assert loadlag_sample([0.0f32,1.0,0.0],0.5,1.0,1.0e-9f32,1,mut q)==-5
+    assert loadlag_sample([0.0f32,1.0,0.0],1.0e-8f32,1.0,0.5,1,mut q)==1
+    assert std.f32.abs(q[0]-0.5)<0.000001
+}

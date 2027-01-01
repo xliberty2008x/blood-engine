@@ -34,6 +34,8 @@
 - feat · [Скручування м’якого шару](twist/README.md) між двома рухомими опорами. Задача [#200](https://github.com/xliberty2008x/blood-engine/issues/200).
 
 - 2027-01-01 · feat · [Просторовий згин](bendarc/README.md) одночасно враховує дві компоненти кривини й переносить переріз без осьового скручування. [Задача №204](https://github.com/xliberty2008x/blood-engine/issues/204).
+- 2027-01-01 · feat · [Пружний відгук](loadlag/README.md) під змінним навантаженням для відкритого руху та усталеного циклу. [Задача №206](https://github.com/xliberty2008x/blood-engine/issues/206).
+
 - 2026-12-31 · fix · Кулі, що торкаються точно, розходяться після ковзного удару за кілька подій, а не зустрічаються в ту саму мить без кінця. Задача [#18](https://github.com/xliberty2008x/blood-engine/issues/18)
 - 2026-12-31 · feat · [Зісковзування наклейки](balls/cue.md#зісковзування-наклейки): за конусом тертя куля йде вбік і слабше. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
 - 2026-12-31 · feat · [Удар одним викликом](balls/web.md) для WebAssembly і C: масиви того, хто викликає, без окремого формату. [Задача №30](https://github.com/xliberty2008x/blood-engine/issues/30).
