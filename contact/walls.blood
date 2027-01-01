@@ -43,6 +43,14 @@ pub fn Shape.look(s: Shape, p: V, radius: f64, mut hits: Vec<collide.Hit>) -> Ne
     out
 }
 
+/// Is there a face within `radius` metres of a point? That is found much sooner than what `look` tells. `hits` is
+/// room to work in.
+pub fn Shape.close_by(s: Shape, p: V, radius: f64, mut hits: Vec<collide.Hit>) -> bool {
+    let .Some(mesh) = s.mesh else { return false }
+    mesh.near([p.x.to_f32(), p.y.to_f32(), p.z.to_f32()], radius.to_f32(), mut hits) catch { _ => return false }
+    hits.len() > 0
+}
+
 /// Is `Near` still good for a point at `p` that has to know everything within `reach` metres?
 @inline pub fn Near.holds(n: Near, p: V, reach: f64) -> bool {
     let gone = p.sub(n.at)
