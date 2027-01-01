@@ -11,7 +11,7 @@ const NEAREST: f64 = 0.01
 /// The mean around a pixel takes in so many on each side.
 const REACH: u64 = 3
 /// Nothing is there, or the third point of a piece of hair.
-const NOWHERE: u32 = std.u32.MAX
+const NO_PIECE: u32 = std.u32.MAX
 /// A plant is there. They never move and share their shapes, so their pieces are not counted.
 const PLANT: u32 = 4294967294
 
@@ -100,7 +100,7 @@ fn Steady.new(w: World, wide: u64, high: u64, around: u64) -> Steady fails { blo
         for i in 0..some.hairs.len() {
             for j in 0..knots {
                 s.radius.push(1.0)
-                if j > 0 { let q = first + (i * knots + j).to_u32(); s.pieces.push(q - 1); s.pieces.push(q); s.pieces.push(NOWHERE) }
+                if j > 0 { let q = first + (i * knots + j).to_u32(); s.pieces.push(q - 1); s.pieces.push(q); s.pieces.push(NO_PIECE) }
             }
         }
         s.coats.push(some)
@@ -115,7 +115,7 @@ fn Steady.take(mut s: Steady, w: World, c: CameraDoc, rgb: [u8]) fails { bloodsh
     let n = s.wide * s.high
     let m = Moment {
         eye: v.eye, ahead: v.ahead, right: v.ahead.cross(v.up), up: v.up, zoom: 1.0 / v.pixel, points: Vec.with_capacity(3 * s.radius.len())
-        near: Vec.filled(n, 0.0f32), of: Vec.filled(n, NOWHERE), a: Vec.filled(n, 0.0f32), b: Vec.filled(n, 0.0f32), before: [], light: Vec.with_capacity(3 * n), knots: []
+        near: Vec.filled(n, 0.0f32), of: Vec.filled(n, NO_PIECE), a: Vec.filled(n, 0.0f32), b: Vec.filled(n, 0.0f32), before: [], light: Vec.with_capacity(3 * n), knots: []
     }
     for x in rgb { m.light.push(bright[x.to_u64()]) }
     m.knots = s.knots(m.light)
@@ -184,12 +184,12 @@ priv fn Steady.place(s: Steady, mut m: Moment) {
     for t in 0..s.pieces.len() / 3 {
         let (i, j, k) = (s.pieces[3 * t], s.pieces[3 * t + 1], s.pieces[3 * t + 2])
         let (p, q) = (at[i.to_u64()], at[j.to_u64()])
-        let r = if k == NOWHERE { q } else { at[k.to_u64()] }
+        let r = if k == NO_PIECE { q } else { at[k.to_u64()] }
         if p.2 == 0.0 || q.2 == 0.0 || r.2 == 0.0 {
-            if k != NOWHERE && (p.2 > 0.0 || q.2 > 0.0 || r.2 > 0.0) { m.cut(s, t.to_u32(), [s.point(m, i), s.point(m, j), s.point(m, k)]) }
+            if k != NO_PIECE && (p.2 > 0.0 || q.2 > 0.0 || r.2 > 0.0) { m.cut(s, t.to_u32(), [s.point(m, i), s.point(m, j), s.point(m, k)]) }
             continue
         }
-        if k == NOWHERE {
+        if k == NO_PIECE {
             // A piece of hair: as wide as it is, and at least a pixel.
             let first = s.still.len() / 3
             let (ra, rb) = (std.f64.max(0.5, s.radius[i.to_u64() - first].to_f64() * m.zoom * p.2), std.f64.max(0.5, s.radius[j.to_u64() - first].to_f64() * m.zoom * q.2))
@@ -336,7 +336,7 @@ fn Steady.way(s: Steady, m: Moment, o: Moment, x: u64, y: u64) -> (f64, f64, f64
     let t = 3 * m.of[z].to_u64()
     let (i, j, k, a, b) = (s.pieces[t], s.pieces[t + 1], s.pieces[t + 2], m.a[z].to_f64(), m.b[z].to_f64())
     let (p, q) = (s.point(o, i), s.point(o, j))
-    if k != NOWHERE {
+    if k != NO_PIECE {
         let to = o.shown(s, p.add(q.sub(p).mul(b)).add(s.point(o, k).sub(p).mul(a)))
         return (to.0 - u, to.1 - v, to.2)
     }
@@ -441,7 +441,7 @@ priv fn Steady.light_there(s: Steady, k: u64, o: u64, z: u64, with: u64, way: (f
         let (x, y) = (i + dx, j + dy)
         if !(x >= 0.0 && y >= 0.0 && x < s.wide.to_f64() && y < s.high.to_f64()) { continue }
         let there = to.near[y.to_u64() * s.wide + x.to_u64()]
-        if std.f32.abs(there - way.2) <= 0.01f32 * way.2 || (there == 0.0f32 && m.of[with] == NOWHERE) { found = true }
+        if std.f32.abs(there - way.2) <= 0.01f32 * way.2 || (there == 0.0f32 && m.of[with] == NO_PIECE) { found = true }
     }
     if !found { return none }
     // Light near an outline is mixed with that of the thing in front. When that thing stands elsewhere in the two

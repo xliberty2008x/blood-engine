@@ -8,11 +8,13 @@ fn boxes_after(spheres: u32) -> u32 { return (arrayLength(&blockers) - 3u * sphe
 
 const NEAR = 8; // blockers that can shade one point at once
 
-// Integral of (a + b x) / (x x + r2)^2, the light of a strip on a tilted surface.
-fn strip(x: f32, r2: f32, a: f32, b: f32) -> f32 {
-  let r = sqrt(r2);
-  let q = 1.0 / (x * x + r2);
-  return a * (x * q + atan(x / r) / r) / (2.0 * r2) - 0.5 * b * q;
+// Integral of (a + b x) / (x x + r r)^2 from u to w, the light of a part of a strip on a tilted surface.
+fn strip(u: f32, w: f32, r: f32, a: f32, b: f32) -> f32 {
+  let r2 = r * r;
+  let p = 1.0 / (u * u + r2);
+  let q = 1.0 / (w * w + r2);
+  // Two arctangents make one angle.
+  return a * (w * q - u * p + turn(r * (w - u), r2 + u * w) / r) / (2.0 * r2) - 0.5 * b * (q - p);
 }
 
 struct Cut { start: f32, to: f32, share: f32 } // part of the strip in shade, share of its width
@@ -169,52 +171,65 @@ fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, x: vec2f) -> Cut 
   return Cut(start, to, min(1.0, abs(t.area) / ((to - start) * width)));
 }
 
+// All rays from the point to the lamp: where they pass the plane of the lamp, and one over its height.
+struct Beam { low: vec2f, high: vec2f, rise: f32 }
+
+// Whether the beam, which widens with height, meets a box somewhere between the lowest and the highest level of it.
+fn meets(beam: Beam, c: vec3f, half: vec3f) -> bool {
+  let down = clamp((c.y - half.y) * beam.rise, 0.0, 1.0);
+  let up = clamp((c.y + half.y) * beam.rise, 0.0, 1.0);
+  return down < 1.0 && c.y + half.y > 1e-5 && all(c.xz - half.xz <= max(down * beam.high, up * beam.high))
+    && all(c.xz + half.xz >= min(down * beam.low, up * beam.low));
+}
+
+struct Near { things: array<u32, NEAR>, gaps: array<f32, NEAR>, count: u32 }
+
+// A full list gives up its farthest blocker, near ones shade the most.
+fn keep(near: ptr<function, Near>, thing: u32, gap: f32) {
+  var at = (*near).count;
+  if (at == NEAR) {
+    at = 0u;
+    for (var j = 1u; j < NEAR; j++) { if ((*near).gaps[j] > (*near).gaps[at]) { at = j; } }
+    if ((*near).gaps[at] <= gap) { return; }
+  } else {
+    (*near).count++;
+  }
+  (*near).things[at] = thing;
+  (*near).gaps[at] = gap;
+}
+
 // Share of the lamp's light on a matte surface that arrives, from 0 to 1.
 fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   let h = lamp.at.y - p.y;
   if (h <= 0.0) { return 1.0; }
   let boxes = boxes_after(spheres);
-  // Keep only the blockers that some ray to the lamp can meet. At the height of its centre
-  // such a ray passes within the radius times the slant of the longest ray.
-  let away = lamp.at - p;
-  let slant = length(vec3f(abs(away.xz) + lamp.half, h).xzy) / h;
-  var close: array<u32, NEAR>;
-  var gaps: array<f32, NEAR>;
-  var kept = 0u;
-  for (var i = 0u; i < spheres + boxes; i++) {
-    let k = select(spheres + 2u * (i - spheres), i, i < spheres);
-    var c = blockers[k].xyz - p;
-    var half = select(blockers[k + 1u].xyz, blockers[k].www, i < spheres);
-    if (i >= spheres && blockers[k].w > 0.0) {
-      // The box around the rod is enough to choose what is near.
-      let end = blockers[k + 1u];
-      half = 0.5 * abs(end.xyz - blockers[k].xyz) + max(end.w, blockers[k].w);
-      c = 0.5 * (end.xyz + blockers[k].xyz) - p;
-    }
-    let size = select(length(half), half.x, i < spheres);
-    let t = clamp(c.y / h, 0.0, 1.0);
-    if (c.y + half.y <= 1e-5 || any(abs(c.xz - t * away.xz) > t * lamp.half + size * slant)) { continue; }
-    // A full list gives up its farthest blocker, near ones shade the most.
-    let gap = length(max(abs(c) - half, vec3f(0.0)));
-    var at = kept;
-    if (kept == NEAR) {
-      at = 0u;
-      for (var j = 1u; j < NEAR; j++) { if (gaps[j] > gaps[at]) { at = j; } }
-      if (gaps[at] <= gap) { continue; }
-    } else {
-      kept++;
-    }
-    close[at] = i;
-    gaps[at] = gap;
+  let beam = Beam(lamp.at.xz - p.xz - lamp.half, lamp.at.xz - p.xz + lamp.half, 1.0 / h);
+  var near = Near();
+  for (var i = 0u; i < spheres; i++) {
+    let ball = blockers[i];
+    let c = ball.xyz - p;
+    if (dot(c, n) + 0.999 * ball.w > 0.0 && meets(beam, c, ball.www)) { keep(&near, i, length(max(abs(c) - ball.w, vec3f(0.0)))); }
   }
-  if (kept == 0u) { return 1.0; }
+  for (var i = spheres; i < spheres + boxes; i++) {
+    let one = blockers[2u * i - spheres];
+    let two = blockers[2u * i - spheres + 1u];
+    var c = one.xyz - p;
+    var half = two.xyz;
+    if (one.w > 0.0) {
+      // The box around the rod is enough to choose what is near.
+      half = 0.5 * abs(two.xyz - one.xyz) + max(two.w, one.w);
+      c = 0.5 * (two.xyz + one.xyz) - p;
+    }
+    if (dot(c, n) + 0.999 * dot(half, abs(n)) > 0.0 && meets(beam, c, half)) { keep(&near, i, length(max(abs(c) - half, vec3f(0.0)))); }
+  }
+  if (near.count == 0u) { return 1.0; }
   let step = 2.0 * lamp.half.y / f32(strips);
   let middle = lamp.at.x - p.x;
   var whole = 0.0;
   var shade = 0.0;
   for (var s = 0u; s < strips; s++) {
     let z = lamp.at.z - p.z - lamp.half.y + (f32(s) + 0.5) * step;
-    let r2 = h * h + z * z;
+    let r = sqrt(h * h + z * z);
     let a = n.y * h + n.z * z;
     // Only the part above the horizon of the surface gives light.
     var start = middle - lamp.half.x;
@@ -223,8 +238,8 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
     if (to <= start) { continue; }
     var cuts: array<Cut, NEAR>;
     var found = 0;
-    for (var j = 0u; j < kept; j++) {
-      let i = close[j];
+    for (var j = 0u; j < near.count; j++) {
+      let i = near.things[j];
       var cut: Cut;
       if (i < spheres) {
         let ball = blockers[i];
@@ -245,12 +260,12 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
       cuts[at] = cut;
       found++;
     }
-    whole += strip(to, r2, a, n.x) - strip(start, r2, a, n.x);
+    whole += strip(start, to, r, a, n.x);
     var done = start;
     for (var i = 0; i < found; i++) {
       let begin = max(cuts[i].start, done);
       if (cuts[i].to <= begin) { continue; }
-      shade += cuts[i].share * (strip(cuts[i].to, r2, a, n.x) - strip(begin, r2, a, n.x));
+      shade += cuts[i].share * strip(begin, cuts[i].to, r, a, n.x);
       done = cuts[i].to;
     }
   }
@@ -271,4 +286,13 @@ fn glare_seen(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, roughness: f32, spheres:
   let to = min(aim + spread, high);
   let part = Lamp(vec3f(0.5 * (start.x + to.x), lamp.at.y, 0.5 * (start.y + to.y)), max(0.5 * (to - start), vec2f(1e-4)));
   return lamp_seen(part, p, n, spheres, 3u);
+}
+
+// Light of the lamp at a point with the shadows in it. What gives less than least has no shadow worth its time.
+fn lit_past(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, albedo: vec3f, surface: vec3f, spheres: u32, strips: u32, least: f32) -> vec3f {
+  let light = lit(lamp, p, n, v, albedo, surface);
+  var seen = vec2f(1.0);
+  if (max(light.matte.r, max(light.matte.g, light.matte.b)) > least) { seen.x = lamp_seen(lamp, p, n, spheres, strips); }
+  if (light.glare > least) { seen.y = glare_seen(lamp, p, n, v, surface.z, spheres); }
+  return light.matte * seen.x + light.glare * seen.y;
 }

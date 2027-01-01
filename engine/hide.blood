@@ -33,7 +33,7 @@ fn CameraDoc.view(c: CameraDoc, wide: u64, high: u64) -> fur.View {
 }
 
 /// The hairs of these hides that a picture needs, each where its part is now, drawn at least `least` pixels wide.
-/// When they are more than `room`, all are drawn wider. Returns the width that it took as well.
+/// When they are more than `room`, all are drawn wider, and when that does not help it fails. Returns the width that it took as well.
 fn World.seen(w: World, of: [u64], view: fur.View, least: f64, room: u64) -> (Vec<fur.Fewer>, f64) fails { bloodshot.Error } {
     let (out, width): (Vec<fur.Fewer>, f64) = ([], least)
     loop {
@@ -46,7 +46,9 @@ fn World.seen(w: World, of: [u64], view: fur.View, least: f64, room: u64) -> (Ve
             all += f.hairs.len()
             out.push(f)
         }
-        if all <= room || width > 1000.0 { break }
+        if all <= room { break }
+        // Each has become as thick as the length of its coat lets it, and still they are too many.
+        if width > 1000.0 { fail bloodshot.err(bloodshot.ErrorKind.Verify, "$all hairs are in sight and the picture holds $room, but hair this short cannot be drawn wider; make it less dense, or draw a share of it with --hair") }
         width = std.f64.max(0.05, 1.05 * width * all.to_f64() / room.to_f64())
         out = []
     }
@@ -86,6 +88,7 @@ fn FurDoc.check(f: FurDoc, at: str, mut r: Report) {
     check_range(mut r, "$at.gather", f.gather, 0.0, 1.0)
     check_range(mut r, "$at.roughness", f.roughness, 0.0, 1.0)
     check_range(mut r, "$at.min_px", f.min_px, 0.0, 1.0)
+    check_range(mut r, "$at.shade", f.shade, 0.0, 1.0)
     check_color(mut r, "$at.root", f.root)
     check_color(mut r, "$at.tip", f.tip)
     if f.layers.len() == 0 { r.error("bad_value", "$at.layers", "expected at least one kind of hair") }
@@ -134,7 +137,9 @@ pub fn World.grow(mut w: World, d: SceneDoc, share: f64, mut r: Report) {
         let ink = if p.hair.root.len() > 0 { none.clone() } else { w.ink(p, pelt) }
         let root = dyed(f.root, pelt, if p.hair.root.len() > 0 { p.hair.root } else { own }, ink)
         let tip = dyed(f.tip, pelt, if p.hair.tip.len() > 0 { p.hair.tip } else if p.hair.root.len() > 0 { p.hair.root } else { own }, if p.hair.tip.len() > 0 { none } else { ink })
-        let look = bloodshot.Material3D { fiber: true, roughness: f.roughness.to_f32() }
+        // The paint on the hairs is their whole colour. The material multiplies it, by 0.5 when nothing is said.
+        let shade = f.shade.to_f32()
+        let look = bloodshot.Material3D { fiber: true, albedo: bloodshot.v3(shade, shade, shade), roughness: f.roughness.to_f32() }
         w.hides.push(Hide { part: i, pelt, root, tip, look, min_px: f.min_px, most: STOUT * f.length_mm * 0.001 })
     }
     if w.hides.len() > 0 && d.render.bounces is .Some(n) && n < ENOUGH { r.warn("few_bounces", "render.bounces", "after $n bounces light has not come through a pale coat yet, and it looks dark in the shade; leave bounces out") }

@@ -1,0 +1,105 @@
+namespace live
+
+/// Share of the full side of the image that a frame is drawn with, chosen so that the work fits its time.
+/// One step is a twentieth, so 1920x1080 keeps whole pixels and its shape.
+pub struct Pace {
+    /// From LOWEST to 1. The host draws with it and the screen stretches the image.
+    pub scale: f32
+    priv sum: f32
+    priv worst: f32
+    priv frames: f32
+    // Groups in a row with room for the next step, and how many it takes.
+    priv calm: f32
+    priv need: f32
+    // Groups since the last step up, and groups left without steps down.
+    priv risen: f32
+    priv rest: f32
+    // Rest after a step down that did not help.
+    priv doubt: f32
+    // Time and scale before the last step down, zero when it is settled.
+    priv was_ms: f32
+    priv was_scale: f32
+}
+
+pub const LOWEST: f32 = 0.5
+/// Frames that make one decision.
+pub const GROUP: u64 = 10
+/// Numbers that the state takes across the ABI.
+pub const PACE: u64 = 11
+priv const TWENTIETHS: f32 = 20.0
+
+// The small addition keeps a value that stands on a step from falling to the one below.
+priv fn snap(x: f32) -> f32 { std.f32.floor(std.f32.clamp(x, LOWEST, 1.0) * TWENTIETHS + 0.001) / TWENTIETHS }
+
+/// start is the scale of the first frames: 1 for a computer, less for a phone.
+pub fn Pace.new(start: f32) -> Pace {
+    Pace { scale: snap(start), sum: 0.0, worst: 0.0, frames: 0.0, calm: 0.0, need: 6.0, risen: 1000.0, rest: 0.0,
+           doubt: 30.0, was_ms: 0.0, was_scale: 0.0 }
+}
+
+/// Tell how long the work of one frame took and how long it may take, both in milliseconds.
+/// Give the work, not the time between two frames: a screen that waits for its next refresh hides the room that is left.
+pub fn Pace.frame(mut p: Pace, ms: f32, budget: f32) {
+    if !std.f32.is_finite(ms) || ms < 0.0 || !std.f32.is_finite(budget) || budget <= 0.0 { return }
+    p.sum += ms
+    p.worst = std.num.max(p.worst, ms)
+    p.frames += 1.0
+    if p.frames < GROUP.to_f32() { return }
+    // One stutter, say a new shader, is not a slow picture.
+    let t = (p.sum - p.worst) / (p.frames - 1.0)
+    p.sum = 0.0
+    p.worst = 0.0
+    p.frames = 0.0
+    p.risen += 1.0
+    let held = p.rest > 0.0
+    if held { p.rest -= 1.0 }
+    if p.was_ms > 0.0 {
+        let pixels = (p.scale / p.was_scale) * (p.scale / p.was_scale)
+        let helped = t < p.was_ms * (1.0 - 0.25 * (1.0 - pixels))
+        let before = p.was_scale
+        p.was_ms = 0.0
+        if t > budget && !helped {
+            // Something else is slow. Give the sharp picture back and ask again later, each time later.
+            p.scale = before
+            p.rest = p.doubt
+            p.doubt = std.num.min(p.doubt * 2.0, 960.0)
+            p.calm = 0.0
+            return
+        }
+        if helped { p.doubt = 30.0 }
+    }
+    if t > budget {
+        p.calm = 0.0
+        if held || p.scale <= LOWEST { return }
+        // A step up that did not last makes the next one wait longer.
+        if p.risen < 30.0 { p.need = std.num.min(p.need * 2.0, 96.0) }
+        p.was_ms = t
+        p.was_scale = p.scale
+        let fits = p.scale * std.f32.sqrt(0.9 * budget / t)
+        p.scale = snap(std.num.clamp(fits, p.scale - 0.2, p.scale - 1.0 / TWENTIETHS))
+        return
+    }
+    let next = snap(p.scale + 1.0 / TWENTIETHS)
+    if next > p.scale && t * (next / p.scale) * (next / p.scale) < 0.85 * budget { p.calm += 1.0 } else { p.calm = 0.0 }
+    if p.calm >= p.need {
+        p.scale = next
+        p.calm = 0.0
+        p.risen = 0.0
+    }
+}
+
+// The state is PACE numbers that the host keeps. All zeros but the first, the scale to start with, begin anew.
+// Returns the scale of the next frame, zero when something is wrong.
+@export("live_pace")
+pub fn pace(mut state: [f32], ms: f32, budget: f32) -> f32 {
+    if state.len() != PACE || !std.f32.is_finite(state[0]) { return 0.0 }
+    let p = Pace.new(state[0])
+    if state[5] > 0.0 {
+        p = Pace { scale: state[0], sum: state[1], worst: state[2], frames: state[3], calm: state[4], need: state[5], risen: state[6],
+                   rest: state[7], doubt: state[8], was_ms: state[9], was_scale: state[10] }
+    }
+    p.frame(ms, budget)
+    let all = [p.scale, p.sum, p.worst, p.frames, p.calm, p.need, p.risen, p.rest, p.doubt, p.was_ms, p.was_scale]
+    for i in 0..PACE { state[i] = all[i] }
+    p.scale
+}

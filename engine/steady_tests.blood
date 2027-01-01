@@ -132,7 +132,7 @@ test "a plant is followed by how far it is, and a far one is found by a few of i
             for y in 0u64..180 { for x in 0u64..320 {
                 let z = y * 320 + x
                 let way = steady.way(m, o, x, y)
-                if m.of[z] == NOWHERE { assert std.f64.abs(way.0) < 0.001; continue }
+                if m.of[z] == NO_PIECE { assert std.f64.abs(way.0) < 0.001; continue }
                 assert m.of[z] == PLANT
                 // The camera goes by 5 cm, and what is so many metres away by that much less.
                 let deep = 1.0 / m.near[z].to_f64()

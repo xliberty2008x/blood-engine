@@ -159,6 +159,10 @@ test "engine: a model brings its own hair, and that goes where the skeleton take
         let (body, _) = large.hides[0].whole(large)?
         assert std.f32.abs(body.positions[last].sub(body.positions[0]).length() - 0.02) < 0.0004
         assert large.hides[0].root[0] == WHITEST && std.f32.abs(large.hides[0].tip[0] - 0.8) < 0.000001
+        // Nothing takes light away from these colours unless the scene asks for it.
+        assert large.hides[0].look.albedo.x == 1.0
+        let (_, dim, r) = haired_puppet(dir, "", same.replace("\"length_mm\"", "\"shade\":0.5,\"length_mm\""), "")?
+        assert r.ok && dim.hides[0].look.albedo.x == 0.5 && dim.hides[0].look.albedo.y == 0.5 && dim.hides[0].look.albedo.z == 0.5
     }
 }
 
@@ -309,6 +313,8 @@ test "engine: hair lies on the floor and makes way for what comes by" {
         let path = std.path.join(dir, "one.png")
         for t in [0.0f64, 1.0, 2.0] {
             w.pose(t)
+            // With the noise of the first moment.
+            w.time = 0.0
             let (now, _) = w.hides[0].whole(w)?
             for i in 0..now.positions.len() {
                 let p = now.positions[i]
@@ -380,6 +386,11 @@ test "engine: far away fewer and wider hairs are drawn, close by all of them, an
         // When there is no room for so many, all are drawn wider.
         let (some, width) = w.seen([0u64], seen(d, 0.9).view(200, 200), 0.0, few.hairs.len() / 3)?
         assert width > 1.0 && some[0].hairs.len() <= few.hairs.len() / 3 && some[0].hairs.len() > few.hairs.len() / 5
+        // No hair gets so wide that it looks like a scale. What is still too much is refused and not drawn.
+        let refused = false
+        let none: Vec<fur.Fewer> = []
+        let _ = w.seen([0u64], seen(d, 0.9).view(200, 200), 0.0, 20) catch { _ => { refused = true; (none, 0.0f64) } }
+        assert refused
         // A camera that comes closer finds the hair that it would find alone.
         let stage = Stage.new(w, d, FrameOptions { samples: 1 })?
         let path = std.path.join(dir, "far.png")
