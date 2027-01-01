@@ -1,0 +1,46 @@
+namespace seatspan
+
+test "seatspan: contact, release, reflection, zero slope" {
+    let rows=[3.0f32,-1.0,2.0,3.0,0.0,2.0,3.0,2.0,2.0,-3.0,2.0,2.0,3.0,2.0,0.0]
+    let out=[-5.0f32;5]
+    assert seatspan_sample(rows,mut out)==1
+    assert out[0]==0.0 && out[1]==0.0 && out[4]==0.0
+    assert std.f32.abs(out[2]-2.4)<1e-6 && out[3]==-out[2]
+    assert seatspan_offset(0.0f32,0.0f32,0.0f32)==0.0
+}
+
+test "seatspan: response is monotone and respects both bounds" {
+    let last=0.0f32
+    for j in 1u64..129 {
+        let x=j.to_f32()/16.0f32
+        let y=seatspan_offset(x,2.0f32,0.5f32)
+        let z=seatspan_offset(1.0f32,x,1.0f32)
+        assert y==z && last<y && y<x && y<1.0
+        assert y-last<=0.0625
+        assert std.f32.abs((y/x)*(y/x)+y*y-1.0)<1e-6
+        last=y
+    }
+}
+
+test "seatspan: intermediate products exceed or underflow f32" {
+    let large=3.0e38f32
+    let tiny=1.0e-30f32
+    assert seatspan_offset(-large,large,large)==-large
+    assert seatspan_offset(tiny,large,large)==tiny
+    assert seatspan_offset(large,tiny,1.0f32)==tiny
+    let x=seatspan_offset(tiny,tiny,1.0f32)
+    assert x>7.07e-31 && x<7.08e-31
+}
+
+test "seatspan: validate before writes and report the first bad index" {
+    let rows=[3.0f32,1.0,2.0,4.0,-1.0,-2.0]
+    let out=[-7.0f32;2]
+    let bad=[0.0f32;1]
+    assert seatspan_sample(rows,mut bad)==-1
+    assert seatspan_sample(bad,mut out)==-1
+    assert seatspan_sample(rows,mut out)==-3
+    rows[3]=1.0e38f32
+    rows[4]=rows[3]*rows[3]
+    try { seatspan_rows(rows,mut out)?; assert false } catch { e => assert e.code==-2 && e.index==4 }
+    assert out[0]==-7.0 && out[1]==-7.0
+}
