@@ -67,7 +67,7 @@ static void present(NSWindow *window, WGPUSurface surface, WGPUDevice device, WG
             if (!live_drag(scene.initial, 12, dx, dy, rows, 12))
                 problem("camera", "mouse", "Передайте скінченний зсув миші.");
             wgpuQueueWriteBuffer(queue, camera, 0, rows, sizeof rows);
-            draw(device, queue, scene, render, to->z, to->c, target);
+            draw(device, queue, scene, render, to->z, to->c, target, 1);
             double elapsed = ms() - start;
             pace(speed, elapsed);
             if (wgpuSurfacePresent(surface) != WGPUStatus_Success)

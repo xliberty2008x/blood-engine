@@ -1,7 +1,7 @@
 """What each part of the light costs: one table with sixteen balls, drawn with parts left out.
 
-python3 cost.py [frames] after ./run.sh. Times are of this machine, only their ratios travel.
-They are of the GPU alone where it can tell them, otherwise of the whole frame."""
+python3 cost.py [frames] [passes] after ./run.sh. Times are of this machine, only their ratios travel.
+A graphics card needs more passes, say 16: a wait for it takes longer than one light frame."""
 import json
 import math
 from pathlib import Path
@@ -59,24 +59,24 @@ def table(view="table", lamp=True, shadow=True, coat=True):
     return scene
 
 
-def measure(scene, frames, folder, *more, exe=EXE):
+def measure(scene, frames, folder, percent=100, passes=1, exe=EXE):
     path = Path(folder) / "cost.json"
     path.write_text(json.dumps(scene))
-    out = subprocess.run([exe, "--scene", path, str(frames), "hd", *more], cwd=folder, check=True, capture_output=True, text=True).stdout
-    whole, gpu = (float(re.search(name + r"=([-\d.]+)", out)[1]) for name in ("median_ms", "gpu_ms"))
-    return gpu if gpu > 0 else whole
+    out = subprocess.run([exe, "--scene", path, str(frames), "hd", str(percent), str(passes)], cwd=folder, check=True, capture_output=True, text=True).stdout
+    return float(re.search(r"median_ms=([\d.]+)", out)[1])
 
 
 def main():
     frames = int(sys.argv[1]) if len(sys.argv) > 1 else 15
+    passes = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     with tempfile.TemporaryDirectory(dir=EXE.parent) as folder:
         for view in VIEWS:
             steps = [("no lamp", dict(lamp=False, shadow=False, coat=False)), ("+ lamp", dict(shadow=False, coat=False)),
                      ("+ lacquer", dict(shadow=False)), ("+ shadows, no lacquer", dict(coat=False)), ("everything", {})]
             for name, parts in steps:
-                print(f"{view}: {name}: {measure(table(view, **parts), frames, folder):.1f} ms", flush=True)
+                print(f"{view}: {name}: {measure(table(view, **parts), frames, folder, passes=passes):.2f} ms", flush=True)
             for percent in (70, 50):
-                print(f"{view}: everything at {percent}% of the side: {measure(table(view), frames, folder, str(percent)):.1f} ms", flush=True)
+                print(f"{view}: everything at {percent}% of the side: {measure(table(view), frames, folder, percent, passes):.2f} ms", flush=True)
 
 
 if __name__ == "__main__":
