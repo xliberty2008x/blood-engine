@@ -10,6 +10,8 @@ pub enum Mover {
     Skin { actor: u64, points: Vec<u32> }
     /// Snow under what moves. `snow_at` gives it its shape.
     Snow
+    /// Flakes in the air. `flurry_at` puts them where they are.
+    Flurry
 }
 
 /// The parts of a model with a skeleton, one for each surface of its file.
@@ -100,7 +102,7 @@ pub fn World.pose(mut w: World, t: f64) {
     for i in 0..w.motion.actors.len() { skins.push(w.motion.skin(i, t)) }
     for i in 0..w.parts.len() {
         match w.parts[i].mover {
-            .Nothing | .Snow => ()
+            .Nothing | .Snow | .Flurry => ()
             .Track { track } => {
                 let mesh = w.parts[i].home.clone()
                 to_world(mut mesh, w.motion.place(track, t))
@@ -118,4 +120,5 @@ pub fn World.pose(mut w: World, t: f64) {
         }
     }
     w.snow_at(t)
+    w.flurry_at(t)
 }

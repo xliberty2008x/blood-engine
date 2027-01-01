@@ -207,7 +207,7 @@ priv fn Part.goes_with(p: Part, q: Part) -> bool {
 }
 
 /// The hairs of a part where the part is now, as `fur` gives them, and the room that they can reach. They lie
-/// down on the things that they meet. The part itself and what moves with it are nothing to meet: the hair
+/// down on the things that they meet, except for flakes in the air, which weigh nothing. The part itself and what moves with it are nothing to meet: the hair
 /// already grows as it lies there.
 priv fn Hide.strands(h: Hide, pelt: fur.Pelt, w: World) -> (Vec<f32>, (contact.V, contact.V)) fails { bloodshot.Error } {
     let p = w.parts[h.part]
@@ -217,7 +217,7 @@ priv fn Hide.strands(h: Hide, pelt: fur.Pelt, w: World) -> (Vec<f32>, (contact.V
     let room = fur.room(strands, h.pelt.knots)
     let things: Vec<f32> = []
     for i in 0..w.parts.len() {
-        if i == h.part || !w.shows(w.parts[i]) || p.goes_with(w.parts[i]) { continue }
+        if i == h.part || w.parts[i].mover is .Flurry || !w.shows(w.parts[i]) || p.goes_with(w.parts[i]) { continue }
         for x in w.parts[i].corners(room) { things.push(x) }
     }
     if fur.Ground.build(things) is .Some(ground) { let _ = ground.lay(mut strands, h.pelt.knots) }
@@ -227,7 +227,7 @@ priv fn Hide.strands(h: Hide, pelt: fur.Pelt, w: World) -> (Vec<f32>, (contact.V
 /// Does something that moves reach into a room now?
 fn World.stirs(w: World, room: (contact.V, contact.V)) -> bool {
     for p in w.parts {
-        if p.mover is .Nothing || !w.shows(p) { continue }
+        if p.mover is .Nothing || p.mover is .Flurry || !w.shows(p) { continue }
         let b = Bounds.of(p.mesh.positions)
         if meet(room, (solid(b.lo), solid(b.hi))) { return true }
     }

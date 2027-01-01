@@ -20,6 +20,7 @@ pub struct SceneDoc {
     pub cloths: Vec<ClothDoc> = []
     pub woods: Vec<WoodsDoc> = []
     pub snow: Vec<SnowDoc> = []
+    pub flurry: Vec<FlurryDoc> = []
     pub lights: Vec<LightDoc> = []
     pub cameras: Vec<CameraDoc> = []
     pub render: RenderDoc = RenderDoc {}
@@ -414,6 +415,30 @@ pub struct SnowDoc {
     pub trodden: f64 = 0.0
     pub cell_mm: f64 = 12.0
     /// Another number, other hills and crumbs.
+    pub seed: u64 = 1
+}
+
+/// Snow that falls, or petals, or dust in a beam, in a box that they never leave empty. It lies on nothing and
+/// leaves nothing behind: what lies on the ground is `snow`.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct FlurryDoc {
+    pub id: str
+    pub material: str
+    /// Middle of the floor of the box [x, y, z], and its size. Flakes come in at the top and go out at the floor.
+    pub at: Vec<f64> = []
+    pub size: Vec<f64> = [8.0, 5.0, 8.0]
+    pub count: u64 = 12000
+    /// How wide the largest flake is. The smallest has two fifths of that.
+    pub size_mm: f64 = 10.0
+    /// Mean metres a second down, and how far a flake may be from it, as a share. Larger ones are faster.
+    pub speed: f64 = 0.8
+    pub spread: f64 = 0.4
+    /// Metres a second along X and Z.
+    pub wind: Vec<f64> = []
+    /// How far a flake swings to each side.
+    pub sway: f64 = 0.05
+    /// Another number, other flakes.
     pub seed: u64 = 1
 }
 
