@@ -3,10 +3,13 @@
 namespace engine
 
 pub struct Draw { mesh: bloodshot.MeshId, look: bloodshot.Material3D }
+/// The same for a plant that stands in many places.
+pub struct Planting { mesh: bloodshot.MeshId, look: bloodshot.Material3D, places: Vec<bloodshot.Transform3D> }
 
 /// One camera on one world, ready for the renderer.
 pub struct Shot {
     draws: Vec<Draw>
+    plantings: Vec<Planting>
     lights: Vec<LightDoc>
     card: bloodshot.MeshId
     camera: bloodshot.Camera3D
@@ -20,6 +23,7 @@ impl bloodshot.Painter for Shot {
             for d in r.draws {
                 stage.scene3d.instance(d.mesh, bloodshot.Transform3D {}, d.look)
             }
+            for p in r.plantings { for at in p.places { stage.scene3d.instance(p.mesh, at, p.look) } }
             for l in r.lights { place_light(mut stage.scene3d, r.card, l) }
         }
     }
@@ -115,7 +119,7 @@ pub fn Stage.new(w: World, d: SceneDoc, opt: FrameOptions) -> Stage fails { bloo
     let ambient = (color(d.render.ambient) ?? bloodshot.v3(0.0, 0.0, 0.0)).mul(d.render.ambient_power.to_f32())
     let zero = bloodshot.v3(0.0, 0.0, 0.0)
     let shot = Shot {
-        draws: [], lights: [], card: bloodshot.MeshId { index: 0u32 }
+        draws: [], plantings: [], lights: [], card: bloodshot.MeshId { index: 0u32 }
         camera: bloodshot.Camera3D { eye: zero, target: zero, focus_distance: 1.0, fov_y_deg: 50.0 }
         trace: bloodshot.Trace3D {
             spp: (if fine { (opt.samples + 3) / 4 } else { opt.samples }).to_u32(), bounces: (d.render.bounces ?? if w.hides.len() > 0 { 32u64 } else { 6u64 }).to_u32()
@@ -124,7 +128,7 @@ pub fn Stage.new(w: World, d: SceneDoc, opt: FrameOptions) -> Stage fails { bloo
             sample_key: .Some(opt.seed), denoise_passes: if w.hides.len() > 0 { 0u32 } else { 4u32 }
             // Without this the pixels on an outline keep their raw noise and read as dotted lines.
             coverage_filter: 0.62
-            exposure: d.render.exposure.to_f32(), environment: ambient
+            exposure: d.render.exposure.to_f32(), environment: ambient, fog: haze(d.render)
         }
     }
     let seq = bloodshot.Seq.new()
@@ -143,9 +147,34 @@ pub fn Stage.new(w: World, d: SceneDoc, opt: FrameOptions) -> Stage fails { bloo
         if p.metric_uv != w.metric_uv && s.turned[p.look].is_none() { s.turned[p.look] = .Some(w.looks[p.look].trace(mut s.scene.geometry, p.metric_uv)?) }
         if p.mover is .Nothing && w.shows(p) { s.add(w, p)? }
     }
+    for g in w.groves { s.plant(g, w)? }
     s.scene.rig.card = s.scene.geometry.add(bloodshot.Mesh3D.panel())
     s.comb_still(w)?
     s
+}
+
+/// Half of a thing is left after `half_m`: what is left falls as an exponent of the distance.
+priv fn haze(q: RenderDoc) -> bloodshot.Fog {
+    let .Some(h) = q.haze else { return bloodshot.Fog {} }
+    let own = color(h.color ?? q.ambient) ?? bloodshot.v3(0.0, 0.0, 0.0)
+    bloodshot.Fog { density: (0.6931471805599453 / h.half_m).to_f32(), start_m: h.from_m.to_f32(), color: own.mul(q.ambient_power.to_f32()) }
+}
+
+/// Each sort goes over once, however many of it stand.
+priv fn Stage.plant(mut s: Stage, g: Grove, w: World) fails { bloodshot.Error } {
+    for k in 0..g.sorts.len() {
+        let places: Vec<bloodshot.Transform3D> = []
+        for t in g.stands { if t.sort == k { places.push(t.place) } }
+        if places.len() == 0 { continue }
+        for n in 0u64..3 {
+            let skin = g.sorts[k].surface(n)
+            if skin.triangles() == 0 { continue }
+            let look = w.looks[g.look(n)]
+            let paint: Vec<bloodshot.Paint3D> = Vec.with_capacity(skin.color.len())
+            for i in 0..skin.color.len() { paint.push(bloodshot.Paint3D { tint: look.paint(skin.color[i]), source: skin.mesh.positions[i] }) }
+            s.scene.rig.plantings.push(Planting { mesh: s.scene.geometry.painted_mesh(skin.mesh.clone(), paint)?, look: s.looks[g.look(n)].clone(), places: places.clone() })
+        }
+    }
 }
 
 /// Whether the part has a surface to be drawn. The hair on it is another matter.

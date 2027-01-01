@@ -1,0 +1,164 @@
+/// Woods: many plants from one row of a scene. A few are grown, and the rest are their copies, so a
+/// forest weighs as much in memory as a handful of trees.
+///
+/// Every place is decided by the square of ground that it is in and by the seed, never by its
+/// neighbours. Any piece of a wood can therefore be planted alone and fits the rest.
+namespace engine
+
+/// Plants of one scene. More would take minutes before the first ray.
+pub const MOST_PLANTS: u64 = 50000
+/// Share of its square that a plant may stand away from the middle. Two plants never come closer
+/// than what is left of a square between them.
+const STRAY: f64 = 0.8
+
+pub struct Grove {
+    pub id: str
+    /// Grown plants, each one metre of scale away from nothing: they stand on the origin.
+    pub sorts: Vec<Plant> = []
+    /// How far a sort reaches from the origin.
+    reach: Vec<f32> = []
+    pub stands: Vec<Growth> = []
+    bark: u64
+    needles: u64
+    snow: u64
+}
+
+/// Where one copy stands and which sort it copies.
+@derive(Copy)
+pub struct Growth { pub sort: u64, pub place: bloodshot.Transform3D }
+
+pub fn Grove.triangles(g: Grove) -> u64 {
+    let n = 0u64
+    for p in g.sorts { n += p.triangles() }
+    n
+}
+
+/// The three surfaces of a plant with their looks. An empty one has nothing to draw.
+pub fn Grove.look(g: Grove, surface: u64) -> u64 { if surface == 0 { g.bark } else if surface == 1 { g.needles } else { g.snow } }
+pub fn Plant.surface(p: Plant, surface: u64) -> view Painted { if surface == 0 { p.wood } else if surface == 1 { p.needles } else { p.snow } }
+
+fn SceneDoc.check_woods(d: SceneDoc, looks: Set<str>, mut ids: Set<str>, mut r: Report) {
+    let squares = 0.0f64
+    for i in 0..d.woods.len() {
+        let w = d.woods[i]
+        let at = "woods[$i]"
+        if !ids.insert(w.id.clone()) { r.error("duplicate_id", "$at.id", "${w.id} is already used") }
+        if w.kind != "pine" && w.kind != "bare" && w.kind != "bush" { r.error("bad_value", "$at.kind", "expected pine, bare or bush, found ${w.kind}") }
+        if !looks.contains(w.bark) { r.error("unknown_material", "$at.bark", "no material ${w.bark}") }
+        if w.kind == "pine" && w.needles.len() == 0 { r.error("unknown_material", "$at.needles", "a pine needs a material for its needles") }
+        if w.needles.len() > 0 && !looks.contains(w.needles) { r.error("unknown_material", "$at.needles", "no material ${w.needles}") }
+        if w.snow.len() > 0 && !looks.contains(w.snow) { r.error("unknown_material", "$at.snow", "no material ${w.snow}") }
+        for m in d.materials {
+            if (m.id == w.bark || m.id == w.needles || m.id == w.snow) && (m.fur.is_some() || m.glow > 0.0) {
+                r.error("plant_look", at, "${m.id} has fur or glow, and plants show neither; give them a material of their own")
+            }
+        }
+        check_range(mut r, "$at.snow_depth", w.snow_depth, 0.0, 1.0)
+        if !(w.y >= -500.0 && w.y <= 500.0) { r.error("out_of_range", "$at.y", "${w.y} is outside -500 to 500") }
+        check_range(mut r, "$at.spacing", w.spacing, 0.2, 100.0)
+        check_range(mut r, "$at.sorts", w.sorts.to_f64(), 1.0, 32.0)
+        if w.height.len() != 2 || !(w.height[0] >= 0.2 && w.height[1] >= w.height[0] && w.height[1] <= 60.0) {
+            r.error("bad_size", "$at.height", "expected [lowest, highest] between 0.2 and 60 m")
+        }
+        let fine = w.area.len() >= 3
+        for p in w.area { if p.len() != 2 || !(std.f64.abs(p[0]) <= 500.0 && std.f64.abs(p[1]) <= 500.0) { fine = false } }
+        if !fine { r.error("bad_vector", "$at.area", "expected three corners [x, z] or more, each within 500 m"); continue }
+        let size = extent(w.area)
+        if w.spacing >= 0.2 { squares += ((size.2 - size.0) / w.spacing + 1.0) * ((size.3 - size.1) / w.spacing + 1.0) }
+    }
+    // The squares around a slanting area count too: they are looked at even where nothing grows.
+    if squares > MOST_PLANTS.to_f64() * 4.0 { r.error("too_many_plants", "woods", "the areas hold about ${squares.to_u64()} squares; raise spacing or make them smaller") }
+}
+
+/// Lowest x and z, highest x and z.
+priv fn extent(area: [Vec<f64>]) -> (f64, f64, f64, f64) {
+    let (x0, z0, x1, z1) = (area[0][0], area[0][1], area[0][0], area[0][1])
+    for p in area {
+        x0 = std.num.min(x0, p[0])
+        z0 = std.num.min(z0, p[1])
+        x1 = std.num.max(x1, p[0])
+        z1 = std.num.max(z1, p[1])
+    }
+    (x0, z0, x1, z1)
+}
+
+/// Is the point inside the outline? A ray from it crosses the outline an odd number of times.
+priv fn inside(area: [Vec<f64>], x: f64, z: f64) -> bool {
+    let odd = false
+    let j = area.len() - 1
+    for i in 0..area.len() {
+        let (ax, az, bx, bz) = (area[i][0], area[i][1], area[j][0], area[j][1])
+        if (az > z) != (bz > z) && x < (bx - ax) * (z - az) / (bz - az) + ax { odd = !odd }
+        j = i
+    }
+    odd
+}
+
+/// What stands in one square of ground, whoever asks.
+priv fn square(w: WoodsDoc, ix: f64, iz: f64) -> (f64, f64, Growth) {
+    // Squares are counted from far outside, so that no number is below zero.
+    let key = scramble(scramble((ix + 4194304.0).to_u64()) ^ (iz + 4194304.0).to_u64())
+    let d = Dice { state: scramble(key ^ scramble(w.seed)) }
+    let x = (ix + 0.5 + (d.roll().to_f64() - 0.5) * STRAY) * w.spacing
+    let z = (iz + 0.5 + (d.roll().to_f64() - 0.5) * STRAY) * w.spacing
+    let sort = (d.roll() * w.sorts.to_f32()).to_u64()
+    let size = d.between(0.93, 1.07)
+    let t = bloodshot.Transform3D {}.yaw(d.roll() * TURN).scaled(size, size, size)
+    t.origin = bloodshot.v3(x.to_f32(), w.y.to_f32(), z.to_f32())
+    (x, z, Growth { sort: std.num.min(sort, w.sorts - 1), place: t })
+}
+
+pub fn WoodsDoc.plant(w: WoodsDoc) -> Vec<Growth> {
+    let out: Vec<Growth> = []
+    let s = extent(w.area)
+    let iz = std.f64.floor(s.1 / w.spacing)
+    while iz * w.spacing <= s.3 {
+        let ix = std.f64.floor(s.0 / w.spacing)
+        while ix * w.spacing <= s.2 {
+            let (x, z, stand) = square(w, ix, iz)
+            if inside(w.area, x, z) { out.push(stand) }
+            ix += 1.0
+        }
+        iz += 1.0
+    }
+    out
+}
+
+pub fn WoodsDoc.grow(w: WoodsDoc, sort: u64) -> Plant {
+    let share = (sort.to_f32() + 0.5) / w.sorts.to_f32()
+    let height = w.height[0].to_f32() + (w.height[1] - w.height[0]).to_f32() * share
+    let seed = scramble(w.seed ^ scramble(sort + 1))
+    let snow = if w.snow.len() > 0 { w.snow_depth.to_f32() } else { 0.0 }
+    if w.kind == "pine" { pine(seed, height, snow) } else if w.kind == "bare" { bare_tree(seed, height, snow) } else { bush(seed, height, snow) }
+}
+
+priv fn Painted.dye(mut p: Painted, tint: bloodshot.V3) {
+    for c in mut p.color { c = bloodshot.v3(c.x * tint.x, c.y * tint.y, c.z * tint.z) }
+}
+
+fn World.plant(mut w: World, d: SceneDoc, mut r: Report) {
+    let all = 0u64
+    for i in 0..d.woods.len() {
+        let doc = d.woods[i]
+        let bark = look_index(w.looks, doc.bark) ?? 0
+        let g = Grove { id: doc.id.clone(), bark, needles: look_index(w.looks, doc.needles) ?? bark, snow: look_index(w.looks, doc.snow) ?? bark }
+        g.stands = doc.plant()
+        all += g.stands.len()
+        if g.stands.len() == 0 { r.warn("no_plants", "woods[$i].area", "nothing grows here: the area is smaller than a square of ${doc.spacing} m") }
+        if all > MOST_PLANTS { r.error("too_many_plants", "woods[$i]", "$all plants so far, the most is $MOST_PLANTS; raise spacing"); return }
+        for k in 0..doc.sorts {
+            let p = doc.grow(k)
+            // Bark is painted around the colour of its material, like every other object.
+            p.wood.dye(w.looks[g.bark].tint)
+            p.needles.dye(w.looks[g.needles].tint)
+            p.snow.dye(w.looks[g.snow].tint)
+            let far = 0.0f32
+            for s in 0u64..3 { for q in p.surface(s).mesh.positions { far = std.num.max(far, q.length()) } }
+            g.reach.push(far)
+            g.sorts.push(p)
+        }
+        r.note("${g.id}.plants", g.stands.len().to_f64())
+        r.note("${g.id}.triangles_kept", g.triangles().to_f64())
+        w.groves.push(g)
+    }
+}

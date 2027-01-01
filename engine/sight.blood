@@ -49,9 +49,38 @@ priv fn World.probe(w: World, eye: bloodshot.V3, skip: f32, reach: f32, behind_c
     }
 }
 
+/// The same for plants. `part` counts them after the parts. Rays go into the plant's own place, where
+/// its one mesh serves every copy.
+priv fn World.probe_woods(w: World, eye: bloodshot.V3, skip: f32, reach: f32, mut rays: Vec<Probe>) {
+    for n in 0..w.groves.len() {
+        let g = w.groves[n]
+        for s in g.stands {
+            let size = s.place.y.length()
+            let from = eye.sub(s.place.origin)
+            if from.length() > g.reach[s.sort] * size + reach { continue }
+            let own = bloodshot.v3(from.dot(s.place.x), from.dot(s.place.y), from.dot(s.place.z)).mul(1.0 / (size * size))
+            let arm = bloodshot.v3(reach / size, reach / size, reach / size)
+            let near = Bounds { lo: own.sub(arm), hi: own.add(arm) }
+            for k in 0u64..3 {
+                let m = g.sorts[s.sort].surface(k).mesh
+                for t in 0..m.indices.len() / 3 {
+                    let a = m.positions[m.indices[t * 3].to_u64()]
+                    let b = m.positions[m.indices[t * 3 + 1].to_u64()]
+                    let c = m.positions[m.indices[t * 3 + 2].to_u64()]
+                    if !(Bounds { lo: a.min(b).min(c), hi: a.max(b).max(c) }).touches(near) { continue }
+                    for ray in mut rays {
+                        let dir = bloodshot.v3(ray.dir.dot(s.place.x), ray.dir.dot(s.place.y), ray.dir.dot(s.place.z)).mul(1.0 / size)
+                        if ray_triangle(own, dir, a, b, c) is .Some(d) && d * size > skip && d * size < ray.first { ray.first = d * size; ray.part = w.parts.len() + n }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Share of the rays that end within `reach`, and the part that stops most of them.
 priv fn World.blocked(w: World, rays: [Probe], reach: f32) -> (f64, str) {
-    let hits: Vec<u64> = Vec.filled(w.parts.len(), 0)
+    let hits: Vec<u64> = Vec.filled(w.parts.len() + w.groves.len(), 0)
     let all = 0u64
     let top = 0u64
     for ray in rays {
@@ -60,7 +89,7 @@ priv fn World.blocked(w: World, rays: [Probe], reach: f32) -> (f64, str) {
         hits[ray.part] += 1
         if hits[ray.part] > hits[top] { top = ray.part }
     }
-    let name = if all > 0 { w.parts[top].id.clone() } else { "" }
+    let name = if all == 0 { "" } else if top < w.parts.len() { w.parts[top].id.clone() } else { w.groves[top - w.parts.len()].id.clone() }
     (all.to_f64() / std.num.max(rays.len(), 1).to_f64(), name)
 }
 
@@ -88,6 +117,7 @@ pub fn World.check_sight(w: World, d: SceneDoc, mut r: Report) {
             }
         }
         w.probe(lens.eye, 0.0, reach, false, mut rays)
+        w.probe_woods(lens.eye, 0.0, reach, mut rays)
         let (share, name) = w.blocked(rays, reach)
         if share > 0.5 {
             r.error("camera_blind", "cameras[$i]", "part $name covers most of what camera ${c.id} sees; move the eye")
@@ -107,6 +137,7 @@ pub fn World.check_sight(w: World, d: SceneDoc, mut r: Report) {
         // The light leaves from the surface of its ball: a wire inside the ball hides nothing.
         let reach = radius.to_f32() + 0.15
         w.probe(at, radius.to_f32(), reach, true, mut rays)
+        w.probe_woods(at, radius.to_f32(), reach, mut rays)
         let (share, name) = w.blocked(rays, reach)
         if share > 0.98 { r.error("light_shut_in", "lights[$i]", "part $name closes light ${l.id} in on every side") }
     }

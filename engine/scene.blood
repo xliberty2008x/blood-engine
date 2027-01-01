@@ -17,6 +17,7 @@ pub struct SceneDoc {
     pub objects: Vec<ObjectDoc> = []
     pub bodies: Vec<BodyDoc> = []
     pub cloths: Vec<ClothDoc> = []
+    pub woods: Vec<WoodsDoc> = []
     pub lights: Vec<LightDoc> = []
     pub cameras: Vec<CameraDoc> = []
     pub render: RenderDoc = RenderDoc {}
@@ -311,6 +312,35 @@ pub struct TieDoc {
     pub height: f64 = 0.02
 }
 
+/// Plants of one kind over a piece of level ground. A forest is a few of these in one place: pines,
+/// bare trees between them, bushes below.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct WoodsDoc {
+    pub id: str
+    /// `pine`: bare trunk below, needles above. `bare`: a tree without leaves. `bush`: many thin stems.
+    pub kind: str
+    /// Corners [x, z] of the ground where they grow, in order around it.
+    pub area: Vec<Vec<f64>>
+    /// Height of the ground.
+    pub y: f64 = 0.0
+    /// One plant for each square of this size, somewhere in it.
+    pub spacing: f64
+    /// The lowest and the highest plant.
+    pub height: Vec<f64>
+    pub bark: str
+    /// Only a pine has needles.
+    pub needles: str = ""
+    /// Material of the snow on the branches. Empty: no snow.
+    pub snow: str = ""
+    /// 0 to 1: from a dusting to all that a branch can hold.
+    pub snow_depth: f64 = 0.6
+    /// Another number, another wood.
+    pub seed: u64 = 1
+    /// How many different plants are grown. The others repeat them, turned around.
+    pub sorts: u64 = 5
+}
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 pub struct LightDoc {
@@ -359,6 +389,20 @@ pub struct RenderDoc {
     pub exposure: f64 = 1.0
     pub ambient: str = "#000000"
     pub ambient_power: f64 = 0.0
+    pub haze: Option<HazeDoc> = .None
+}
+
+/// Air that hides what is far away. The farther a thing, the more of the haze and the less of the
+/// thing itself reaches the camera.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HazeDoc {
+    /// Distance at which half of a thing is left to see. At twice the distance it is a quarter.
+    pub half_m: f64
+    /// Air nearer than this to the camera is clear.
+    pub from_m: f64 = 0.0
+    /// Light of the haze itself, times `ambient_power`. Without it the far things fade into `ambient`, the sky.
+    pub color: Option<str>
 }
 
 @derive(std.Json)

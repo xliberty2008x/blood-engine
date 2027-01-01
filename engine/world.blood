@@ -33,6 +33,7 @@ pub struct World {
     pub molds: Vec<bloodshot.Mesh3D> = []
     /// How `source` and `objects` read their UVs.
     pub metric_uv: bool = false
+    pub groves: Vec<Grove> = []
     pub motion: Motion = Motion {}
     /// Hair, after `grow`.
     hides: Vec<Hide> = []
@@ -131,6 +132,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     }
     d.check_bodies(mut r)
     d.check_cloths(looks, mut ids, mut r)
+    d.check_woods(looks, mut ids, mut r)
     for i in 0..d.lights.len() {
         let l = d.lights[i]
         let at = "lights[$i]"
@@ -162,7 +164,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     d.check_motion(mut r)
     if d.cameras.len() == 0 { r.warn("no_camera", "cameras", "nothing to render without a camera") }
     if d.lights.len() == 0 && d.render.ambient_power <= 0.0 { r.warn("no_light", "lights", "the frame will be black") }
-    if d.source.is_none() && d.models.len() == 0 && d.objects.len() == 0 && d.cloths.len() == 0 { r.error("empty_scene", "objects", "no source, no models, no objects and no cloths") }
+    if d.source.is_none() && d.models.len() == 0 && d.objects.len() == 0 && d.cloths.len() == 0 && d.woods.len() == 0 { r.error("empty_scene", "objects", "no source, no models, no objects, no cloths and no woods") }
     check_range(mut r, "render.width", d.render.width.to_f64(), 16.0, 8192.0)
     check_range(mut r, "render.height", d.render.height.to_f64(), 16.0, 8192.0)
     if d.render.width % 2 != 0 || d.render.height % 2 != 0 {
@@ -174,6 +176,11 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     check_range(mut r, "render.exposure", d.render.exposure, 0.0001, 1.0e6)
     check_range(mut r, "render.ambient_power", d.render.ambient_power, 0.0, 1.0e6)
     check_color(mut r, "render.ambient", .Some(d.render.ambient.clone()))
+    if d.render.haze is .Some(h) {
+        check_range(mut r, "render.haze.half_m", h.half_m, 0.1, 100000.0)
+        check_range(mut r, "render.haze.from_m", h.from_m, 0.0, 100000.0)
+        check_color(mut r, "render.haze.color", h.color)
+    }
     check_range(mut r, "roblox.studs_per_meter", d.roblox.studs_per_meter, MIN_STUDS, 1000.0)
     check_range(mut r, "roblox.mesh_triangles", d.roblox.mesh_triangles.to_f64(), 100.0, 20000.0)
     check_range(mut r, "roblox.max_error_mm", d.roblox.max_error_mm, 0.0, 1000.0)
@@ -321,6 +328,7 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
         to_world(mut mesh, placement(o.at, o.turn))
         w.add(Part { id: o.id.clone(), look, mesh, home, color: Vec.filled(n, tint), metric_uv: w.metric_uv })
     }
+    w.plant(d, mut r)
     if r.ok { w.pose(0.0) }
     w
 }
@@ -334,7 +342,7 @@ fn World.add(mut w: World, move part: Part) {
     w.parts.push(part)
 }
 
-priv fn look_index(looks: [Look], id: str) -> Option<u64> {
+fn look_index(looks: [Look], id: str) -> Option<u64> {
     for i in 0..looks.len() { if looks[i].id == id { return .Some(i) } }
     .None
 }
