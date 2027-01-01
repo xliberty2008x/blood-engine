@@ -103,5 +103,14 @@ if [[ "$(cat "$ROOT/.engine-stamp" 2>/dev/null)" != "$stamp" ]]; then
   }
   echo "$stamp" > "$ROOT/.engine-stamp"
 fi
+# `pkg` is a copy of the packages of one compiler. The installer keeps the copy that it finds, or stops when
+# the next compiler has more of them, so the copy of another compiler makes way first.
+blood="$(tr -d '[:space:]' < "$ROOT/scripts/BLOOD_SHA")"
+of="$ROOT/.toolchain/pkg-of"
+if [[ -d "$ROOT/pkg" && "$(cat "$of" 2>/dev/null)" != "$blood" ]]; then
+  mkdir -p "$ROOT/.toolchain"
+  mv "$ROOT/pkg" "$(mktemp -d "$ROOT/.toolchain/pkg-before.XXXXXX")/"
+fi
 "$ROOT/scripts/install-toolchain.sh"
+echo "$blood" > "$of"
 "$REPO/scripts/build.sh"
