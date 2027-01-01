@@ -3,7 +3,7 @@ namespace bodies
 
 /// Another number when the same things come to rest in other places than before. Who keeps places knows by it
 /// which of them are out of date.
-pub const VERSION: u64 = 3
+pub const VERSION: u64 = 4
 
 @derive(Show)
 pub struct Problem { pub code: str, pub at: str, pub message: str }
@@ -29,7 +29,7 @@ pub struct Rested {
     pub place: contact.Place
     /// Its skin, if something presses on it.
     pub skin: Option<Dented> = .None
-    /// How fast its fastest point still went at the end, in m/s.
+    /// How fast its fastest point still went at the end, in m/s. For what trembles in one place that is next to nothing.
     pub drift: f64 = 0.0
     /// How deep its deepest dent is, in metres.
     pub deep: f64 = 0.0
@@ -60,12 +60,39 @@ const STEP: f64 = 0.001
 /// Everything has come to rest when no point is faster than this, in m/s, for so many steps.
 const CALM: f64 = 0.0002
 const QUIET: u64 = 60
+/// Or when for so many steps nothing has been farther than this from its place, in metres: on rough skins, and
+/// on those that stay.
+const LONG: u64 = 250
+const FITS: f64 = 0.0001
+const STAYS: f64 = 0.00002
 /// A dent begins at this depth, in metres.
 const SEEN: f64 = 0.000001
+
+/// Is it something that can lie anywhere? `at` is its name in what is said about it.
+priv fn Thing.check(t: Thing, at: str) fails { collide.Problem } {
+    if t.positions.len() % 3 != 0 || t.indices.len() % 3 != 0 { fail collide.Problem { code: "layout", at: at.clone(), message: "supply complete xyz and index triples" } }
+    for i in 0..t.positions.len() {
+        if !t.positions[i].is_finite() { fail collide.Problem { code: "number", at: "$at.positions[$i]", message: "use numbers that are finite" } }
+    }
+    let wide = false
+    for i in 0..t.indices.len() / 3 {
+        let f: [contact.V; 3] = [contact.vec(0.0, 0.0, 0.0); 3]
+        for k in 0u64..3 {
+            let q = t.indices[3 * i + k].to_u64()
+            if q >= t.positions.len() / 3 { fail collide.Problem { code: "index", at: "$at.indices[${3 * i + k}]", message: "use a zero-based vertex index within positions" } }
+            f[k] = contact.vec(t.positions[3 * q].to_f64(), t.positions[3 * q + 1].to_f64(), t.positions[3 * q + 2].to_f64())
+        }
+        if f[1].sub(f[0]).cross(f[2].sub(f[0])).long() > 0.0 { wide = true }
+    }
+    if !(t.mass >= 0.0 && t.mass < 1.0e30 && t.friction >= 0.0 && t.friction < 1.0e30) { fail collide.Problem { code: "number", at: at.clone(), message: "mass and friction are 0 or more" } }
+    if t.mass > 0.0 && !wide { fail collide.Problem { code: "empty", at: at.clone(), message: "a thing with a mass needs a face that has an area" } }
+    if t.soft is .Some(l) && !(l.depth > 0.0 && l.half > 0.0 && l.spread >= 0.0) { fail collide.Problem { code: "number", at: "$at.soft", message: "depth and half are more than 0, and spread is 0 or more" } }
+}
 
 /// The things as the solver has them, each in a frame that begins at its middle.
 fn yard(things: [Thing]) -> Yard fails { collide.Problem } {
     let y = Yard {}
+    for i in 0..things.len() { things[i].check("things[$i]")? }
     for t in things {
         let net = Net.build(t.positions, t.indices)
         let at = net.middle
@@ -85,7 +112,7 @@ fn yard(things: [Thing]) -> Yard fails { collide.Problem } {
         y.shapes.push(contact.Shape.cut(own, t.indices, t.outside)?)
         if t.soft is .Some(layer) {
             for i in 0..net.points.len() { net.points[i] = net.points[i].sub(at) }
-            y.skins.push(Skin { layer, base: net })
+            y.skins.push(Skin { layer, own: y.bodies.len(), base: net })
             body.skin = y.skins.len().to_u32()
         }
         y.bodies.push(body)
@@ -106,26 +133,44 @@ pub fn settle(things: [Thing], seconds: f64) -> Rest fails { collide.Problem } {
     let middles: Vec<contact.V> = []
     for b in y.bodies { middles.push(b.place.at) }
     y.free(things, middles)?
-    let (calm, steps, drift) = (0u64, 0u64, 0.0f64)
-    let last = (seconds / STEP).to_u64()
-    y.look(true, false)
-    let sure = false
+    let n = y.bodies.len()
+    let (calm, steps, last) = (0u64, 0u64, (seconds / STEP).to_u64())
+    let _ = y.look(true, false)
+    let (sure, back) = (false, false)
+    // How far each thing has been from where it was at the beginning of this stretch of steps, and of the one before.
+    let (marks, far, past) = (y.places(), Vec.filled(n, 0.0f64), Vec.filled(n, 1.0e30f64))
     while steps < last {
         y.step(STEP, 6)
         steps += 1
-        drift = 0.0
-        for b in y.bodies { if b.light > 0.0 { drift = std.f64.max(drift, b.quick()) } }
+        let drift = 0.0f64
+        for i in 0..n {
+            if y.bodies[i].light == 0.0 { continue }
+            drift = std.f64.max(drift, y.bodies[i].quick())
+            far[i] = std.f64.max(far[i], y.bodies[i].gone_from(marks[i]))
+        }
         calm = if drift < CALM { calm + 1 } else { 0 }
+        if steps % LONG == 0 {
+            // What only trembles where it is has found its place as well.
+            let most = 0.0f64
+            for x in far { most = std.f64.max(most, x) }
+            if most < (if sure { STAYS } else { FITS }) { calm = QUIET }
+            marks = y.places()
+            past = far
+            far = Vec.filled(n, 0.0f64)
+        }
         if calm >= QUIET {
-            if sure { break }
+            if sure && y.fits() { break }
             // It has to hold as well when everything is looked at anew.
             sure = true
             calm = 0
-            y.look(true, true)
+            let _ = y.look(true, true)
             continue
         }
-        y.look(false, sure)
+        // Who slides on then may go far, and steps are quick on a rough skin. But it holds things at slightly
+        // other places, so nobody goes back to it twice.
+        if y.look(false, sure && back) && sure && !back { sure = false; back = true }
     }
+    let most = 0.0f64
     let out: Vec<Rested> = []
     for i in 0..y.bodies.len() {
         let b = y.bodies[i]
@@ -138,9 +183,12 @@ pub fn settle(things: [Thing], seconds: f64) -> Rest fails { collide.Problem } {
             // An imprint that nobody could see is none, so a skin without a load keeps its bytes.
             if deep < SEEN { deep = 0.0 } else { skin = .Some(s.dented(middles[i])) }
         }
-        out.push(Rested { place, skin, drift: if b.light > 0.0 { b.quick() } else { 0.0 }, deep })
+        // Something that trembles goes nowhere, however fast it does so.
+        let drift = if b.light > 0.0 { std.f64.min(b.quick(), std.f64.max(past[i], far[i]) / (LONG.to_f64() * STEP)) } else { 0.0 }
+        most = std.f64.max(most, drift)
+        out.push(Rested { place, skin, drift, deep })
     }
-    Rest { things: out, drift, steps, jammed: y.jammed.clone() }
+    Rest { things: out, drift: most, steps, jammed: y.jammed.clone() }
 }
 
 /// The skin as it is pressed in now, moved by `at`.
@@ -151,11 +199,20 @@ priv fn Skin.dented(s: Skin, at: contact.V) -> Dented {
     Dented { points, faces: s.net.faces.clone(), from: s.net.from.clone(), sheet: s.net.sheet.clone(), before }
 }
 
+/// Where everything is now.
+fn Yard.places(y: Yard) -> Vec<contact.Place> { Vec.from_fn(y.bodies.len(), |i| y.bodies[i].place) }
+/// How far the farthest point of a thing is from where it was, or a little more.
+fn Body.gone_from(b: Body, was: contact.Place) -> f64 {
+    let p = b.place
+    p.at.sub(was.at).long() + std.f64.max(p.x.sub(was.x).long(), std.f64.max(p.y.sub(was.y).long(), p.z.sub(was.z).long())) * b.wide
+}
+
 /// Not less than the speed of its fastest point, in m/s.
-priv fn Body.quick(b: Body) -> f64 { b.v.add(b.lift).long() + b.w.add(b.tilt).long() * b.wide }
+fn Body.quick(b: Body) -> f64 { b.v.add(b.lift).long() + b.w.add(b.tilt).long() * b.wide }
 
 /// How much room a thing takes, in m³, and whether its faces close. What is open is taken for a thin shell.
-pub fn room(positions: [f32], indices: [u32]) -> (f64, bool) {
+pub fn room(positions: [f32], indices: [u32]) -> (f64, bool) fails { collide.Problem } {
+    Thing { positions: positions.to_vec(), indices: indices.to_vec() }.check("mesh")?
     let n = Net.build(positions, indices)
     (n.room, n.whole)
 }

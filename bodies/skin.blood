@@ -4,6 +4,8 @@ namespace bodies
 
 struct Skin {
     layer: Layer
+    /// Which thing it belongs to.
+    own: u64
     /// As the thing came, and cut fine. Both in the frame of the thing.
     base: Net
     net: Net = Net {}
@@ -42,8 +44,15 @@ struct Press {
 }
 
 /// Something that may press on a skin: its shape, how it lies in the frame of the skin, which dent it makes,
-/// and how far it yields itself, in metres.
-struct Guest { shape: u64, place: contact.Place, on: u32, gives: f64 = 0.0 }
+/// how far it yields itself, in metres, and the box around it in its own frame.
+struct Guest { shape: u64, place: contact.Place, on: u32, gives: f64 = 0.0, lo: contact.V, hi: contact.V }
+
+/// How far a point of the skin is from the box around a guest.
+@inline priv fn Guest.far(g: Guest, p: contact.V) -> f64 {
+    let q = g.place.unput(p)
+    contact.vec(beyond(q.x, g.lo.x, g.hi.x), beyond(q.y, g.lo.y, g.hi.y), beyond(q.z, g.lo.z, g.hi.z)).long()
+}
+@inline priv fn beyond(x: f64, lo: f64, hi: f64) -> f64 { std.f64.max(0.0, std.f64.max(lo - x, x - hi)) }
 
 /// Cells under a support are this share of the depth, but no larger and no smaller than these, in metres.
 const CELL: f64 = 0.25
@@ -51,16 +60,23 @@ const CELL_MOST: f64 = 0.0035
 const CELL_LEAST: f64 = 0.0015
 /// Away from the supports cells grow by this share of the way.
 const GROWS: f64 = 0.5
+/// Beside them a cell of a tight cover is this share of `spread`.
+const BEND: f64 = 0.3
+/// And so many times as large while things still move.
+const ROUGH: f64 = 3.0
+/// Cells get this much smaller from one round to the next.
+const FINER: f64 = 0.72
 /// While things still move, a skin has about so many faces at most. Large supports get larger cells.
-const MANY: u64 = 12000
+const MANY: u64 = 20000
 /// Beyond a support the dent of a tight cover is followed for this many times `spread`.
 const FADES: f64 = 4.0
 /// Something may slide this far on a skin before it is cut anew, in metres, or this share of the depth.
 const SLIDES: f64 = 0.004
 const SLIDES_BY: f64 = 0.25
-/// At the end the rim of a dent is cut into cells this large, and nowhere is a face farther than this from
-/// what presses on it, in metres.
+/// At the end the rim of a dent is cut into cells this large, or under a tight cover, which bends over a rim,
+/// into this share of `spread`. And nowhere is a face farther than this from what presses on it, in metres.
 const RIM: f64 = 0.001
+const RIM_BY: f64 = 0.1
 const TRUE: f64 = 0.0001
 
 /// How long the longest side of a cell is where something presses.
@@ -72,38 +88,47 @@ fn Skin.slides(s: Skin) -> f64 { std.f64.max(SLIDES, s.layer.depth * SLIDES_BY) 
 /// it will stay: along the rim of every dent, and where what presses is round.
 fn Skin.cut(mut s: Skin, shapes: [contact.Shape], guests: [Guest], fine: bool) {
     s.welcome(shapes, guests)
-    let (cell, zone) = (s.cell(), s.layer.depth + s.slides())
-    for g in guests { zone = std.f64.max(zone, s.layer.depth + g.gives + s.slides()) }
-    let free: Vec<f64> = []
-    loop {
-        s.net = s.base.clone()
-        s.net.hint = Vec.filled(s.net.faces.len(), [0u32; 4])
-        free = Vec.from_fn(s.net.faces.len(), |i| if s.open.contains(s.net.sheet[i]) { -1.0 } else { 1.0e30 })
-        let many = false
-        loop {
-            let most: Vec<f64> = Vec.with_capacity(s.net.faces.len())
-            for i in 0..s.net.faces.len() {
-                // A part of a face is not nearer to the guests than the whole. If that is enough, nobody looks.
-                if free[i] < 0.0 && s.net.wide(i) > s.wish(cell, zone, -1.0 - free[i]) { free[i] = s.away(i, shapes, guests) }
-                most.push(s.wish(cell, zone, if free[i] < 0.0 { -1.0 - free[i] } else { free[i] }))
-            }
-            if !s.net.split(most, mut free) { break }
-            if s.net.faces.len() > MANY + s.base.faces.len() * 2 { many = true; break }
-        }
-        if !many { break }
-        cell *= 1.4
+    s.net = s.base.clone()
+    s.net.hint = Vec.filled(s.net.faces.len(), [0u32; 4])
+    let free: Vec<f64> = Vec.from_fn(s.net.faces.len(), |i| if s.open.contains(s.net.sheet[i]) { -1.0 } else { 1.0e30 })
+    // From large cells to small ones, until they are as small as they have to be or there are too many.
+    let (least, cell) = (s.cell(), 0.0f64)
+    for i in 0..s.net.faces.len() { cell = std.f64.max(cell, s.net.wide(i)) }
+    while cell > least {
+        cell = std.f64.max(least, cell * FINER)
+        let (net, was) = (s.net.clone(), free.clone())
+        if !s.refine(cell, ROUGH, shapes, guests, mut free) { s.net = net; free = was; break }
     }
     for i in 0..free.len() { if free[i] < 0.0 { free[i] = s.away(i, shapes, guests) } }
-    if fine { s.sharpen(shapes, guests, zone, mut free) }
-    s.stand(zone, free)
+    if fine {
+        if s.layer.spread > 0.0 { let _ = s.refine(1.0e30, 1.0, shapes, guests, mut free) }
+        for i in 0..free.len() { if free[i] < 0.0 { free[i] = s.away(i, shapes, guests) } }
+        s.sharpen(shapes, guests, mut free)
+    }
+    s.stand(free)
 }
 
-/// The longest side that a face may have when the guests are `free` metres from it.
-priv fn Skin.wish(s: Skin, cell: f64, zone: f64, free: f64) -> f64 {
-    let far = std.f64.max(0.0, free - zone)
-    let size = cell + GROWS * far
-    // A cover fades out over its spread, and its bend has to be seen.
-    if s.layer.spread > 0.0 && far < s.layer.spread * FADES { std.f64.min(size, std.f64.max(cell, s.layer.spread * 0.3)) } else { size }
+/// Cut until no face is larger than it may be with cells of this size, and with cells of a tight cover that are
+/// `rough` times as large as they will be. Or are there too many then?
+priv fn Skin.refine(mut s: Skin, cell: f64, rough: f64, shapes: [contact.Shape], guests: [Guest], mut free: Vec<f64>) -> bool {
+    loop {
+        let most: Vec<f64> = Vec.with_capacity(s.net.faces.len())
+        for i in 0..s.net.faces.len() {
+            // A part of a face is not nearer to the guests than the whole. If that is enough, nobody looks.
+            if free[i] < 0.0 && s.net.wide(i) > s.wish(cell, rough, -1.0 - free[i]) { free[i] = s.away(i, shapes, guests) }
+            most.push(s.wish(cell, rough, if free[i] < 0.0 { -1.0 - free[i] } else { free[i] }))
+        }
+        if !s.net.split(most, mut free) { return true }
+        if rough > 1.0 && s.net.faces.len() > MANY + s.base.faces.len() * 2 { return false }
+    }
+}
+
+/// The longest side that a face may have when a guest has to come `free` metres nearer to press on it.
+priv fn Skin.wish(s: Skin, cell: f64, rough: f64, free: f64) -> f64 {
+    let size = cell + (if rough > 1.0 { 1.0 } else { GROWS }) * free
+    // A cover fades out over its spread, and its bend has to be seen, the less the shallower it is.
+    let bend = s.layer.spread * BEND * rough * std.f64.exp(0.5 * free / std.f64.max(s.layer.spread, 0.000001))
+    if s.layer.spread > 0.0 { std.f64.min(size, if rough > 1.0 { std.f64.max(cell, bend) } else { bend }) } else { size }
 }
 
 /// How long the longest side of a face is.
@@ -128,48 +153,81 @@ priv fn Skin.welcome(mut s: Skin, shapes: [contact.Shape], guests: [Guest]) {
     }
 }
 
-/// How far the nearest guest is from any point of a face, or less. What is behind the layer can't press on it.
+/// How much nearer a guest has to come before the next cut is due and it may press on a face, or less. 0 is
+/// where one may press before that. What is behind the layer can't.
 priv fn Skin.away(mut s: Skin, i: u64, shapes: [contact.Shape], guests: [Guest]) -> f64 {
     let f = s.net.faces[i]
     let (a, b, c) = (s.net.points[f[0].to_u64()], s.net.points[f[1].to_u64()], s.net.points[f[2].to_u64()])
-    let middle = a.add(b).add(c).mul(1.0 / 3.0)
+    let (up, middle) = (s.net.up[i], a.add(b).add(c).mul(1.0 / 3.0))
     let wide = std.f64.max(a.sub(middle).long(), std.f64.max(b.sub(middle).long(), c.sub(middle).long()))
-    let best = 1.0e30f64
-    for k in 0..guests.len() {
+    let (slides, best) = (s.slides(), 1.0e30f64)
+    let low: Vec<f64> = Vec.from_fn(guests.len(), |k| guests[k].far(middle) - wide - slides)
+    loop {
+        // The one with the nearest box first: with its surface known, most of the others need no look.
+        let (k, near) = (0u64, best)
+        for j in 0..low.len() { if low[j] < near { k = j; near = low[j] } }
+        if near >= best { return best }
+        low[k] = 1.0e30
         let g = guests[k]
         let .Some(q) = shapes[g.shape].foot(g.place.unput(middle), mut s.net.hint[i][k % 4]) else { continue }
         let way = g.place.put(q).sub(middle)
-        if way.dot(s.net.up[i]) < -s.layer.depth - g.gives - wide { continue }
-        best = std.f64.min(best, std.f64.max(0.0, way.long() - wide))
+        let (long, deep) = (way.long(), s.layer.depth + g.gives)
+        if way.dot(up) < -deep - wide { continue }
+        // A face that is farther than that from the surface of a guest is wholly in it or wholly beside it.
+        if long <= wide + slides || (long <= deep && s.into(middle, up, shapes, g) > 0.0) { return 0.0 }
+        best = std.f64.min(best, long - wide - slides)
     }
-    best
 }
 
-/// How far the guests are into the skin at a place, and 0 where nothing presses.
+/// How far a guest is into the skin at a place, and 0 where it doesn't press.
+priv fn Skin.into(s: Skin, at: contact.V, up: contact.V, shapes: [contact.Shape], g: Guest) -> f64 {
+    let deep = s.layer.depth + g.gives
+    if g.far(at) > deep { return 0.0 }
+    let .Some(w) = shapes[g.shape].goes_in(g.place.unput(at.sub(up.mul(deep))), g.place.unput(at)) else { return 0.0 }
+    let q = g.place.put(w.at)
+    let over = at.sub(q).dot(up)
+    over * s.due(shapes, q, up, g.place.turn(w.out).mul(-1.0), over)
+}
+
+/// What has come in from the top doesn't press on the sides, however deep in the columns there it is. Each place
+/// of it presses on the face through which it gets out first if it goes back square to its own. How much of its
+/// way into a column counts for that, when it is at `at`, looks against `out` and is `over` metres deep in it?
+priv fn Skin.due(s: Skin, shapes: [contact.Shape], at: contact.V, up: contact.V, out: contact.V, over: f64) -> f64 {
+    let here = out.dot(up)
+    if here > FACES { return 1.0 }
+    // From a hair deeper, as it may be right in the face.
+    let (from, far) = (at.sub(out.mul(HAIR)), std.f64.min(over / std.f64.max(here, 0.001), FAR * s.layer.depth))
+    let .Some(w) = shapes[s.own].comes_out(from, at.add(out.mul(far))) else { return 1.0 }
+    let (way, deep) = (std.f64.max(0.0, w.at.sub(from).long() - HAIR), w.at.sub(at).dot(w.out))
+    // Only what is less deep under the other face than that yields can press on it.
+    std.f64.max(std.num.clamp((way / far - 0.4) / 0.4, 0.0, 1.0), std.num.clamp(2.0 * deep / s.layer.depth - 1.0, 0.0, 1.0))
+}
+const FACES: f64 = 0.975
+const HAIR: f64 = 0.00005
+const FAR: f64 = 4.0
+
+/// The same for the one that is in it the deepest.
 priv fn Skin.over(s: Skin, at: contact.V, up: contact.V, shapes: [contact.Shape], guests: [Guest]) -> f64 {
     let best = 0.0f64
-    for g in guests {
-        let from = at.sub(up.mul(s.layer.depth + g.gives))
-        let .Some(w) = shapes[g.shape].goes_in(g.place.unput(from), g.place.unput(at)) else { continue }
-        best = std.f64.max(best, at.sub(g.place.put(w.at)).dot(up))
-    }
+    for g in guests { best = std.f64.max(best, s.into(at, up, shapes, g)) }
     best
 }
 
 /// Cut on where a face is in the dent with one end only, or where what presses is not as flat as the face.
-priv fn Skin.sharpen(mut s: Skin, shapes: [contact.Shape], guests: [Guest], zone: f64, mut free: Vec<f64>) {
+priv fn Skin.sharpen(mut s: Skin, shapes: [contact.Shape], guests: [Guest], mut free: Vec<f64>) {
     // How deep the dent is at a point of a sheet: what is known already.
     let known: Map<u64, f64> = Map.new()
+    let rim = std.f64.max(RIM, s.layer.spread * RIM_BY)
     let done: Vec<bool> = Vec.filled(free.len(), false)
     loop {
         let most: Vec<f64> = Vec.filled(s.net.faces.len(), 1.0e30)
         for i in 0..s.net.faces.len() {
             if i >= done.len() { done.push(false) }
             if free[i] < 0.0 { free[i] = -1.0 - free[i]; done[i] = false }
-            if done[i] || free[i] > zone { continue }
+            if done[i] || free[i] > 0.0 { continue }
             done[i] = true
             let (f, up, long) = (s.net.faces[i], s.net.up[i], s.net.wide(i))
-            if long <= RIM { continue }
+            if long <= rim { continue }
             let (at, deep) = ([up; 3], [0.0f64; 3])
             for k in 0u64..3 {
                 at[k] = s.net.points[f[k].to_u64()]
@@ -189,13 +247,12 @@ priv fn Skin.sharpen(mut s: Skin, shapes: [contact.Shape], guests: [Guest], zone
     }
 }
 
-/// Stand a column on every point of every sheet that is not farther than `zone` from a guest, or belongs to
-/// the cover around it.
-priv fn Skin.stand(mut s: Skin, zone: f64, free: [f64]) {
+/// Stand a column on every point of every sheet where a guest may press, or that belongs to the cover around it.
+priv fn Skin.stand(mut s: Skin, free: [f64]) {
     let ids: Map<u64, u32> = Map.new()
     let (foot, up, area, spot, close): (Vec<contact.V>, Vec<contact.V>, Vec<f64>, Vec<u32>, Vec<bool>) = ([], [], [], [], [])
     let sides: Vec<(u32, u32, f64)> = []
-    let far = zone + s.layer.spread * FADES
+    let far = s.layer.spread * FADES
     for i in 0..s.net.faces.len() {
         if free[i] > far { continue }
         let f = s.net.faces[i]
@@ -212,7 +269,7 @@ priv fn Skin.stand(mut s: Skin, zone: f64, free: [f64]) {
             let c = own[k].to_u64()
             up[c] = up[c].add(s.net.up[i].mul(wide))
             area[c] += wide / 3.0
-            if free[i] <= zone { close[c] = true }
+            if free[i] <= 0.0 { close[c] = true }
         }
         if s.layer.spread > 0.0 {
             // How hard a tight cover pulls along a side: half the cotangent of the corner over against it.
@@ -260,12 +317,17 @@ fn Skin.feel(mut s: Skin, shapes: [contact.Shape], guests: [Guest]) {
         let to = foot.add(up.mul(SEES))
         let now = Press { lean: was.lean }
         for g in guests {
-            let from = foot.sub(up.mul(s.layer.depth + g.gives))
-            let .Some(w) = shapes[g.shape].goes_in(g.place.unput(from), g.place.unput(to)) else { continue }
+            let deep = s.layer.depth + g.gives
+            if g.far(foot) > std.f64.max(deep, SEES) { continue }
+            let .Some(w) = shapes[g.shape].goes_in(g.place.unput(foot.sub(up.mul(deep))), g.place.unput(to)) else { continue }
             let at = g.place.put(w.at)
-            let over = foot.sub(at).dot(up)
+            let (over, out) = (foot.sub(at).dot(up), g.place.turn(w.out).mul(-1.0))
+            if over > 0.0 {
+                let due = s.due(shapes, at, up, out, over)
+                if !(due > 0.0) { continue }
+                over *= due
+            }
             if now.on > 0 && over <= now.over { continue }
-            let out = g.place.turn(w.out).mul(-1.0)
             now = Press { on: g.on, at, out: out.mul(1.0 / std.f64.max(LEANS, out.dot(up))), over, lean: was.lean }
         }
         if now.on != was.on || now.over <= 0.0 { now.lean = contact.vec(0.0, 0.0, 0.0) }

@@ -268,7 +268,7 @@ priv fn World.tumble(w: World, d: SceneDoc, lumps: [Lump], group: [u64], side: f
             for v in w.parts[k].mesh.positions { let p = solid(v).sub(mid); positions.push(p.x.to_f32()); positions.push(p.y.to_f32()); positions.push(p.z.to_f32()) }
             for q in w.parts[k].mesh.indices { indices.push(first + q) }
         }
-        let mass = b.mass_kg ?? (if b.density is .Some(x) { x * bodies.room(positions, indices).0 } else { 0.0 })
+        let mass = b.mass_kg ?? (if b.density is .Some(x) { x * (bodies.room(positions, indices) catch { _ => (0.0f64, false) }).0 } else { 0.0 })
         let soft: Option<bodies.Layer> = if b.kind == "soft" { .Some(bodies.Layer { depth: b.depth_mm * 0.001, half: b.half_kpa * 1000.0, spread: b.spread_mm * 0.001 }) } else { .None }
         things.push(bodies.Thing { positions, indices, mass, friction: b.friction, soft })
     }
@@ -459,6 +459,11 @@ fn World.fall(w: World, d: SceneDoc, lumps: [Lump], old: [Settled]) -> Vec<Optio
     let known: Vec<Vec<f32>> = []
     while groups.len() > 0 {
         let both: Vec<(Vec<u64>, f64)> = Vec.from_fn(groups.len(), |k| (groups[k].clone(), sides[k]))
+        // Many things on something soft take a while, so whoever waits is told for what.
+        for g in groups {
+            let names: Vec<str> = Vec.from_fn(std.num.min(g.len(), 3), |k| lumps[g[k]].id.clone())
+            std.sys.Stdio.eprintln("laying ${std.text.join(names, ", ")}${if g.len() > 3 { " and ${g.len() - 3} more" } else { "" }}")
+        }
         w.outsides(lumps, Vec.from_fn(groups.len(), |k| w.beside_group(d, lumps, groups[k], sides[k])), mut known)
         let done = std.tasks.par_map(both, |g| -> Vec<Settled> { w.tumble(d, lumps, g.0, g.1, known) })
         let (again, wide): (Vec<Vec<u64>>, Vec<f64>) = ([], [])
@@ -632,7 +637,7 @@ priv fn World.closed(w: World, l: Lump) -> bool {
         let m = w.parts[k].mesh
         let positions: Vec<f32> = Vec.with_capacity(3 * m.positions.len())
         for v in m.positions { positions.push(v.x); positions.push(v.y); positions.push(v.z) }
-        if !bodies.room(positions, m.indices).1 { return false }
+        if !(bodies.room(positions, m.indices) catch { _ => (0.0f64, false) }).1 { return false }
     }
     true
 }

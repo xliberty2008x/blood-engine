@@ -20,6 +20,8 @@ struct Body {
     skin: u32 = 0
     /// No point of it has moved farther than this since the beginning.
     gone: f64 = 0.0
+    /// How long a step is for it, in seconds.
+    beat: f64 = STEP
     /// How fast it is moved and turned in this step to where it belongs. That is no speed of its own.
     lift: contact.V = contact.V { x: 0.0, y: 0.0, z: 0.0 }
     tilt: contact.V = contact.V { x: 0.0, y: 0.0, z: 0.0 }
@@ -128,6 +130,8 @@ const STALE: f64 = 0.001
 const ROOM: f64 = 0.01
 /// Columns are asked again when something has moved this far on them.
 const FELT: f64 = 0.0003
+/// A skin is cut finely for what stays within so many metres of its place.
+const LEAVES: f64 = 0.002
 /// What is too deep comes out by this share in a step, but no faster than this, in m/s.
 const HEAL: f64 = 0.2
 const OUT: f64 = 0.05
@@ -148,6 +152,14 @@ const REEL: f64 = 3.0
 /// much more of it as keeps that from swinging: this share of the time that a swing takes, over 2 pi.
 const SLOW: f64 = 0.012
 const DULL: f64 = 1.4
+/// Each column of a tight cover goes so many times as far as it would on its own. So news of a dent runs through
+/// fine cells in tens of rounds and not in thousands.
+const EAGER: f64 = 1.85
+/// What lies alone in soft things creeps to its place. Then it goes about so far in a step, in metres, and no step
+/// is longer than this, in seconds, or longer than the one before by more than this.
+const CREEPS: f64 = 0.00002
+const LONGEST: f64 = 0.016
+const LONGER: f64 = 1.2
 /// The pile leans this far before something begins to slide on it, in metres.
 const LEAN: f64 = 0.0005
 
@@ -232,8 +244,9 @@ priv fn upward(pairs: [Pair], dents: [Dent], stays: [bool]) -> Vec<Pair> {
 }
 
 /// Look again at what has moved: which things meet, where they touch, and what is over the columns. With
-/// `all` everything is looked at anew, and with `fine` the skins are cut as they will stay.
-fn Yard.look(mut y: Yard, all: bool, fine: bool) {
+/// `all` everything is looked at anew, and with `fine` a skin is cut as it will stay. Has one been cut?
+fn Yard.look(mut y: Yard, all: bool, fine: bool) -> bool {
+    let any = false
     let stale = all || y.known.len() == 0
     for i in 0..y.known.len() { if y.bodies[i].gone - y.known[i] > ROOM { stale = true } }
     if stale { y.meet() }
@@ -270,13 +283,16 @@ fn Yard.look(mut y: Yard, all: bool, fine: bool) {
             if d.seen < 0.0 || y.slid(d) > y.skins[s].slides() { cut = true }
             if gone - d.seen > FELT { felt = true }
         }
+        if cut { any = true }
         if !cut && !felt { continue }
         let guests: Vec<Guest> = []
         for k in 0..y.dents.len() {
             let d = y.dents[k]
             if d.skin != s { continue }
             let place = y.bodies[d.other].place.seen(y.bodies[d.own].place)
-            guests.push(Guest { shape: d.other, place, on: k.to_u32() + 1, gives: if y.bodies[d.other].skin > 0 { y.skins[(y.bodies[d.other].skin - 1).to_u64()].layer.depth } else { 0.0 } })
+            if y.shapes[d.other].box() is .Some((lo, hi)) {
+                guests.push(Guest { shape: d.other, place, on: k.to_u32() + 1, gives: if y.bodies[d.other].skin > 0 { y.skins[(y.bodies[d.other].skin - 1).to_u64()].layer.depth } else { 0.0 }, lo, hi })
+            }
             if cut { y.dents[k].cut = place }
             y.dents[k].seen = y.bodies[d.own].gone + y.bodies[d.other].gone
         }
@@ -285,6 +301,13 @@ fn Yard.look(mut y: Yard, all: bool, fine: bool) {
         if cut { for _ in 0..60 { y.sink(s) } } else { y.sink(s) }
         y.middles(s)
     }
+    any
+}
+
+/// Does everything still lie where the skins were cut for it?
+fn Yard.fits(y: Yard) -> bool {
+    for d in y.dents { if y.slid(d) > LEAVES { return false } }
+    true
 }
 
 /// How far a thing has moved on a skin since that was cut.
@@ -367,13 +390,14 @@ priv fn Yard.sink(mut y: Yard, s: u64) {
             pull += y.skins[s].tie[k] * y.skins[s].deep[y.skins[s].beside[k].to_u64()]
             tie += y.skins[s].tie[k]
         }
-        let d = y.skins[s].deep[i]
+        let was = y.skins[s].deep[i]
+        let d = was
         // On its own a column stops where the layer pushes as much as the cover pulls.
         for _ in 0..3 {
             let (p, rate) = layer.press(d)
             d = std.f64.max(0.0, d - (y.skins[s].area[i] * p + cover * (tie * d - pull)) / (y.skins[s].area[i] * rate + cover * tie))
         }
-        y.skins[s].deep[i] = std.f64.max(d, y.wants(s, i))
+        y.skins[s].deep[i] = std.f64.max(std.f64.max(0.0, was + EAGER * (d - was)), y.wants(s, i))
     }
 }
 
@@ -385,8 +409,27 @@ priv fn Yard.sink(mut y: Yard, s: u64) {
     if other == 0 { p.over } else { y.skins[s].layer.against(y.skins[(other - 1).to_u64()].layer, p.over).2 }
 }
 
+/// How long the next step is for each thing. What touches nothing but soft things that stay has its own clock:
+/// nobody waits for it, and where it comes to rest doesn't depend on how long it takes.
+priv fn Yard.pace(mut y: Yard, dt: f64) {
+    let alone: Vec<bool> = Vec.filled(y.bodies.len(), true)
+    for p in y.pairs { if p.grips.len() > 0 { alone[p.a] = false; alone[p.b] = false } }
+    for d in y.dents { if y.bodies[d.own].light > 0.0 && y.bodies[d.other].light > 0.0 { alone[d.own] = false; alone[d.other] = false } }
+    for i in 0..y.bodies.len() {
+        let was = y.bodies[i].beat
+        let now = if alone[i] { std.f64.min(was * LONGER, std.f64.max(dt, std.f64.min(LONGEST, CREEPS / std.f64.max(y.bodies[i].quick(), 0.000001)))) } else { dt }
+        if now == was { continue }
+        y.bodies[i].beat = now
+        // What has held it in the step before is a push for that long.
+        for k in 0..y.dents.len() { if y.dents[k].own == i || y.dents[k].other == i { for q in 0u64..6 { y.dents[k].push[q] *= now / was } } }
+    }
+}
+
+/// How long the step is for what two things do to each other.
+priv fn Yard.beat(y: Yard, d: Dent) -> f64 { if y.bodies[d.other].light > 0.0 { y.bodies[d.other].beat } else { y.bodies[d.own].beat } }
+
 /// What the columns push with now, and how much less that gets when the things come apart.
-priv fn Yard.load(mut y: Yard, dt: f64) {
+priv fn Yard.load(mut y: Yard) {
     let (slow, firms): (Vec<f64>, Vec<f64>) = ([], Vec.filled(y.dents.len(), 0.0))
     for k in 0..y.dents.len() {
         let d = y.dents[k]
@@ -405,6 +448,7 @@ priv fn Yard.load(mut y: Yard, dt: f64) {
             let k = (p.on - 1).to_u64()
             let d = y.dents[k]
             if !d.leads { continue }
+            let dt = y.beat(d)
             let other = y.bodies[d.other].skin
             let (area, deep) = (y.skins[s].area[i], y.skins[s].deep[i])
             let (push, rate) = if other > 0 { let (p, r, _) = layer.against(y.skins[(other - 1).to_u64()].layer, p.over); (area * p, area * r) } else { let (p, r) = layer.press(deep); (area * p, area * r) }
@@ -619,15 +663,19 @@ priv fn Yard.part(mut y: Yard, dt: f64, rounds: u64) {
 
 /// One step of `dt` seconds.
 fn Yard.step(mut y: Yard, dt: f64, rounds: u64) {
+    y.pace(dt)
     for i in 0..y.bodies.len() {
         let b = y.bodies[i]
         if b.light == 0.0 { continue }
-        b.v = contact.vec(b.v.x, b.v.y - FALL * dt, b.v.z).mul(1.0 / (1.0 + AIR * dt))
+        let dt = b.beat
+        // The air slows it down, and doesn't carry any of its weight.
+        b.v = b.v.mul(1.0 / (1.0 + AIR * dt))
+        b.v.y -= FALL * dt
         b.w = b.w.mul(1.0 / (1.0 + REEL * dt))
         b.ease = b.own.turned(b.place)
         y.bodies[i] = b
     }
-    y.load(dt)
+    y.load()
     y.arm()
     // Begin with what held everything in the step before.
     for k in 0..y.dents.len() { let d = y.dents[k]; if d.leads { y.give(d, d.push) } }
@@ -644,11 +692,11 @@ fn Yard.step(mut y: Yard, dt: f64, rounds: u64) {
     }
     for i in 0..rounds { y.press(); y.hold(dt, i % 2 == 1) }
     y.part(dt, 2)
-    y.advance(dt)
+    y.advance()
 }
 
-/// Go on for `dt` seconds with the speeds as they are.
-priv fn Yard.advance(mut y: Yard, dt: f64) {
+/// Go on with the speeds as they are.
+priv fn Yard.advance(mut y: Yard) {
     for i in 0..y.bodies.len() {
         let b = y.bodies[i]
         if b.light == 0.0 { continue }
@@ -657,10 +705,10 @@ priv fn Yard.advance(mut y: Yard, dt: f64) {
         if turning > FASTEST { b.w = b.w.mul(FASTEST / turning) }
         y.bodies[i].v = b.v
         y.bodies[i].w = b.w
-        let place = turned(b.place, b.w.add(b.tilt).mul(dt))
-        place.at = place.at.add(b.v.add(b.lift).mul(dt))
+        let place = turned(b.place, b.w.add(b.tilt).mul(b.beat))
+        place.at = place.at.add(b.v.add(b.lift).mul(b.beat))
         y.bodies[i].place = place
-        y.bodies[i].gone += (std.f64.min(going, FASTEST) + std.f64.min(turning, FASTEST) + b.lift.long() + b.tilt.long() * b.wide) * dt
+        y.bodies[i].gone += (std.f64.min(going, FASTEST) + std.f64.min(turning, FASTEST) + b.lift.long() + b.tilt.long() * b.wide) * b.beat
     }
     for k in 0..y.pairs.len() {
         let (a, b) = (y.bodies[y.pairs[k].a].place, y.bodies[y.pairs[k].b].place)
@@ -669,16 +717,22 @@ priv fn Yard.advance(mut y: Yard, dt: f64) {
             y.pairs[k].grips[i].apart = a.put(g.of).sub(b.put(g.on)).dot(g.way)
         }
     }
+    // How each thing went in the frame of the skin that it is in: the point p by `go` and `turn` x p.
+    let ways: Vec<(contact.V, contact.V)> = []
+    for d in y.dents {
+        let (own, other) = (y.bodies[d.own], y.bodies[d.other])
+        let (v, w) = (other.v.add(other.lift).mul(other.beat), other.w.add(other.tilt).mul(other.beat))
+        let (u, r) = (own.v.add(own.lift).mul(own.beat), own.w.add(own.tilt).mul(own.beat))
+        let go = v.add(w.cross(own.place.at.sub(other.place.at))).sub(u)
+        ways.push((own.place.unturn(go), own.place.unturn(w.sub(r))))
+    }
     for s in 0..y.skins.len() {
         for c in y.skins[s].close {
             let i = c.to_u64()
             let p = y.skins[s].press[i]
             if p.on == 0 { continue }
-            let d = y.dents[(p.on - 1).to_u64()]
-            let (own, other) = (y.bodies[d.own], y.bodies[d.other])
-            let at = own.place.put(p.at)
-            let (r, q) = (at.sub(other.place.at), at.sub(own.place.at))
-            let went = own.place.unturn(other.at(r).add(other.lift).add(other.tilt.cross(r)).sub(own.at(q)).sub(own.lift).sub(own.tilt.cross(q))).mul(dt)
+            let (go, turn) = ways[(p.on - 1).to_u64()]
+            let went = go.add(turn.cross(p.at))
             p.over -= p.out.dot(went)
             if p.over > 0.0 {
                 let up = y.skins[s].up[i]
