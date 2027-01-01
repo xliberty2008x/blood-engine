@@ -1,0 +1,135 @@
+/// Several things on one soft one.
+namespace bodies
+
+/// A toy of eight balls: a body, a head, two feet, two hands and two ears. It lies on its belly or on its back.
+priv fn toy(at: contact.V, size: f64, turn: f64, back: bool) -> Thing {
+    let parts: Vec<Thing> = []
+    for (p, q, r, wide) in [(0.0f64, 0.5f64, 0.0f64, 0.42f64), (0.0, 1.15, 0.05, 0.33), (0.3, 0.18, 0.42, 0.17), (-0.3, 0.18, 0.42, 0.17), (0.42, 0.62, 0.15, 0.14), (-0.42, 0.62, 0.15, 0.14), (0.22, 1.45, 0.0, 0.1), (-0.22, 1.45, 0.0, 0.1)] {
+        let (u, v, w) = (p * size, (if back { 0.42 + r } else { 0.59 - r }) * size, (0.8 - q) * size * (if back { 1.0 } else { -1.0 }))
+        parts.push(ball(at.add(contact.vec(u * std.f64.cos(turn) + w * std.f64.sin(turn), v, w * std.f64.cos(turn) - u * std.f64.sin(turn))), wide * size, 16))
+    }
+    let t = joined(parts, 0.3)
+    t.friction = 0.6
+    t
+}
+
+/// The slope of a cover that is `d` metres deep, for a layer of 60 mm, 1500 Pa and 30 mm, so that T is 22.5 N/m.
+priv fn steep(d: f64) -> f64 { std.f64.sqrt(2.0 * 1500.0 * 0.06 * (-d / 0.06 - std.f64.ln(1.0 - d / 0.06)) / 22.5) }
+
+test "bodies: a tight cover over a cushion carries a board as its equation says" {
+    // A board 10 cm wide that lies across the whole cushion. Beside it the cover goes up again with the slope
+    // √(2·∫p/T), where T = half/depth·spread² and ∫p = half·depth·(-s - ln(1 - s)), and pulls with T times that.
+    let (l, deep) = (Layer { depth: 0.06, half: 1500.0, spread: 0.03 }, 0.02f64)
+    let cushion = thing(contact.vec(-0.5, -0.1, -0.2), contact.vec(0.5, 0.0, 0.2))
+    cushion.soft = .Some(l)
+    let board = thing(contact.vec(-0.05, 0.0, -0.3), contact.vec(0.05, 0.04, 0.3))
+    board.mass = 0.4 * (0.1 * l.press(deep).0 + 2.0 * 22.5 * steep(deep)) / FALL
+    let r = settle([cushion, board.clone()], 8.0)?
+    // How deep it is beside the board, every tenth of a millimetre. The skin meets the edge of the board within a
+    // millimetre, so its curve may lie that much to the side.
+    let (line, d): (Vec<f64>, f64) = ([], deep)
+    for _ in 0u64..1500 { line.push(d); d -= 0.0001 * steep(d - 0.00005 * steep(d)) }
+    let (far, count) = (0.0f64, 0u64)
+    let .Some(skin) = r.things[0].skin else { assert false; return }
+    for i in 0..skin.points.len() {
+        let (p, q) = (skin.before[i], skin.points[i])
+        let x = (std.f64.abs(p.x) - 0.05) * 10000.0
+        if p.y < -0.000001 || x < 1.0 || x > 1400.0 { continue }
+        let want = line[x.to_u64()]
+        far = std.f64.max(far, std.f64.abs(p.y - q.y - want) - 0.001 * steep(want))
+        count += 1
+    }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("${-r.things[1].place.at.y * 1000.0} mm of 20 under ${board.mass} kg, $count points beside it at most ${far * 1000.0} mm off, ${r.steps} steps, ${r.cells(0)} faces") }
+    assert near(r.things[1].place.at.y, -deep, 0.0001) && far < 0.0001 && count > 1000
+}
+
+test "bodies: two loads far apart on one cushion sink as if each were alone" {
+    let cushion = thing(contact.vec(-0.5, -0.2, -0.35), contact.vec(0.5, 0.0, 0.35))
+    cushion.soft = .Some(Layer { depth: 0.06, half: 1500.0 })
+    let crate = thing(contact.vec(-0.4, 0.001, -0.15), contact.vec(-0.1, 0.2, 0.15))
+    crate.mass = 20.0
+    let round = ball(contact.vec(0.25, 0.081, 0.0), 0.08, 48)
+    round.mass = 3.0
+    let r = settle([cushion, crate, round], 8.0)?
+    let (a, b) = (0.001 - r.things[1].place.at.y, 0.001 - r.things[2].place.at.y)
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("${a * 1000.0 - 2.0} mm of 35.54 and ${b * 1000.0 - 2.0} mm of 47.25, ${r.steps} steps, ${r.cells(0)} faces") }
+    assert near(a, 0.03754, 0.0002) && near(b, 0.04925, 0.00025) && r.steps < 2000
+}
+
+test "bodies: what sinks into the top of a cushion doesn't press on its side, and the other way round" {
+    for spread in [0.0f64, 0.02] {
+        // A ball 15 mm deep in the top with a part of it over the end, and one as deep in the end, a little under the top.
+        for (at, top) in [(contact.vec(0.48, 0.045, 0.0), true), (contact.vec(0.545, -0.02, 0.0), false)] {
+            let cushion = thing(contact.vec(-0.5, -0.2, -0.35), contact.vec(0.5, 0.0, 0.35))
+            cushion.soft = .Some(Layer { depth: 0.05, half: 3000.0, spread })
+            let round = ball(at, 0.06, 32)
+            round.mass = 1.0
+            let y = yard([cushion, round])?
+            for fine in [false, true] {
+                let _ = y.look(true, fine)
+                let s = y.skins[0]
+                let (right, wrong) = (0.0f64, 0.0f64)
+                for c in s.close {
+                    let i = c.to_u64()
+                    let p = s.press[i]
+                    if p.on == 0 || !(p.over > 0.0) { continue }
+                    if (s.up[i].y > 0.5) == top { right += s.area[i] * p.over } else { wrong += s.area[i] * p.over }
+                }
+                provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("spread $spread top $top fine $fine: ${right * 1.0e6} cm3 in the right face, ${wrong * 1.0e6} in the other one") }
+                assert right > 0.00001 && wrong < right * 0.02
+            }
+        }
+    }
+}
+
+test "bodies: a crate over the edge of a cushion is carried up to the edge" {
+    // Half of it is over the end. It has a foot far out that stands on the floor, so that it can't tip.
+    let cushion = thing(contact.vec(-0.5, -0.1, -0.3), contact.vec(0.0, 0.0, 0.3))
+    cushion.soft = .Some(Layer { depth: 0.05, half: 3000.0 })
+    let y = yard([cushion, Thing { mass: 1.0, ..thing(contact.vec(-0.1, -0.02, -0.1), contact.vec(0.1, 0.1, 0.1)) }])?
+    for fine in [false, true] {
+        let _ = y.look(true, fine)
+        let s = y.skins[0]
+        let area = 0.0f64
+        for c in s.close { let i = c.to_u64(); if s.press[i].on > 0 && s.press[i].over > 0.0 && s.up[i].y > 0.5 { assert near(s.press[i].over, 0.02, 0.000001); area += s.area[i] } }
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("fine $fine: ${area * 10000.0} cm2 of 200") }
+        assert near(area, 0.02, if fine { 0.0003 } else { 0.0012 })
+    }
+}
+
+test "bodies: toys come to rest on a mattress, and those on their bellies stay where they lie" {
+    let bed = thing(contact.vec(-0.5, 0.3, -0.35), contact.vec(0.5, 0.46, 0.35))
+    bed.soft = .Some(Layer { depth: 0.05, half: 3000.0, spread: 0.03 })
+    // The first two lie on their bellies. The last one is on its back, with its head over the end of the mattress.
+    let things: Vec<Thing> = [thing(contact.vec(-2.0, -0.1, -2.0), contact.vec(2.0, 0.0, 2.0)), bed, toy(contact.vec(-0.3, 0.461, -0.15), 0.15, 0.4, false), toy(contact.vec(0.05, 0.461, 0.1), 0.13, 2.6, false), toy(contact.vec(0.38, 0.461, -0.1), 0.16, 1.5, true)]
+    let r = settle(things, 12.0)?
+    for i in 2u64..5 {
+        let p = r.things[i].place
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("toy $i: tipped ${tipped(p)}, drift ${r.things[i].drift}, ${r.steps} steps, ${r.cells(1)} faces") }
+        assert r.things[i].drift < 0.0005
+    }
+    assert r.steps < 10000 && tipped(r.things[2].place) < 20.0 && tipped(r.things[3].place) < 20.0
+}
+
+test "bodies: what is no thing is named and not built" {
+    let good = Thing { mass: 1.0, ..thing(contact.vec(0.0, 0.0, 0.0), contact.vec(1.0, 1.0, 1.0)) }
+    let cases: Vec<(str, str, Thing)> = [
+        ("index", "things[1].indices[2]", Thing { positions: [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], indices: [0u32, 1, 3], mass: 1.0 })
+        ("layout", "things[1]", Thing { positions: [0.0f32, 0.0, 0.0, 1.0], indices: [0u32, 0, 0] })
+        ("layout", "things[1]", Thing { positions: [0.0f32, 0.0, 0.0], indices: [0u32, 0] })
+        ("number", "things[1].positions[1]", Thing { positions: [0.0f32, 0.0f32 / 0.0, 0.0], indices: [0u32, 0, 0] })
+        ("empty", "things[1]", Thing { positions: [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0], indices: [0u32, 1, 1], mass: 1.0 })
+        ("empty", "things[1]", Thing { positions: [], indices: [], mass: 1.0 })
+        ("number", "things[1]", Thing { mass: -1.0, ..good.clone() })
+        ("number", "things[1].soft", Thing { soft: .Some(Layer { depth: 0.0, half: 1000.0 }), ..good.clone() })
+    ]
+    for (code, at, bad) in cases {
+        let (c, a) = try { let _ = settle([good.clone(), bad.clone()], 1.0)?; ("", "") } catch { collide.Problem { code, at, .. } => (code, at) }
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("$code at $at: $c at $a") }
+        assert c == code && a == at
+    }
+    // Nothing at all that stays is a thing as well.
+    assert settle([good.clone(), Thing { positions: [], indices: [] }], 0.1)?.things.len() == 2
+    let code = try { let _ = room([0.0f32, 0.0, 0.0], [0u32, 1, 2])?; "" } catch { collide.Problem { code, .. } => code }
+    assert code == "index"
+}
