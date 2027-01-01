@@ -384,6 +384,11 @@ test "engine: far away fewer and wider hairs are drawn, close by all of them, an
         // When there is no room for so many, all are drawn wider.
         let (some, width) = w.seen([0u64], seen(d, 0.9).view(200, 200), 0.0, few.hairs.len() / 3)?
         assert width > 1.0 && some[0].hairs.len() <= few.hairs.len() / 3 && some[0].hairs.len() > few.hairs.len() / 5
+        // No hair gets so wide that it looks like a scale. What is still too much is refused and not drawn.
+        let refused = false
+        let none: Vec<fur.Fewer> = []
+        let _ = w.seen([0u64], seen(d, 0.9).view(200, 200), 0.0, 20) catch { _ => { refused = true; (none, 0.0f64) } }
+        assert refused
         // A camera that comes closer finds the hair that it would find alone.
         let stage = Stage.new(w, d, FrameOptions { samples: 1 })?
         let path = std.path.join(dir, "far.png")

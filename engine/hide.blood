@@ -33,7 +33,7 @@ fn CameraDoc.view(c: CameraDoc, wide: u64, high: u64) -> fur.View {
 }
 
 /// The hairs of these hides that a picture needs, each where its part is now, drawn at least `least` pixels wide.
-/// When they are more than `room`, all are drawn wider. Returns the width that it took as well.
+/// When they are more than `room`, all are drawn wider, and when that does not help it fails. Returns the width that it took as well.
 fn World.seen(w: World, of: [u64], view: fur.View, least: f64, room: u64) -> (Vec<fur.Fewer>, f64) fails { bloodshot.Error } {
     let (out, width): (Vec<fur.Fewer>, f64) = ([], least)
     loop {
@@ -46,7 +46,9 @@ fn World.seen(w: World, of: [u64], view: fur.View, least: f64, room: u64) -> (Ve
             all += f.hairs.len()
             out.push(f)
         }
-        if all <= room || width > 1000.0 { break }
+        if all <= room { break }
+        // Each has become as thick as the length of its coat lets it, and still they are too many.
+        if width > 1000.0 { fail bloodshot.err(bloodshot.ErrorKind.Verify, "$all hairs are in sight and the picture holds $room, but hair this short cannot be drawn wider; make it less dense, or draw a share of it with --hair") }
         width = std.f64.max(0.05, 1.05 * width * all.to_f64() / room.to_f64())
         out = []
     }
