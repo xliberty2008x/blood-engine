@@ -62,16 +62,57 @@ pub struct State {
     pub profile: str
 }
 
+// rig.pose працює з жорсткими прив’язками, але очікує їх перевірки
+// викликачем. Відбиття проходить перевірку скалярних добутків, тому
+// орієнтацію трійки перевіряємо окремо.
+priv fn rotation(m: [f32], offset: u64) -> bool {
+    let a = [0.0f64;9]
+    for i in 0u64..12u64 {
+        let x=m[offset+i]
+        if !std.f32.is_finite(x) { return false }
+        if i%4<3 { a[i/4*3+i%4]=x.to_f64() }
+    }
+    for j in 0u64..3u64 {
+        for k in j..3u64 {
+            let d=a[j]*a[k]+a[3+j]*a[3+k]+a[6+j]*a[6+k]
+            let target=if j==k { 1.0f64 } else { 0.0f64 }
+            if std.f64.abs(d-target)>1.0e-5 { return false }
+        }
+    }
+    let det=a[0]*(a[4]*a[8]-a[5]*a[7])+a[1]*(a[5]*a[6]-a[3]*a[8])+a[2]*(a[3]*a[7]-a[4]*a[6])
+    std.f64.abs(det-1.0)<=1.0e-5
+}
+
+priv fn bindings(track: Track) fails { Problem } {
+    let n=track.parents.len()
+    if n==0 || !rig.ordered(track.ticks) || track.inverse.len()!=12*n || track.trs.len()!=10*n*track.ticks.len() {
+        fail problem("track","track","узгодь скелет і локальні ключі на зростаючих мітках")
+    }
+    for j in 0u64..n {
+        if !rotation(track.inverse,12*j) {
+            fail problem("bind","track.inverse[$j]","передай скінченний зсув і власне обертання без перекосу та масштабу")
+        }
+    }
+}
+
+priv fn check_keys(track: Track) fails { Problem } {
+    bindings(track)?
+    let world=Vec.filled(track.parents.len()*12,0.0f32)
+    let palette=Vec.filled(world.len(),0.0f32)
+    for k in 0u64..track.ticks.len() {
+        if rig.pose(track.parents,track.inverse,track.trs,k,k,0.0,mut world,mut palette)!=1 {
+            fail problem("key","track.trs[$k]","перевір батьків, зсув, одиничний кватерніон і масштаб 1 на цьому ключі")
+        }
+    }
+}
+
 pub fn prepare(p: Profile) -> (Setup, State) fails { Problem } {
     let edges = Vec.filled(p.pts.len()+1,0u64)
     let origin = if p.pts.len()>0 { p.pts[0] } else { 0u64 }
     try { cadence.edges(p.pts,p.end,origin,p.hz,p.rate,mut edges)? }
     catch { e => fail problem(e.code,e.at,e.message) }
-    if !rig.ordered(p.track.ticks) || p.joint.to_u64() >= p.track.parents.len() ||
-        p.track.trs.len() != 10*p.track.parents.len()*p.track.ticks.len() ||
-        p.track.inverse.len() != 12*p.track.parents.len() {
-        fail problem("track","track","узгодь скелет і локальні ключі на зростаючих мітках")
-    }
+    check_keys(p.track)?
+    if p.joint.to_u64()>=p.track.parents.len() { fail problem("joint","joint","вкажи суглоб основи") }
     for x in [p.pitch,p.radius,p.layer,p.fiber,p.thickness,p.yield_rate] {
         if !std.f32.is_finite(x) || x <= 0.0 { fail problem("scale","profile","задай скінченні додатні розміри та швидкість") }
     }
@@ -116,12 +157,13 @@ pub fn prepare(p: Profile) -> (Setup, State) fails { Problem } {
 /// Повертає деформовані вершини та матриці для сіток у тих самих вихідних координатах.
 /// Мітки відтворення, ключів та межі аудіо використовують спільний початок.
 pub fn pose(track: Track, tick: u64, skin: [f32]) -> (Vec<f32>,Vec<f32>) fails { Problem } {
+    bindings(track)?
     let k = [0u64;2]
     let t = [0.0f32]
     let world = Vec.filled(track.parents.len()*12,0.0f32)
     let palette = Vec.filled(world.len(),0.0f32)
     let data = Vec.filled(skin.len()/14*6,0.0f32)
-    if !rig.ordered(track.ticks) || rig.cursor(track.ticks,tick,mut k,mut t)!=1 ||
+    if rig.cursor(track.ticks,tick,mut k,mut t)!=1 ||
         rig.pose(track.parents,track.inverse,track.trs,k[0],k[1],t[0],mut world,mut palette)!=1 ||
         rig.skin(skin,palette,mut data)!=1 {
         fail problem("pose","track","перевір порядок батьків, прив’язки, ключі та ваги вершин")

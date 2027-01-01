@@ -11,9 +11,10 @@ fn sample(args: [str]) needs { std.sys.Fs } fails { std.sys.IoError, std.Malform
     let all: Vec<press.Sample> = []
     let blocks: Vec<u8> = []
     let first = setup.edges[state.next]
+    let _ = press.block_length(first,setup.edges[profile.pts.len()])?
     for i in state.next..profile.pts.len() {
-        if i==split { std.sys.write_text("resume.json",std.json.encode(state))? }
         let (after,frame) = press.step(profile,setup,state)?
+        if i==split { std.sys.write_text("resume.json",std.json.encode(state))? }
         std.sys.Fs.write("frame_$i.glb",frame.glb)?
         std.sys.write_text("time_$i.csv","${profile.pts[i]}/${profile.hz}")?
         std.sys.write_text("sample_$i.json",std.json.encode(frame.data))?

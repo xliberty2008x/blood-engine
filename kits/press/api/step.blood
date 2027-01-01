@@ -15,6 +15,7 @@ pub struct Sample {
     pub height_sum: f64
 }
 
+pub struct Surfaces { pub parts: Vec<meshframe.Part>, pub data: Sample }
 pub struct Frame { pub glb: Vec<u8>, pub data: Sample }
 
 fn surface(mesh: collide.Mesh, ceiling: f32, p: core.V3) -> f32 fails { Problem } {
@@ -34,7 +35,7 @@ fn fill(mut grid: Vec<f32>, heights: [f32], pitch: f32) -> f32 {
 }
 
 /// Вхідний стан зберігається. Новий стан разом із поверхнями повертається лише за успіху.
-pub fn step(p: Profile, base: Setup, prior: State) -> (State,Frame) fails { Problem } {
+pub fn surfaces(p: Profile, base: Setup, prior: State) -> (State,Surfaces) fails { Problem } {
     let i = prior.next
     if prior.profile!=base.profile || base.profile!=std.json.encode(p) ||
         i >= p.pts.len() || prior.pending>i || base.edges.len()!=p.pts.len()+1 || prior.height.len()!=p.side.to_u64()*p.side.to_u64() ||
@@ -109,9 +110,8 @@ pub fn step(p: Profile, base: Setup, prior: State) -> (State,Frame) fails { Prob
         joint(mut links,cap,mid)
         joint(mut links,cap,tip)
     }
-    let parts = [part("bed",grid,base.cells)?, wall(grid,p.side.to_u64())?, pad,
+    let parts: Vec<meshframe.Part> = [part("bed",grid,base.cells)?, wall(grid,p.side.to_u64())?, pad,
         mount(p,matrix)?, part("brush",links.positions,links.indices)?]
-    let glb = try { meshframe.encode(parts)? } catch { e => fail problem(e.code,e.at,e.message) }
     let sum = 0.0f64
     let depth = 0.0f32
     for x in h { sum += x.to_f64(); depth = std.num.max(depth,p.layer-x) }
@@ -123,13 +123,25 @@ pub fn step(p: Profile, base: Setup, prior: State) -> (State,Frame) fails { Prob
     let emitted = if base.edges[i+1]>base.edges[i] { count } else { 0u64 }
     let data = Sample { tick:p.pts[i], sample:base.edges[i], contact, onset, emitted,
         compression, lift, tip_gap:gap, length_error:error, imprint:depth, height_sum:sum }
-    (State { next:i+1,touching:contact,pending:count-emitted,height:h,profile:base.profile.clone() },Frame { glb,data })
+    (State { next:i+1,touching:contact,pending:count-emitted,height:h,profile:base.profile.clone() },Surfaces { parts,data })
 }
 
-/// Контрольний імпульс у стереоблоці. Межі подано у відліках, а не в байтах.
-pub fn impulses(samples: [Sample], first: u64, end: u64) -> Vec<f32> fails { Problem } {
+/// Для споживача, якому потрібний готовий GLB. Геометрія та події ті самі.
+pub fn step(p: Profile, base: Setup, prior: State) -> (State,Frame) fails { Problem } {
+    let (after,raw)=surfaces(p,base,prior)?
+    let glb=try { meshframe.encode(raw.parts)? } catch { e => fail problem(e.code,e.at,e.message) }
+    (after,Frame { glb,data:raw.data })
+}
+
+/// Кількість чисел f32 у стереоблоці, розмір якого в байтах уміщується в u64.
+pub fn block_length(first: u64, end: u64) -> u64 fails { Problem } {
     if end<first || end-first>2305843009213693951u64 { fail problem("block","end","перевір межі блока") }
-    let dst = Vec.filled(2*(end-first),0.0f32)
+    2*(end-first)
+}
+
+/// Контрольний імпульс у стереоблоці. Межі подано у відліках.
+pub fn impulses(samples: [Sample], first: u64, end: u64) -> Vec<f32> fails { Problem } {
+    let dst = Vec.filled(block_length(first,end)?,0.0f32)
     for s in samples {
         if s.emitted>0 && cuepcm.mix([0.25f32*s.emitted.to_f32()],1,0,s.sample,first,1.0,0.5,mut dst)!=1 {
             fail problem("audio","sample","перевір мітку й довжину блока")
