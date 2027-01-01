@@ -404,6 +404,11 @@ def verify_shadow(folder):
     print(f"moving camera: {min(errors):+.2f} to {max(errors):+.2f} of 255 against the lamp itself")
     assert max(errors)-min(errors) <= 1
 
+    # A ball above the lamp is behind it.
+    open_, above = (look(s, 0, 0)(0.1, 0.1) for s in (table, dict(table, spheres=[0.1, 1.5, 0.1, 0.3])))
+    print(f"ball above the lamp: {above:.5f}, open table {open_:.5f}")
+    assert above == open_
+
     # More balls than one point can take: a tight triangle of 15 far from the lamp, its middle ball listed last.
     r = 0.034
     rack = sorted(((1.2+0.0589*i, r, (j-i/2)*2*r, r) for i in range(5) for j in range(i+1)),
@@ -460,6 +465,37 @@ def verify_mirror(folder):
     assert result.returncode == 1 and json.loads(result.stderr.splitlines()[-1])["code"] == "length"
 
 
+def verify_scale(folder):
+    """A smaller picture shows the same light at the same place. 1248 pixels a row need padding in the copy."""
+    path = Path(folder) / "scale.json"
+    table = dict(points=[-9, 0, 9, 9, 0, 9, 9, 0, -9, -9, 0, -9], normals=[0, 1, 0]*4,
+                 indices=[0, 1, 2, 0, 2, 3], meshes=[0, 6, 0, 1], transforms=[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+                 colors=[1, 1, 1], lamp=[0, 0.8, 0, 1.5, 0.3, 1], spheres=[0.3, 0.1, 0.1, 0.1], camera=looking((0, 1.5, 1.5), (0, 0, 0)))
+    path.write_text(json.dumps(table))
+
+    def run(percent):
+        subprocess.run([EXE, "--scene", path, "1", "hd", str(percent)], cwd=folder, check=True, capture_output=True)
+        w, h = 1920*percent//100, 1080*percent//100
+        assert (Path(folder) / "frame.ppm").read_bytes().startswith(f"P6\n{w} {h}\n255\n".encode())
+        raw = struct.unpack(f"<{3*w*h}f", (Path(folder) / "light.f32").read_bytes())
+
+        def at(u, v):
+            x, y = u*w-0.5, v*h-0.5
+            i, j = int(x), int(y)
+            a, b = x-i, y-j
+            return sum(k*raw[3*(w*q+p)] for p, q, k in [(i, j, (1-a)*(1-b)), (i+1, j, a*(1-b)), (i, j+1, (1-a)*b), (i+1, j+1, a*b)])
+        return at
+    full, small = run(100), run(65)
+    points = [(0.1+0.8*i/40, 0.3+0.6*j/20) for i in range(41) for j in range(21)]
+    worst = max(abs(full(u, v) - small(u, v)) for u, v in points)
+    bright = max(full(u, v) for u, v in points)
+    print(f"65% of the side: worst difference {100*worst/bright:.2f}% of the brightest point")
+    assert worst < 0.01*bright
+    for bad in ("49", "72", "x"):
+        result = subprocess.run([EXE, "1", "hd", bad], cwd=folder, capture_output=True)
+        assert result.returncode == 1 and json.loads(result.stderr.splitlines()[-1])["at"] == "scale"
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=EXE.parent) as folder:
         def render(n):
@@ -475,6 +511,7 @@ def main():
         verify_light(folder)
         verify_shadow(folder)
         verify_mirror(folder)
+        verify_scale(folder)
         if sys.platform.startswith("linux"):
             env = dict(os.environ, VK_DRIVER_FILES=str(Path(folder)/"absent.json"),
                        VK_ICD_FILENAMES=str(Path(folder)/"absent.json"))
