@@ -1,24 +1,45 @@
 # Дорожня карта
 
-Задачі рушія зібрано в [епіку №11](https://github.com/xliberty2008x/blood-engine/issues/11), порядок, стан і готові розв’язувачі описано в [передачі №34](https://github.com/xliberty2008x/blood-engine/issues/34). Рушій росте від потреб сцени. Сцена показує, чого бракує, [прогалина](../agents/engine.md#прогалина-коли-рушію-чогось-бракує) стає задачею з перевіркою, рушій її закриває, сцену збирають знову.
+**Мета: агент зі слів робить повноцінну мобільну гру, а рушій числами доводить, що фізика, картинка й стан світу правильні.** Ціль визначено в [DEC-006](../decisions/DEC-006.md), головна перевірка — [FOREST](capabilities/FOREST.md), виживання в лісі для п’яти гравців.
 
-| Крок | Результат | Коли зроблено |
+Тут порядок і ознаки готовності. Хто що робить зараз, видно в [черзі №2](https://github.com/xliberty2008x/blood-engine/issues/2).
+
+## Де ми зараз
+
+Є сцена в JSON, фотореалістичний кадр і відео, пакет Roblox, повний удар у більярді, тканина, скелет із GLB і живе світло від однієї лампи. Звичайна сцена ще не запускається наживо. На справжній відеокарті й телефоні швидкість не міряли. Немає керування, живого звуку, ворогів, збережень і мережі.
+
+## П’ять етапів
+
+| Етап | Що можна запустити | Коли зроблено |
 | --- | --- | --- |
-| **1 · Перший зріз** (зараз) | Опис сцени → кадр і пакет Roblox, усе перевірено числами | `scripts/test.sh` проходить із чистої машини, приватна кімната проходить `audit` |
-| **2 · Фізика спокою** | Тверді речі стоять, м’які поверхні прогинаються, тканина лягає за власною вагою. Правило одне для всіх речей | Числа в [№31](https://github.com/xliberty2008x/blood-engine/issues/31), [№32](https://github.com/xliberty2008x/blood-engine/issues/32), [№26](https://github.com/xliberty2008x/blood-engine/issues/26) і [№33](https://github.com/xliberty2008x/blood-engine/issues/33) виходять |
-| **3 · Поверхні зблизька, камера, ворс** | Волокна, дошки й ворс видно з кількох сантиметрів, камера має власну яскравість | [№23](https://github.com/xliberty2008x/blood-engine/issues/23), [№15](https://github.com/xliberty2008x/blood-engine/issues/15), [№24](https://github.com/xliberty2008x/blood-engine/issues/24), [№27](https://github.com/xliberty2008x/blood-engine/issues/27), [№28](https://github.com/xliberty2008x/blood-engine/issues/28), [№29](https://github.com/xliberty2008x/blood-engine/issues/29), [№25](https://github.com/xliberty2008x/blood-engine/issues/25) |
-| **4 · Світло й колір у Studio** | Відкалібровані яскравість ламп, колір вершин на матеріалі та проєкція плитки, відбите світло в пакеті | Відкрита сцена з еталонними кольорами в Studio збігається з кадром у межах, які назве [№12](https://github.com/xliberty2008x/blood-engine/issues/12). Далі [№14](https://github.com/xliberty2008x/blood-engine/issues/14) і [№16](https://github.com/xliberty2008x/blood-engine/issues/16) |
-| **5 · Рух** | Скелет, ваги й кліпи від опису до відео та Roblox | Поза на відкритому скелеті збігається з незалежним розрахунком ([№17](https://github.com/xliberty2008x/blood-engine/issues/17), схема даних у [№4](https://github.com/xliberty2008x/blood-engine/issues/4)) |
-| **6 · Вода, пісок, повітря, частинки** | Явища великих рушіїв на готових розв’язувачах Bloodshot | Кожне явище звірено з формулою, законом збереження або виміром. Задачі ще створити |
-| **7 · Дві істоти, камера й звук** | [Сценарій ROOM](capabilities/ROOM.md) | Критерії сценарію пройдено ([№10](https://github.com/xliberty2008x/blood-engine/issues/10)) |
+| **1 · Телефон** | Живий більярдний стіл і порожній ліс із 10 000 дерев | Стіл тримає 60 кадрів/с. Для лісу записано час кадру, пам’ять і сповільнення за 20 хвилин. Числа у FOREST підтверджено або змінено |
+| **2 · Жива сцена** | Будь-яка `blood.scene/1` наживо, з опису | [Дві різні сцени](https://github.com/xliberty2008x/blood-engine/issues/197) без змін у коді рушія. Є крок світу, стан і сталі номери |
+| **3 · Жива кімната** | Персонажем ходять, речі падають, кроки чути | Керування пальцем, [критерії ROOM](capabilities/ROOM.md), закрити й продовжити з того самого місця |
+| **4 · Ліс для одного** | Ночі в лісі 1 × 1 км: рубати, будувати, тікати | Таблиця FOREST без рядка про гру разом |
+| **5 · Ліс для п’ятьох** | Та сама гра з друзями, кожен на своєму телефоні | Уся таблиця FOREST |
 
-Кроки 2, 3 і 4 можна вести паралельно. Окремо від усіх іде точна фізика куль ([№18](https://github.com/xliberty2008x/blood-engine/issues/18), [№30](https://github.com/xliberty2008x/blood-engine/issues/30)): однакові команди дають однаковий рух, повтор збігається байт у байт. Вона відкриває другу велику перевірку, гру з кулями. Строків не призначено.
+**Після п’ятого** стороння людина зі своїм агентом випускає гру без нашої допомоги, а ті самі ігри виходять на комп’ютері.
 
-## Відомі прогалини першого зрізу
+## Що входить в етапи
 
-- Речі, тканина й м’які поверхні не мають фізики ([№31](https://github.com/xliberty2008x/blood-engine/issues/31)).
-- Тексель плитки близько 1,2 мм. Для камери на висоті кількох сантиметрів цього мало ([№15](https://github.com/xliberty2008x/blood-engine/issues/15), [№23](https://github.com/xliberty2008x/blood-engine/issues/23)).
-- Рецепт дерева не вміє дощок підлоги ([№15](https://github.com/xliberty2008x/blood-engine/issues/15)).
-- Дві поверхні в одному місці з різними кольорами мерехтять у грі, а `check` про це ще не каже ([№14](https://github.com/xliberty2008x/blood-engine/issues/14)).
-- Roblox не отримує відбитого світла з прорахованого кадру ([№16](https://github.com/xliberty2008x/blood-engine/issues/16)).
-- Моделі зі скелетом не читаються й не експортуються ([№17](https://github.com/xliberty2008x/blood-engine/issues/17)).
+| Етап | Задачі, які вже є | Чого ще немає в черзі |
+| --- | --- | --- |
+| 1 | [№51](https://github.com/xliberty2008x/blood-engine/issues/51), [№74](https://github.com/xliberty2008x/blood-engine/issues/74), [№96](https://github.com/xliberty2008x/blood-engine/issues/96), [№52](https://github.com/xliberty2008x/blood-engine/issues/52) | Застосунок для iOS і Android, сцена «порожній ліс» |
+| 2 | [№197](https://github.com/xliberty2008x/blood-engine/issues/197), [№44](https://github.com/xliberty2008x/blood-engine/issues/44) | `scene.json` у `live/`, крок світу і стан, матеріали з текстурами наживо |
+| 3 | [№76](https://github.com/xliberty2008x/blood-engine/issues/76), [№26](https://github.com/xliberty2008x/blood-engine/issues/26), [№33](https://github.com/xliberty2008x/blood-engine/issues/33), [№25](https://github.com/xliberty2008x/blood-engine/issues/25), [№10](https://github.com/xliberty2008x/blood-engine/issues/10) | Дотики, камера гравця, живий звук, збереження |
+| 4 | [№55](https://github.com/xliberty2008x/blood-engine/issues/55), [№50](https://github.com/xliberty2008x/blood-engine/issues/50), [№42](https://github.com/xliberty2008x/blood-engine/issues/42) | Клітинки й довантаження, рельєф, сонце й тіні від сіток, пошук шляху, поведінка, інтерфейс |
+| 5 | | Сервер, передбачення руху, вхід гравців, вимір ціни сервера |
+
+Задачі з правого стовпця створюємо, коли до етапу дійшла черга. Усі вони йдуть за [правилами живого світу](../architecture/world.md).
+
+## Що йде поруч
+
+- **Відхід від Bloodshot**, [епік №38](https://github.com/xliberty2008x/blood-engine/issues/38). Живий показ від нього не залежить, тож етапів це не тримає.
+- **Якість зблизька:** ворс, тканина, волокна, вода. Беремо те, чого потребує сцена поточного етапу.
+- **Roblox:** звірка зі справжньою Studio, [№12](https://github.com/xliberty2008x/blood-engine/issues/12), [№14](https://github.com/xliberty2008x/blood-engine/issues/14), [№16](https://github.com/xliberty2008x/blood-engine/issues/16).
+
+Строків не призначено. Порядок етапів може змінити вимір на етапі 1.
+
+## Чого немає в цих етапах
+
+Редактора для людини, фотореалістичних світів на десятки кілометрів, сотень гравців в одному світі й консолей. Правила живого світу лишають до них дорогу, але жоден етап на них не розрахований.
