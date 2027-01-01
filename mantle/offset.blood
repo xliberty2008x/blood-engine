@@ -1,0 +1,131 @@
+namespace mantle
+
+@derive(Show, std.Json)
+pub struct MantleProblem {
+    pub code:i32
+    pub index:u64
+    pub message:str
+}
+
+// Project along the normal and in its tangent plane. Evaluate the
+// double cross product directly to avoid subtracting nearly equal
+// vectors when a large displacement is exactly normal to the surface.
+fn mantle_offset(rows:[f32], k:u64) -> [f32;3] {
+    let d=[0.0f64;3]
+    let n=[0.0f64;3]
+    let nn=0.0f64
+    let terms=[0.0f64;3]
+    let small=0u64
+    for j in 0u64..3 {
+        d[j]=rows[k+j].to_f64()
+        n[j]=rows[k+3+j].to_f64()
+        nn+=n[j]*n[j]
+        terms[j]=d[j]*n[j]
+        if std.f64.abs(terms[j])<std.f64.abs(terms[small]) { small=j }
+    }
+    // Add the smallest product last in case the other two cancel.
+    let dn=(terms[(small+1)%3]+terms[(small+2)%3])+terms[small]
+    let cross=[d[1]*n[2]-d[2]*n[1],d[2]*n[0]-d[0]*n[2],d[0]*n[1]-d[1]*n[0]]
+    let normal=rows[k+6].to_f64()
+    let shear=rows[k+7].to_f64()
+    let r=rows[k+8].to_f64()
+    let u=[0.0f64;3]
+    let length2=0.0f64
+    for j in 0u64..3 {
+        let a=(j+1)%3
+        let b=(j+2)%3
+        let tangent=n[a]*cross[b]-n[b]*cross[a]
+        u[j]=(normal*dn*n[j]+shear*tangent)/nn
+        length2+=u[j]*u[j]
+    }
+    let factor=r/std.f64.sqrt(r*r+length2)
+    [(u[0]*factor).to_f32(),(u[1]*factor).to_f32(),(u[2]*factor).to_f32()]
+}
+
+// Input per vertex: displacement xyz, normal xyz, normal and tangent
+// gains, radius. Validate all rows before committing any output.
+pub fn mantle_rows(rows:[f32], mut out:[f32]) fails { MantleProblem } {
+    if rows.len()%9!=0 {
+        fail MantleProblem {code:-1,index:rows.len(),message:"Supply nine floats per vertex."}
+    }
+    if out.len()!=3*(rows.len()/9) {
+        fail MantleProblem {code:-1,index:out.len(),message:"Supply three output floats per vertex."}
+    }
+    for i in 0u64..rows.len()/9 {
+        let k=9*i
+        for j in 0u64..9 {
+            if !std.f32.is_finite(rows[k+j]) {
+                fail MantleProblem {code:-2,index:k+j,message:"Replace the non-finite input."}
+            }
+        }
+        if rows[k+3]==0.0 && rows[k+4]==0.0 && rows[k+5]==0.0 {
+            fail MantleProblem {code:-3,index:k+3,message:"Supply a nonzero normal vector."}
+        }
+        for j in 6u64..8 {
+            if rows[k+j]<0.0 {
+                fail MantleProblem {code:-4,index:k+j,message:"Use a nonnegative gain."}
+            }
+        }
+        if rows[k+8]<=0.0 {
+            fail MantleProblem {code:-5,index:k+8,message:"Use a positive radius in displacement units."}
+        }
+    }
+    for i in 0u64..rows.len()/9 {
+        let v=mantle_offset(rows,9*i)
+        for j in 0u64..3 {out[3*i+j]=v[j]}
+    }
+}
+
+@export("mantle_sample")
+pub fn mantle_sample(rows:[f32], mut out:[f32]) -> i32 {
+    try { mantle_rows(rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "mantle: tangential slip and normal compression use separate gains" {
+    let data=[3.0f32,4.0,0.0,0.0,1.0,0.0,0.0,1.0,4.0]
+    let out=[0.0f32;3]
+    assert mantle_sample(data,mut out)==1
+    assert std.f32.abs(out[0]-2.4f32)<1e-6 && out[1]==0.0 && out[2]==0.0
+    data[4]= -17.0f32
+    data[6]=1.0f32
+    data[7]=0.0f32
+    data[8]=3.0f32
+    assert mantle_sample(data,mut out)==1
+    assert out[0]==0.0 && std.f32.abs(out[1]-2.4f32)<1e-6 && out[2]==0.0
+}
+
+test "mantle: pinned, parallel and oblique rows" {
+    let data=[4.0f32,3.0,0.0,1.0,1.0,1.0,0.0,0.0,1.0,
+              7.0,21.0,14.0,1.0,3.0,2.0,0.0,1.0,5.0,
+              3.0,1.0,0.0,2.0,2.0,0.0,0.5,2.0,1.0]
+    let out=[1.0f32;9]
+    assert mantle_sample(data,mut out)==1
+    for j in 0u64..6 {assert out[j]==0.0}
+    // u = (1,1,0) + (2,-2,0), scale = 1/sqrt(11).
+    assert std.f32.abs(out[6]-0.90453404f32)<1e-6
+    assert std.f32.abs(out[7]+0.30151134f32)<1e-6 && out[8]==0.0
+}
+
+test "mantle: reject invalid batches before writing, report flat input positions" {
+    let rows=[1.0f32;18]
+    let out=[-7.0f32;6]
+    assert mantle_sample(rows[0..17],mut out)== -1
+    assert mantle_sample(rows[0..9],mut out)== -1
+    rows[17]=0.0f32
+    let .Err(e) = try mantle_rows(rows,mut out) else { assert false; return }
+    assert e.code== -5 && e.index==17
+    rows[17]=1.0f32
+    rows[16]= -0.1f32
+    assert mantle_sample(rows,mut out)== -4
+    rows[16]=0.0f32
+    for j in 12u64..15 {rows[j]=0.0f32}
+    assert mantle_sample(rows,mut out)== -3
+    for j in 0u64..6 {assert out[j]== -7.0}
+}
+
+test "mantle: tiny normal component survives cancellation" {
+    let data=[1e30f32,3.0,-1e30,1.0,1.0,1.0,1.0,0.0,1.0]
+    let out=[0.0f32;3]
+    assert mantle_sample(data,mut out)==1
+    for j in 0u64..3 {assert std.f32.abs(out[j]-0.5f32)<1e-6}
+}

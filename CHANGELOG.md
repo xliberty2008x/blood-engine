@@ -28,6 +28,7 @@
 - feat · [Просторова неоднорідність ворсу за матеріальними координатами](fleece/README.md). Задача [#186](https://github.com/xliberty2008x/blood-engine/issues/186).
 - feat · [Згин пасма під дією ваги та інерції](drape/README.md). Задача [#191](https://github.com/xliberty2008x/blood-engine/issues/191).
 
+- 2026-12-31 · feat · [Зсув зовнішнього шару](mantle/README.md) окремо вздовж поверхні та по нормалі з плавним обмеженням відстані. Задача [#192](https://github.com/xliberty2008x/blood-engine/issues/192).
 - 2026-12-31 · fix · Кулі, що торкаються точно, розходяться після ковзного удару за кілька подій, а не зустрічаються в ту саму мить без кінця. Задача [#18](https://github.com/xliberty2008x/blood-engine/issues/18)
 - 2026-12-31 · feat · [Зісковзування наклейки](balls/cue.md#зісковзування-наклейки): за конусом тертя куля йде вбік і слабше. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
 - 2026-12-31 · feat · [Удар одним викликом](balls/web.md) для WebAssembly і C: масиви того, хто викликає, без окремого формату. [Задача №30](https://github.com/xliberty2008x/blood-engine/issues/30).
