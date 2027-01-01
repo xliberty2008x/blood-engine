@@ -1,5 +1,6 @@
-/// `SCENE.rest.glb`: how the cloths of a scene came to rest. `settle` writes it, every other command
-/// reads it. It is a plain glTF with one sheet of triangles for each cloth, so any viewer shows it.
+/// `SCENE.rest.glb`: how the things and the cloths of a scene came to rest. `settle` writes it, every other
+/// command reads it. It is a plain glTF, so any viewer shows what has taken a new shape: a sheet of triangles
+/// for each cloth, and the parts that have dents. Things that only moved are nodes with a matrix.
 namespace engine
 
 /// One cloth at rest.
@@ -32,6 +33,24 @@ priv struct RestDoc {
     accessors: Vec<RestAccessor>
     @std.Json(rename: "bufferViews") views: Vec<RestView>
     buffers: Vec<RestBuffer>
+    @std.Json(omit_empty) extras: Option<RestThings>
+}
+/// Things at rest. The place of each is the matrix of its node, and its mesh has the parts with dents.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RestThings { things: Vec<RestThing> }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RestThing {
+    node: u64
+    hash: str
+    with: Vec<str>
+    side: f64
+    drift: f64
+    deep: f64
+    @std.Json(omit_empty) jammed: Vec<str> = []
+    /// Which part of the thing each primitive of its mesh is.
+    @std.Json(omit_empty) parts: Vec<u64> = []
 }
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -41,7 +60,14 @@ priv struct RestAsset { version: str, generator: str }
 priv struct RestScene { nodes: Vec<u64> }
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct RestNode { name: str, mesh: u64, extras: RestExtras }
+priv struct RestNode {
+    name: str
+    @std.Json(omit_empty) mesh: Option<u64>
+    /// Column by column.
+    @std.Json(omit_empty) matrix: Vec<f64> = []
+    /// Only a cloth has them.
+    @std.Json(omit_empty) extras: Option<RestExtras>
+}
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct RestExtras { hash: str, cols: u64, rows: u64, drift: f64, stretch: f64, deep: f64, fast_at: Vec<f64>, tight_at: Vec<f64>, deep_at: Vec<f64> }
@@ -53,7 +79,14 @@ priv struct RestMesh { primitives: Vec<RestPrimitive> }
 priv struct RestPrimitive { attributes: RestAttributes, indices: u64 }
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct RestAttributes { @std.Json(rename: "POSITION") position: u64 }
+priv struct RestAttributes {
+    @std.Json(rename: "POSITION") position: u64
+    @std.Json(rename: "NORMAL", omit_empty) normal: Option<u64>
+    /// Which triangle of the part, as it was modelled, a point belongs to, and how much of the point is the
+    /// second and the third corner of that. glTF wants numbers with a comma here.
+    @std.Json(rename: "_TRIANGLE", omit_empty) triangle: Option<u64>
+    @std.Json(rename: "_SHARE", omit_empty) share: Option<u64>
+}
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct RestAccessor {
@@ -83,39 +116,72 @@ pub fn rest_path(scene: str) -> str {
     "${scene[0..long]}.rest.glb"
 }
 
-fn write_rest(things: [Rested]) -> Vec<u8> {
+fn write_rest(cloths: [Rested], things: [Settled]) -> Vec<u8> {
     let doc = RestDoc {
         asset: RestAsset { version: "2.0", generator: REST_GENERATOR.clone() }, scene: 0, scenes: [RestScene { nodes: [] }]
-        nodes: [], meshes: [], accessors: [], views: [], buffers: []
+        nodes: [], meshes: [], accessors: [], views: [], buffers: [], extras: .None
     }
     let bin: Vec<u8> = []
-    for i in 0..things.len() {
-        let t = things[i]
-        let (lo, hi) = ([1.0e30f32; 3], [-1.0e30f32; 3])
-        let first = bin.len()
-        for k in 0..t.points.len() {
-            let q = t.points[k]
-            lo[k % 3] = std.f32.min(lo[k % 3], q)
-            hi[k % 3] = std.f32.max(hi[k % 3], q)
-            bin.push_u32_le(q.to_bits())
-        }
-        doc.views.push(RestView { buffer: 0, offset: first, bytes: bin.len() - first })
-        doc.accessors.push(RestAccessor { view: 2 * i, component: FLOAT, count: t.cols * t.rows, shape: "VEC3", min: [lo[0], lo[1], lo[2]], max: [hi[0], hi[1], hi[2]] })
-        let second = bin.len()
+    for t in cloths {
+        let position = doc.numbers(mut bin, t.points, 3)
+        let faces: Vec<u32> = []
         for j in 0..t.rows - 1 {
             for c in 0..t.cols - 1 {
                 let (k, w) = ((j * t.cols + c).to_u32(), t.cols.to_u32())
-                for q in [k, k + w, k + 1, k + 1, k + w, k + w + 1] { bin.push_u32_le(q) }
+                for q in [k, k + w, k + 1, k + 1, k + w, k + w + 1] { faces.push(q) }
             }
         }
-        doc.views.push(RestView { buffer: 0, offset: second, bytes: bin.len() - second })
-        doc.accessors.push(RestAccessor { view: 2 * i + 1, component: UINT, count: (bin.len() - second) / 4, shape: "SCALAR" })
-        doc.meshes.push(RestMesh { primitives: [RestPrimitive { attributes: RestAttributes { position: 2 * i }, indices: 2 * i + 1 }] })
-        doc.nodes.push(RestNode { name: t.id.clone(), mesh: i, extras: RestExtras { hash: t.hash.clone(), cols: t.cols, rows: t.rows, drift: t.drift, stretch: t.stretch, deep: t.deep, fast_at: spot_out(t.fast_at), tight_at: spot_out(t.tight_at), deep_at: spot_out(t.deep_at) } })
-        doc.scenes[0].nodes.push(i)
+        let indices = doc.corners(mut bin, faces)
+        doc.meshes.push(RestMesh { primitives: [RestPrimitive { attributes: RestAttributes { position, normal: .None, triangle: .None, share: .None }, indices }] })
+        let extras = RestExtras { hash: t.hash.clone(), cols: t.cols, rows: t.rows, drift: t.drift, stretch: t.stretch, deep: t.deep, fast_at: spot_out(t.fast_at), tight_at: spot_out(t.tight_at), deep_at: spot_out(t.deep_at) }
+        doc.nodes.push(RestNode { name: t.id.clone(), mesh: .Some(doc.meshes.len() - 1), extras: .Some(extras) })
     }
+    let own: Vec<RestThing> = []
+    for t in things {
+        let (primitives, parts): (Vec<RestPrimitive>, Vec<u64>) = ([], [])
+        for x in t.dents {
+            let position = doc.numbers(mut bin, x.points, 3)
+            let normal = doc.numbers(mut bin, x.normals, 3)
+            let triangle = doc.numbers(mut bin, Vec.from_fn(x.from.len(), |i| x.from[i].to_f32()), 1)
+            let share = doc.numbers(mut bin, x.shares, 2)
+            let indices = doc.corners(mut bin, x.faces)
+            primitives.push(RestPrimitive { attributes: RestAttributes { position, normal: .Some(normal), triangle: .Some(triangle), share: .Some(share) }, indices })
+            parts.push(x.part)
+        }
+        let mesh: Option<u64> = .None
+        if primitives.len() > 0 { mesh = .Some(doc.meshes.len()); doc.meshes.push(RestMesh { primitives }) }
+        let p = t.place
+        let matrix: Vec<f64> = [p.x.x, p.x.y, p.x.z, 0.0, p.y.x, p.y.y, p.y.z, 0.0, p.z.x, p.z.y, p.z.z, 0.0, p.at.x, p.at.y, p.at.z, 1.0]
+        own.push(RestThing { node: doc.nodes.len(), hash: t.hash.clone(), with: t.with.clone(), side: t.side, drift: t.drift, deep: t.deep, jammed: t.jammed.clone(), parts })
+        doc.nodes.push(RestNode { name: t.id.clone(), mesh, matrix, extras: .None })
+    }
+    if own.len() > 0 { doc.extras = .Some(RestThings { things: own }) }
+    for i in 0..doc.nodes.len() { doc.scenes[0].nodes.push(i) }
     doc.buffers.push(RestBuffer { bytes: bin.len() })
     glb_file(std.json.encode(doc), bin)
+}
+
+/// Put numbers into the file, `size` of them for each point. Returns the accessor.
+priv fn RestDoc.numbers(mut doc: RestDoc, mut bin: Vec<u8>, x: [f32], size: u64) -> u64 {
+    let (lo, hi, first): (Vec<f32>, Vec<f32>, u64) = ([], [], bin.len())
+    for k in 0..x.len() {
+        if k < size { lo.push(x[k]); hi.push(x[k]) }
+        lo[k % size] = std.f32.min(lo[k % size], x[k])
+        hi[k % size] = std.f32.max(hi[k % size], x[k])
+        bin.push_u32_le(x[k].to_bits())
+    }
+    // Only places need their bounds.
+    if size != 3 { lo = []; hi = [] }
+    doc.views.push(RestView { buffer: 0, offset: first, bytes: bin.len() - first })
+    doc.accessors.push(RestAccessor { view: doc.views.len() - 1, component: FLOAT, count: x.len() / size, shape: if size == 1 { "SCALAR" } else if size == 2 { "VEC2" } else { "VEC3" }, min: lo, max: hi })
+    doc.accessors.len() - 1
+}
+priv fn RestDoc.corners(mut doc: RestDoc, mut bin: Vec<u8>, faces: [u32]) -> u64 {
+    let first = bin.len()
+    for q in faces { bin.push_u32_le(q) }
+    doc.views.push(RestView { buffer: 0, offset: first, bytes: bin.len() - first })
+    doc.accessors.push(RestAccessor { view: doc.views.len() - 1, component: UINT, count: faces.len(), shape: "SCALAR" })
+    doc.accessors.len() - 1
 }
 
 priv fn spot_out(v: contact.V) -> Vec<f64> { [v.x, v.y, v.z] }
@@ -124,26 +190,68 @@ priv fn spot_in(v: [f64]) -> contact.V { if v.len() == 3 { contact.vec(v[0], v[1
 /// Why a file cannot be read as a scene at rest.
 struct NoRest { why: str }
 
-fn read_rest(data: [u8]) -> Vec<Rested> fails { NoRest } {
+fn read_rest(data: [u8]) -> (Vec<Rested>, Vec<Settled>) fails { NoRest } {
     let .Some((from, json, bin)) = glb_chunks(data) else { fail NoRest { why: "it is not a whole GLB" } }
     let doc = try { std.json.decode<RestDoc>(std.text.from_utf8_slice(data[from..from + json])?)? } catch { _ => fail NoRest { why: "settle did not write it" } }
     if doc.asset.generator != REST_GENERATOR { fail NoRest { why: "settle did not write it" } }
     let start = from + json + 8
-    let out: Vec<Rested> = []
+    let cloths: Vec<Rested> = []
     for n in doc.nodes {
-        let e = n.extras
-        if e.cols < 2 || e.rows < 2 || e.cols > 1000000 || e.rows > 1000000 || n.mesh >= doc.meshes.len() || doc.meshes[n.mesh].primitives.len() != 1 { fail NoRest { why: "${n.name} has no sheet" } }
-        let a = doc.meshes[n.mesh].primitives[0].attributes.position
-        if a >= doc.accessors.len() || doc.accessors[a].view >= doc.views.len() { fail NoRest { why: "${n.name} has no points" } }
-        let v = doc.views[doc.accessors[a].view]
-        if v.bytes != e.cols * e.rows * 12 || v.offset > bin || v.bytes > bin - v.offset { fail NoRest { why: "the points of ${n.name} are cut" } }
-        let points: Vec<f32> = Vec.with_capacity(v.bytes / 4)
-        for k in 0..v.bytes / 4 {
-            let q = std.f32.from_bits(le32(data, start + v.offset + 4 * k).to_u32())
-            if !std.f32.is_finite(q) { fail NoRest { why: "a point of ${n.name} is not a number" } }
-            points.push(q)
+        let .Some(e) = n.extras else { continue }
+        let mesh = n.mesh ?? doc.meshes.len()
+        if e.cols < 2 || e.rows < 2 || e.cols > 1000000 || e.rows > 1000000 || mesh >= doc.meshes.len() || doc.meshes[mesh].primitives.len() != 1 { fail NoRest { why: "${n.name} has no sheet" } }
+        let points = doc.floats(data, start, bin, .Some(doc.meshes[mesh].primitives[0].attributes.position), n.name)?
+        if points.len() != e.cols * e.rows * 3 { fail NoRest { why: "the points of ${n.name} are cut" } }
+        cloths.push(Rested { id: n.name.clone(), hash: e.hash.clone(), cols: e.cols, rows: e.rows, points, drift: e.drift, stretch: e.stretch, deep: e.deep, fast_at: spot_in(e.fast_at), tight_at: spot_in(e.tight_at), deep_at: spot_in(e.deep_at) })
+    }
+    let things: Vec<Settled> = []
+    let own: Vec<RestThing> = if doc.extras is .Some(x) { x.things.clone() } else { [] }
+    for t in own {
+        if t.node >= doc.nodes.len() { fail NoRest { why: "a thing has no node" } }
+        let n = doc.nodes[t.node]
+        let m = n.matrix
+        if m.len() != 16 { fail NoRest { why: "${n.name} has no place" } }
+        for x in m { if !std.f64.is_finite(x) { fail NoRest { why: "the place of ${n.name} is not a number" } } }
+        let place = contact.Place { x: contact.vec(m[0], m[1], m[2]), y: contact.vec(m[4], m[5], m[6]), z: contact.vec(m[8], m[9], m[10]), at: contact.vec(m[12], m[13], m[14]) }
+        let dents: Vec<Dent> = []
+        if n.mesh is .Some(k) {
+            if k >= doc.meshes.len() || doc.meshes[k].primitives.len() != t.parts.len() { fail NoRest { why: "the dents of ${n.name} are cut" } }
+            for j in 0..t.parts.len() {
+                let q = doc.meshes[k].primitives[j]
+                let points = doc.floats(data, start, bin, .Some(q.attributes.position), n.name)?
+                let normals = doc.floats(data, start, bin, q.attributes.normal, n.name)?
+                let triangles = doc.floats(data, start, bin, q.attributes.triangle, n.name)?
+                let shares = doc.floats(data, start, bin, q.attributes.share, n.name)?
+                let faces: Vec<u32> = []
+                for x in doc.words(data, start, bin, .Some(q.indices), n.name)? { faces.push(x.to_u32()) }
+                let count = triangles.len()
+                let good = points.len() == 3 * count && normals.len() == 3 * count && shares.len() == 2 * count && faces.len() % 3 == 0
+                for f in faces { if f.to_u64() >= count { good = false } }
+                for x in triangles { if x < 0.0 || x > 16777216.0 { good = false } }
+                if !good { fail NoRest { why: "the dents of ${n.name} are cut" } }
+                dents.push(Dent { part: t.parts[j], points, normals, faces, from: Vec.from_fn(count, |i| triangles[i].to_u32()), shares })
+            }
         }
-        out.push(Rested { id: n.name.clone(), hash: e.hash.clone(), cols: e.cols, rows: e.rows, points, drift: e.drift, stretch: e.stretch, deep: e.deep, fast_at: spot_in(e.fast_at), tight_at: spot_in(e.tight_at), deep_at: spot_in(e.deep_at) })
+        things.push(Settled { id: n.name.clone(), hash: t.hash.clone(), with: t.with.clone(), side: t.side, place, drift: t.drift, deep: t.deep, jammed: t.jammed.clone(), dents })
+    }
+    (cloths, things)
+}
+
+/// The numbers of an accessor as they are in the file, 4 bytes each.
+priv fn RestDoc.words(doc: RestDoc, data: [u8], start: u64, bin: u64, k: Option<u64>, name: str) -> Vec<u64> fails { NoRest } {
+    let i = k ?? doc.accessors.len()
+    if i >= doc.accessors.len() || doc.accessors[i].view >= doc.views.len() { fail NoRest { why: "$name has no points" } }
+    let (a, v) = (doc.accessors[i].clone(), doc.views[doc.accessors[i].view].clone())
+    let size = if a.shape == "SCALAR" { 1u64 } else if a.shape == "VEC2" { 2u64 } else { 3u64 }
+    if a.count > 1000000000 || v.bytes != a.count * size * 4 || v.offset > bin || v.bytes > bin - v.offset { fail NoRest { why: "the points of $name are cut" } }
+    Vec.from_fn(v.bytes / 4, |j| le32(data, start + v.offset + 4 * j))
+}
+priv fn RestDoc.floats(doc: RestDoc, data: [u8], start: u64, bin: u64, k: Option<u64>, name: str) -> Vec<f32> fails { NoRest } {
+    let out: Vec<f32> = []
+    for x in doc.words(data, start, bin, k, name)? {
+        let q = std.f32.from_bits(x.to_u32())
+        if !std.f32.is_finite(q) { fail NoRest { why: "a point of $name is not a number" } }
+        out.push(q)
     }
     out
 }

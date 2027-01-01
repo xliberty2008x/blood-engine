@@ -97,7 +97,9 @@ pub fn Pelt.grow(points: [f32], normals: [f32], faces: [u32], skin: Skin, coat: 
     for (x, size, name) in [(skin.length.len(), 1u64, "length"), (skin.density.len(), 1u64, "density"), (skin.lift.len(), 1u64, "lift"), (skin.curl.len(), 1u64, "curl"), (skin.lie.len(), 3u64, "lie")] {
         if x != 0 && x != size * n { fail problem("count", "skin.$name", "$x numbers for $n points", "give $size for each point, or none") }
     }
-    for x in points { if !std.f32.is_finite(x) { fail problem("number", "points", "a point is not finite", "give finite numbers") } }
+    finite(points, "points")?
+    finite(normals, "normals")?
+    finite(skin.lie, "skin.lie")?
     within(skin.length, 1.0e6, "length")?
     within(skin.density, 1.0e30, "density")?
     within(skin.lift, 1.0, "lift")?
@@ -137,6 +139,10 @@ fn Coat.knots(c: Coat, curl: [f32], least: u64) -> u64 {
     for l in c.layers { longest = std.f64.max(longest, l.length) }
     let need = if wavy > 0.0 { std.f64.ceil(std.f64.min(100.0, 5.0 * c.waves * longest)).to_u64() + 1 } else { 0u64 }
     std.num.min(24, std.num.max(least, need))
+}
+
+priv fn finite(x: [f32], name: str) fails { Problem } {
+    for q in x { if !std.f32.is_finite(q) { fail problem("number", name, "one of its numbers is not finite", "give finite numbers") } }
 }
 
 priv fn within(x: [f32], most: f32, name: str) fails { Problem } {

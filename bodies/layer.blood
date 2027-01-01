@@ -1,0 +1,55 @@
+/// How something soft yields at its surface: pile, foam, a cushion. Each spot of the surface is a column
+/// of its own that is pressed together, and a tight cover over the columns hands a dent on to its sides.
+namespace bodies
+
+/// The pressure is half·s / (1 - s), where s is the share of its depth by which a column is pressed in.
+/// So it is soft at first and lets nothing through at the end.
+@derive(Copy)
+pub struct Layer {
+    /// How far it can yield at all, in metres.
+    pub depth: f64
+    /// The pressure that presses it to half of its depth, in Pa.
+    pub half: f64
+    /// How far beside a support the dent has become 2.7 times shallower, in metres. At 0 it yields only
+    /// under the support.
+    pub spread: f64 = 0.0
+}
+
+/// From this share on the pressure grows evenly, so that it stays a number.
+const FULL: f64 = 0.97
+
+/// The pressure on a column that is pressed in by `d` metres, and how fast it grows with `d`.
+@inline fn Layer.press(l: Layer, d: f64) -> (f64, f64) {
+    let s = std.f64.max(0.0, d / l.depth)
+    let free = 1.0 - std.f64.min(s, FULL)
+    let rate = l.half / (l.depth * free * free)
+    (if s <= FULL { l.half * s / free } else { l.half * FULL / (1.0 - FULL) + rate * (d - FULL * l.depth) }, rate)
+}
+
+/// How far a column gives way under a pressure, in metres, and how fast that grows with the pressure.
+@inline fn Layer.yields(l: Layer, p: f64) -> (f64, f64) {
+    let top = l.half * FULL / (1.0 - FULL)
+    if p <= top { return (l.depth * p / (p + l.half), l.depth * l.half / ((p + l.half) * (p + l.half))) }
+    let rate = l.depth * (1.0 - FULL) * (1.0 - FULL) / l.half
+    (l.depth * FULL + (p - top) * rate, rate)
+}
+
+/// Two layers press on each other and are `over` metres into each other. Both feel the same pressure: what
+/// it is, how fast it grows with `over`, and how far the first of them gives way.
+fn Layer.against(l: Layer, other: Layer, over: f64) -> (f64, f64, f64) {
+    if !(over > 0.0) { return (0.0, 1.0 / (l.yields(0.0).1 + other.yields(0.0).1), 0.0) }
+    // It grows faster and faster, so from the far side each step of Newton's comes nearer and never too far.
+    let (p, _) = l.press(over)
+    p = std.f64.min(p, other.press(over).0)
+    for _ in 0..40 {
+        let ((a, da), (b, db)) = (l.yields(p), other.yields(p))
+        let step = (a + b - over) / (da + db)
+        p = std.f64.max(0.0, p - step)
+        if std.f64.abs(step) <= 0.000000001 * (p + 1.0) { break }
+    }
+    let (a, da) = l.yields(p)
+    (p, 1.0 / (da + other.yields(p).1), a)
+}
+
+/// How tight the cover is, in N/m: it makes a small dent fade as `spread` says.
+fn Layer.cover(l: Layer) -> f64 { l.half / l.depth * l.spread * l.spread }

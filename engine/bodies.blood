@@ -1,0 +1,638 @@
+/// How the things of a scene come to rest: which parts are one thing, which things may touch each other, the
+/// calculation itself, and what `settle` keeps of it. Things go first, and the cloths are laid on them.
+namespace engine
+
+/// One thing: its name, the row of `bodies` that describes it, and its parts.
+struct Lump { id: str, row: u64, parts: Vec<u64> }
+
+/// One thing at rest.
+struct Settled {
+    id: str
+    /// What it was laid from: the same hash means the same things over the same ground.
+    hash: str
+    /// All that was laid together with it, and how far beside them still parts counted, in metres.
+    with: Vec<str>
+    side: f64
+    /// A point p of the scene as it was modelled is at `place.put(p)` now.
+    place: contact.Place
+    /// Its speed at the end in m/s, and its deepest dent in metres.
+    drift: f64
+    deep: f64
+    /// What it was modelled so deep in that there was no way out.
+    jammed: Vec<str>
+    dents: Vec<Dent>
+}
+
+/// A part with dents in it. The points are where the scene was modelled, and every one of them is a share of
+/// a triangle that the part had before.
+struct Dent {
+    /// Which part of its thing, counted from 0.
+    part: u64
+    points: Vec<f32>
+    normals: Vec<f32>
+    faces: Vec<u32>
+    from: Vec<u32>
+    /// How much of it is the second and how much the third corner of that triangle.
+    shares: Vec<f32>
+}
+
+/// Things that may touch each other are laid together. Beside something that falls there may be so much, in metres.
+const ASIDE: f64 = 0.05
+/// Still parts count so far beside things that fall, in metres, and farther when one of them leaves that room.
+const BESIDE: f64 = 0.3
+/// Seconds that things get to come to rest.
+const REST_SECONDS: f64 = 12.0
+/// A thing that is faster than this at the end has not come to rest, in m/s.
+const FALLING: f64 = 0.1
+
+fn BodyDoc.moves(b: BodyDoc) -> bool { b.kind != "fixed" && (b.mass_kg.is_some() || b.density.is_some()) }
+
+/// Check the rows of `bodies`.
+fn SceneDoc.check_bodies(d: SceneDoc, mut r: Report) {
+    for i in 0..d.bodies.len() {
+        let b = d.bodies[i]
+        let at = "bodies[$i]"
+        if b.node.len() == 0 { r.error("bad_value", "$at.node", "expected the name of a part, with * for any run of characters") }
+        if b.kind != "fixed" && b.kind != "rigid" && b.kind != "soft" { r.error("unknown_kind", "$at.kind", "no kind '${b.kind}'; use fixed, rigid or soft"); continue }
+        if b.kind == "rigid" && b.mass_kg.is_none() && b.density.is_none() { r.error("no_mass", at, "something rigid needs mass_kg, or density in kg/m3") }
+        if b.mass_kg.is_some() && b.density.is_some() { r.error("bad_value", "$at.density", "give mass_kg or density, not both") }
+        if b.mass_kg is .Some(x) && !(x > 0.0 && x <= 100000.0) { r.error("bad_value", "$at.mass_kg", "expected more than 0 kg") }
+        if b.density is .Some(x) && !(x > 0.0 && x <= 30000.0) { r.error("bad_value", "$at.density", "expected more than 0 and at most 30000 kg/m3") }
+        if !(b.friction >= 0.0 && b.friction <= 2.0) { r.error("bad_value", "$at.friction", "expected 0 to 2") }
+        if b.kind != "soft" {
+            if b.depth_mm != 0.0 || b.half_kpa != 0.0 || b.spread_mm != 0.0 { r.error("bad_value", at, "only something soft has depth_mm, half_kpa and spread_mm") }
+            continue
+        }
+        if !(b.depth_mm > 0.0 && b.depth_mm <= 1000.0) { r.error("bad_value", "$at.depth_mm", "expected how far it can yield, more than 0 and at most 1000 mm") }
+        if !(b.half_kpa > 0.0 && b.half_kpa <= 1000000.0) { r.error("bad_value", "$at.half_kpa", "expected the pressure that presses it to half of its depth, more than 0 kPa") }
+        if !(b.spread_mm >= 0.0 && b.spread_mm <= 1000.0) { r.error("bad_value", "$at.spread_mm", "expected 0 to 1000 mm") }
+    }
+}
+
+/// The things that `bodies` names. A name that a file repeats gets a number behind it, and still matches.
+fn World.lumps(w: World, d: SceneDoc, mut r: Report) -> Vec<Lump> {
+    let out: Vec<Lump> = []
+    if d.bodies.len() == 0 { return out }
+    let known: Map<str, u64> = Map.new()
+    let used: Vec<bool> = Vec.filled(d.bodies.len(), false)
+    for k in 0..w.parts.len() {
+        let p = w.parts[k]
+        let cut = p.id.find("#") ?? p.id.len()
+        let row: Option<u64> = .None
+        for i in 0..d.bodies.len() { if glob(d.bodies[i].node, p.id) || glob(d.bodies[i].node, p.id[0..cut]) { row = .Some(i); break } }
+        let .Some(i) = row else { continue }
+        used[i] = true
+        if d.bodies[i].kind == "fixed" { continue }
+        if !(p.mover is .Nothing) { r.warn("moves_already", "bodies[$i]", "${p.id} goes where `moves` or its skeleton takes it, so it has no body"); continue }
+        // One thing has one name up to `__`, but a copy of it that the file repeats is another thing.
+        let name = d.bodies[i].node.clone()
+        if d.bodies[i].each { let stem = p.id.find("__") ?? cut; name = "${p.id[0..stem]}${p.id[cut..p.id.len()]}" }
+        if known.get_cloned("$i $name") is .Some(l) { out[l].parts.push(k); continue }
+        known.insert("$i $name", out.len())
+        out.push(Lump { id: name, row: i, parts: [k] })
+    }
+    out.retain(|l| -> bool { let any = false; for k in l.parts { if w.solid_part(k) { any = true } }; any })
+    for i in 0..d.bodies.len() { if !used[i] { r.warn("unused_body", "bodies[$i]", "no part matches ${d.bodies[i].node}") } }
+    out
+}
+
+/// Which row describes a still part, if one does.
+priv fn World.rough(w: World, d: SceneDoc, k: u64) -> f64 {
+    let id = w.parts[k].id
+    let cut = id.find("#") ?? id.len()
+    for b in d.bodies { if glob(b.node, id) || glob(b.node, id[0..cut]) { return b.friction } }
+    0.5
+}
+
+/// Does a part have a surface that something can touch?
+priv fn World.solid_part(w: World, k: u64) -> bool { !w.looks[w.parts[k].look].bare && w.parts[k].mesh.indices.len() > 0 }
+
+/// The box around a thing as it was modelled, or as it lies now.
+priv fn World.box(w: World, l: Lump, place: contact.Place) -> (contact.V, contact.V) {
+    let (lo, hi) = (contact.vec(1.0e30, 1.0e30, 1.0e30), contact.vec(-1.0e30, -1.0e30, -1.0e30))
+    for k in l.parts {
+        if !w.solid_part(k) { continue }
+        for q in w.parts[k].mesh.positions {
+            let p = place.put(solid(q))
+            lo = contact.vec(std.f64.min(lo.x, p.x), std.f64.min(lo.y, p.y), std.f64.min(lo.z, p.z))
+            hi = contact.vec(std.f64.max(hi.x, p.x), std.f64.max(hi.y, p.y), std.f64.max(hi.z, p.z))
+        }
+    }
+    (lo, hi)
+}
+priv fn wider(b: (contact.V, contact.V), by: f64) -> (contact.V, contact.V) { let v = contact.vec(by, by, by); (b.0.sub(v), b.1.add(v)) }
+/// The same without an end below.
+priv fn under(b: (contact.V, contact.V)) -> (contact.V, contact.V) { (contact.vec(b.0.x, -1.0e30, b.0.z), b.1) }
+
+/// Things that may meet, as far as one can say before they have fallen: groups of numbers of lumps, without
+/// those in which nothing moves.
+fn World.groups(w: World, d: SceneDoc, lumps: [Lump]) -> Vec<Vec<u64>> {
+    let n = lumps.len()
+    let boxes: Vec<(contact.V, contact.V)> = Vec.from_fn(n, |i| w.box(lumps[i], contact.Place {}))
+    let pairs: Vec<(u64, u64)> = []
+    for a in 0..n {
+        if !d.bodies[lumps[a].row].moves() { continue }
+        let below = under(wider(boxes[a], ASIDE))
+        for b in 0..n { if a != b && meet(below, wider(boxes[b], ASIDE)) { pairs.push((a, b)) } }
+    }
+    let all: Vec<Vec<u64>> = Vec.from_fn(n, |i| -> Vec<u64> { [i] })
+    let out: Vec<Vec<u64>> = []
+    for g in joined(move all, pairs) {
+        let any = false
+        for i in g { if d.bodies[lumps[i].row].moves() { any = true } }
+        if any { out.push(g.clone()) }
+    }
+    out
+}
+
+/// Groups that have pairs among them become one. The numbers in each go up, and so do the first ones.
+priv fn joined(move groups: Vec<Vec<u64>>, pairs: [(u64, u64)]) -> Vec<Vec<u64>> {
+    let of: Map<u64, u64> = Map.new()
+    for g in 0..groups.len() { for i in groups[g] { of.insert(i, g) } }
+    for (a, b) in pairs {
+        let .Some(p) = of.get_cloned(a) else { continue }
+        let .Some(q) = of.get_cloned(b) else { continue }
+        if p == q { continue }
+        let (to, from) = (std.num.min(p, q), std.num.max(p, q))
+        let more = groups[from].clone()
+        for i in more { of.insert(i, to); groups[to].push(i) }
+        groups[from].clear()
+    }
+    let out: Vec<Vec<u64>> = []
+    for g in groups { if g.len() > 0 { let s = g.clone(); s.sort(); out.push(s) } }
+    out
+}
+
+/// Still parts that things may meet in a room: x, y, z of three corners for each triangle, and where the
+/// outside of its own part is. One part that closes, or all the open ones of the same roughness.
+priv struct Ground { rough: f64, closed: bool = false, corners: Vec<f32> = [], outside: Vec<f32> = [] }
+
+/// The still parts that things may meet in a room. `known` is what `outsides` found. A part that closes stays
+/// a thing of its own: it may be a room to what lies in it while the board beside it is a solid, and two that
+/// share an edge are not one thing with a seam through it. The open ones of one roughness go together.
+priv fn World.ground(w: World, d: SceneDoc, lumps: [Lump], room: (contact.V, contact.V), known: [Vec<f32>]) -> Vec<Ground> {
+    let loose: Vec<bool> = Vec.filled(w.parts.len(), false)
+    for l in lumps { for k in l.parts { loose[k] = true } }
+    let out: Vec<Ground> = []
+    for k in 0..w.parts.len() {
+        if loose[k] || !(w.parts[k].mover is .Nothing) || !w.solid_part(k) { continue }
+        let (corners, which) = w.parts[k].taken(room)
+        if corners.len() == 0 { continue }
+        let (rough, at, closed) = (w.rough(d, k), out.len(), false)
+        if k < known.len() { for t in which { if t.to_u64() < known[k].len() && known[k][t.to_u64()] != 0.0 { closed = true; break } } }
+        if !closed { for i in 0..out.len() { if out[i].rough == rough && !out[i].closed { at = i } } }
+        if at == out.len() { out.push(Ground { rough, closed }) }
+        for q in corners { out[at].corners.push(q) }
+        for t in which { out[at].outside.push(if k < known.len() && t.to_u64() < known[k].len() { known[k][t.to_u64()] } else { 0.0f32 }) }
+    }
+    out
+}
+
+/// Where the outside of each triangle is, for the still parts that reach into one of the rooms. The solver
+/// gets only what is in its room, and all of one roughness as one thing: by itself it would take a long
+/// closed board for an open one, which has no inside that something could come out of, and two closed
+/// things that share an edge as well. Parts that are asked for once stay in `known`.
+priv fn World.outsides(w: World, lumps: [Lump], rooms: [(contact.V, contact.V)], mut known: Vec<Vec<f32>>) {
+    while known.len() < w.parts.len() { known.push([]) }
+    let loose: Vec<bool> = Vec.filled(w.parts.len(), false)
+    for l in lumps { for k in l.parts { loose[k] = true } }
+    for k in 0..w.parts.len() {
+        if known[k].len() > 0 || loose[k] || !(w.parts[k].mover is .Nothing) || !w.solid_part(k) { continue }
+        let m = w.parts[k].mesh
+        let b = Bounds.of(m.positions)
+        let (lo, hi) = (solid(b.lo), solid(b.hi))
+        let close = false
+        for r in rooms { if meet(r, (lo, hi)) { close = true; break } }
+        if !close { continue }
+        let positions: Vec<f32> = Vec.with_capacity(3 * m.positions.len())
+        for v in m.positions { positions.push(v.x); positions.push(v.y); positions.push(v.z) }
+        known[k] = contact.sides(positions, m.indices) catch { _ => [] }
+    }
+}
+
+/// The room around the things of a group in which still parts count.
+priv fn World.beside_group(w: World, d: SceneDoc, lumps: [Lump], group: [u64], side: f64) -> (contact.V, contact.V) {
+    let (lo, hi) = (contact.vec(1.0e30, 1.0e30, 1.0e30), contact.vec(-1.0e30, -1.0e30, -1.0e30))
+    for i in group {
+        if !d.bodies[lumps[i].row].moves() { continue }
+        let b = w.box(lumps[i], contact.Place {})
+        // Something high falls over farther than something flat.
+        let (p, q) = wider(b, side + 0.5 * b.1.sub(b.0).long())
+        lo = contact.vec(std.f64.min(lo.x, p.x), 0.0, std.f64.min(lo.z, p.z))
+        hi = contact.vec(std.f64.max(hi.x, q.x), std.f64.max(hi.y, q.y), std.f64.max(hi.z, q.z))
+    }
+    under((lo, hi))
+}
+
+/// What a group was laid from. It stays the same as long as nothing changes that could move it.
+priv fn World.imprint(w: World, d: SceneDoc, lumps: [Lump], group: [u64], side: f64, known: [Vec<f32>]) -> str {
+    let hash = std.crypto.Sha256.new()
+    hash.update(std.bytes.of_str("${bodies.VERSION} $side"))
+    for i in group {
+        let l = lumps[i]
+        hash.update(std.bytes.of_str(" ${l.id} ${std.json.encode(BodyDoc { node: "", each: false, ..d.bodies[l.row].clone() })}"))
+        let data: Vec<u8> = []
+        for k in l.parts {
+            if !w.solid_part(k) { continue }
+            let m = w.parts[k].mesh
+            data.push_u32_le(m.positions.len().to_u32())
+            for v in m.positions { for q in [v.x, v.y, v.z] { data.push_u32_le(q.to_bits()) } }
+            for q in m.indices { data.push_u32_le(q) }
+            // Only a dent looks at normals: it bends them.
+            if d.bodies[l.row].kind == "soft" { for v in m.normals { for q in [v.x, v.y, v.z] { data.push_u32_le(q.to_bits()) } } }
+        }
+        hash.update(data)
+    }
+    for g in w.ground(d, lumps, w.beside_group(d, lumps, group, side), known) {
+        let data: Vec<u8> = []
+        for q in g.corners { data.push_u32_le(q.to_bits()) }
+        for q in g.outside { data.push_u32_le(q.to_bits()) }
+        hash.update(std.bytes.of_str(" ${g.rough} ${g.corners.len()} "))
+        hash.update(data)
+    }
+    hex_lower(hash.finish())
+}
+
+/// Let the things of a group fall and come to rest.
+priv fn World.tumble(w: World, d: SceneDoc, lumps: [Lump], group: [u64], side: f64, known: [Vec<f32>]) -> Vec<Settled> {
+    let room = w.beside_group(d, lumps, group, side)
+    // Near the origin numbers are finer.
+    let mid = contact.vec(0.5 * (room.0.x + room.1.x), room.1.y, 0.5 * (room.0.z + room.1.z))
+    let things: Vec<bodies.Thing> = []
+    for i in group {
+        let b = d.bodies[lumps[i].row]
+        let (positions, indices): (Vec<f32>, Vec<u32>) = ([], [])
+        for k in lumps[i].parts {
+            if !w.solid_part(k) { continue }
+            let first = (positions.len() / 3).to_u32()
+            for v in w.parts[k].mesh.positions { let p = solid(v).sub(mid); positions.push(p.x.to_f32()); positions.push(p.y.to_f32()); positions.push(p.z.to_f32()) }
+            for q in w.parts[k].mesh.indices { indices.push(first + q) }
+        }
+        let mass = b.mass_kg ?? (if b.density is .Some(x) { x * bodies.room(positions, indices).0 } else { 0.0 })
+        let soft: Option<bodies.Layer> = if b.kind == "soft" { .Some(bodies.Layer { depth: b.depth_mm * 0.001, half: b.half_kpa * 1000.0, spread: b.spread_mm * 0.001 }) } else { .None }
+        things.push(bodies.Thing { positions, indices, mass, friction: b.friction, soft })
+    }
+    for g in w.ground(d, lumps, room, known) {
+        let positions: Vec<f32> = Vec.with_capacity(g.corners.len())
+        for k in 0..g.corners.len() { positions.push((g.corners[k].to_f64() - (if k % 3 == 0 { mid.x } else if k % 3 == 1 { mid.y } else { mid.z })).to_f32()) }
+        things.push(bodies.Thing { positions, indices: Vec.from_fn(g.corners.len() / 3, |k| k.to_u32()), friction: g.rough, outside: g.outside.clone() })
+    }
+    let out: Vec<Settled> = []
+    let rest = bodies.settle(things, REST_SECONDS) catch { _ => return out }
+    let names: Vec<str> = Vec.from_fn(group.len(), |k| lumps[group[k]].id.clone())
+    for k in 0..group.len() {
+        let t = rest.things[k]
+        // The same place in the frame of the world.
+        let place = t.place
+        place.at = place.at.add(mid).sub(place.turn(mid))
+        let jammed: Vec<str> = []
+        for (a, b) in rest.jammed {
+            let other = if a == k { b } else if b == k { a } else { continue }
+            jammed.push(if other < names.len() { names[other].clone() } else { "" })
+        }
+        let dents: Vec<Dent> = if t.skin is .Some(s) { w.dents(lumps[group[k]], s, mid) } else { [] }
+        out.push(Settled { id: names[k].clone(), hash: "", with: names.clone(), side, place, drift: t.drift, deep: t.deep, jammed, dents })
+    }
+    out
+}
+
+/// Two normals of a place, before and after something has pressed on it.
+@derive(Copy)
+priv struct Bent { was: contact.V, new: contact.V }
+/// A way of the surface as it goes now, if it went along `v` before. It turns no farther than it has to.
+priv fn Bent.turn(b: Bent, v: contact.V) -> contact.V {
+    let (a, z) = (b.was.unit(), b.new.unit())
+    let c = a.dot(z)
+    if !(c > -0.9) { return v }
+    let k = a.cross(z)
+    v.add(k.cross(v)).add(k.cross(k.cross(v)).mul(1.0 / (1.0 + c)))
+}
+
+/// The dents of a thing, part by part. `mid` is the origin of the frame that the skin is in.
+priv fn World.dents(w: World, l: Lump, s: bodies.Dented, mid: contact.V) -> Vec<Dent> {
+    let bent: Map<u64, Bent> = Map.new()
+    for i in 0..s.faces.len() {
+        let was = across(s.before, s.faces[i])
+        let new = across(s.points, s.faces[i])
+        for k in s.faces[i] {
+            let key = k.to_u64() * 4294967296 + s.sheet[i].to_u64()
+            let old = bent.get_cloned(key) ?? Bent { was: contact.vec(0.0, 0.0, 0.0), new: contact.vec(0.0, 0.0, 0.0) }
+            bent.insert(key, Bent { was: old.was.add(was), new: old.new.add(new) })
+        }
+    }
+    // The faces of each part, whose triangles stand one after the other in the thing.
+    let ends: Vec<u64> = []
+    for k in l.parts { ends.push((if ends.len() > 0 { ends[ends.len() - 1] } else { 0 }) + if w.solid_part(k) { w.parts[k].mesh.indices.len() / 3 } else { 0 }) }
+    let own: Vec<Vec<u64>> = Vec.from_fn(ends.len(), |_| -> Vec<u64> { [] })
+    let hit: Vec<bool> = Vec.filled(ends.len(), false)
+    for i in 0..s.faces.len() {
+        let j = 0u64
+        while s.from[i].to_u64() >= ends[j] { j += 1 }
+        own[j].push(i)
+        for k in s.faces[i] { let (a, b) = (s.points[k.to_u64()], s.before[k.to_u64()]); if a.x != b.x || a.y != b.y || a.z != b.z { hit[j] = true } }
+    }
+    let out: Vec<Dent> = []
+    for j in 0..ends.len() {
+        if !hit[j] { continue }
+        let mesh = w.parts[l.parts[j]].mesh
+        let new = Dent { part: j, points: [], normals: [], faces: [], from: [], shares: [] }
+        // The new points at each place of the skin.
+        let there: Map<u32, Vec<u32>> = Map.new()
+        for i in own[j] {
+            let t = s.from[i].to_u64() - if j > 0 { ends[j - 1] } else { 0 }
+            let v = [mesh.indices[3 * t].to_u64(), mesh.indices[3 * t + 1].to_u64(), mesh.indices[3 * t + 2].to_u64()]
+            let at = [solid(mesh.positions[v[0]]).sub(mid), solid(mesh.positions[v[1]]).sub(mid), solid(mesh.positions[v[2]]).sub(mid)]
+            let face = [0u32; 3]
+            for c in 0u64..3 {
+                let k = s.faces[i][c]
+                let share = shares(at, s.before[k.to_u64()])
+                let found: Option<u32> = .None
+                let others = there.get_cloned(k) ?? []
+                for o in others {
+                    let u = 3 * new.from[o.to_u64()].to_u64()
+                    let (p, q) = (new.shares[2 * o.to_u64()].to_f64(), new.shares[2 * o.to_u64() + 1].to_f64())
+                    if same_mix(v, [1.0 - share.0 - share.1, share.0, share.1], [mesh.indices[u].to_u64(), mesh.indices[u + 1].to_u64(), mesh.indices[u + 2].to_u64()], [1.0 - p - q, p, q]) { found = .Some(o); break }
+                }
+                if found is .Some(o) { face[c] = o; continue }
+                face[c] = new.from.len().to_u32()
+                others.push(face[c])
+                there.insert(k, others)
+                new.from.push(t.to_u32())
+                new.shares.push(share.0.to_f32())
+                new.shares.push(share.1.to_f32())
+                let p = s.points[k.to_u64()].add(mid)
+                let n = solid(mesh.normals[v[0]]).mul(1.0 - share.0 - share.1).add(solid(mesh.normals[v[1]]).mul(share.0)).add(solid(mesh.normals[v[2]]).mul(share.1))
+                let key = k.to_u64() * 4294967296 + s.sheet[i].to_u64()
+                if bent.get_cloned(key) is .Some(b) { n = b.turn(n).unit() }
+                for q in [p.x, p.y, p.z] { new.points.push(q.to_f32()) }
+                for q in [n.x, n.y, n.z] { new.normals.push(q.to_f32()) }
+            }
+            // The skin has all its faces look out. Here they look as they did in the model.
+            if across(s.before, s.faces[i]).dot(at[1].sub(at[0]).cross(at[2].sub(at[0]))) < 0.0 { face = [face[0], face[2], face[1]] }
+            for k in face { new.faces.push(k) }
+        }
+        out.push(new)
+    }
+    out
+}
+
+/// Square to a face, as long as twice its area.
+priv fn across(p: [contact.V], f: [u32; 3]) -> contact.V { let a = p[f[0].to_u64()]; p[f[1].to_u64()].sub(a).cross(p[f[2].to_u64()].sub(a)) }
+
+/// How much of a point in a triangle is its second corner, and how much the third one.
+priv fn shares(t: [contact.V; 3], p: contact.V) -> (f64, f64) {
+    let (a, b, q) = (t[1].sub(t[0]), t[2].sub(t[0]), p.sub(t[0]))
+    let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b))
+    let all = aa * bb - ab * ab
+    if !(all > 0.0) { return (0.0, 0.0) }
+    let u = std.num.clamp((bb * q.dot(a) - ab * q.dot(b)) / all, 0.0, 1.0)
+    let v = std.num.clamp((aa * q.dot(b) - ab * q.dot(a)) / all, 0.0, 1.0 - u)
+    (if u < EDGE { 0.0 } else { u }, if v < EDGE { 0.0 } else { v })
+}
+/// A share below this is none.
+const EDGE: f64 = 0.0000001
+
+/// Are two mixtures of the same corners as good as the same?
+priv fn same_mix(a: [u64; 3], x: [f64; 3], b: [u64; 3], y: [f64; 3]) -> bool {
+    let much = 0.0f64
+    for (p, k, q, l) in [(a, x, b, y), (b, y, a, x)] {
+        for i in 0u64..3 {
+            let there = 0.0f64
+            for j in 0u64..3 { if q[j] == p[i] { there += l[j] } }
+            if k[i] > 0.0 { much = std.f64.max(much, std.f64.abs(k[i] - there)) }
+        }
+    }
+    much < 0.00001
+}
+
+/// What is still good of what an earlier `settle` left: for each thing its rest, if it has one.
+fn World.settled(w: World, d: SceneDoc, lumps: [Lump], things: [Settled]) -> Vec<Option<Settled>> {
+    let out: Vec<Option<Settled>> = Vec.filled(lumps.len(), .None)
+    if lumps.len() == 0 { return out }
+    let wanted = w.groups(d, lumps)
+    let (known, rooms): (Vec<Vec<f32>>, Vec<(contact.V, contact.V)>) = ([], [])
+    for t in things {
+        if t.with.len() == 0 || t.with[0] != t.id { continue }
+        let group: Vec<u64> = []
+        for id in t.with { for i in 0..lumps.len() { if lumps[i].id == id { group.push(i); break } } }
+        if group.len() == t.with.len() { rooms.push(w.beside_group(d, lumps, group, t.side)) }
+    }
+    w.outsides(lumps, rooms, mut known)
+    for t in things {
+        if t.with.len() == 0 || t.with[0] != t.id { continue }
+        let group: Vec<u64> = []
+        for id in t.with { for i in 0..lumps.len() { if lumps[i].id == id { group.push(i); break } } }
+        if group.len() != t.with.len() || w.imprint(d, lumps, group, t.side, known) != t.hash { continue }
+        // Whatever may meet one of them now has to be one of them.
+        let whole = true
+        for g in wanted {
+            let count = 0u64
+            for i in g { for k in group { if i == k { count += 1 } } }
+            if count > 0 && count < g.len() { whole = false }
+        }
+        if !whole { continue }
+        let own: Vec<Settled> = []
+        for id in t.with { for o in things { if o.id == id && o.hash == t.hash { own.push(o.clone()); break } } }
+        if own.len() != group.len() { continue }
+        let fits = true
+        for k in 0..group.len() { for x in own[k].dents { if !w.fits(lumps[group[k]], x) { fits = false } } }
+        if fits { for k in 0..group.len() { out[group[k]] = .Some(own[k].clone()) } }
+    }
+    out
+}
+
+/// Does a dent speak of triangles that its part has?
+priv fn World.fits(w: World, l: Lump, x: Dent) -> bool {
+    if x.part >= l.parts.len() { return false }
+    let count = w.parts[l.parts[x.part]].mesh.indices.len() / 3
+    for t in x.from { if t.to_u64() >= count { return false } }
+    true
+}
+
+/// Lay every thing that has no valid rest yet.
+fn World.fall(w: World, d: SceneDoc, lumps: [Lump], old: [Settled]) -> Vec<Option<Settled>> needs { std.sys.Stdio, std.tasks.Tasks } {
+    let laid = w.settled(d, lumps, old)
+    let groups: Vec<Vec<u64>> = []
+    for g in w.groups(d, lumps) { let any = false; for i in g { if laid[i].is_none() { any = true } }; if any { groups.push(g.clone()) } }
+    let side = BESIDE
+    let sides: Vec<f64> = Vec.filled(groups.len(), side)
+    let known: Vec<Vec<f32>> = []
+    while groups.len() > 0 {
+        let both: Vec<(Vec<u64>, f64)> = Vec.from_fn(groups.len(), |k| (groups[k].clone(), sides[k]))
+        w.outsides(lumps, Vec.from_fn(groups.len(), |k| w.beside_group(d, lumps, groups[k], sides[k])), mut known)
+        let done = std.tasks.par_map(both, |g| -> Vec<Settled> { w.tumble(d, lumps, g.0, g.1, known) })
+        let (again, wide): (Vec<Vec<u64>>, Vec<f64>) = ([], [])
+        for k in 0..groups.len() {
+            let g = groups[k]
+            if done[k].len() != g.len() { continue }
+            std.sys.Stdio.eprintln("${std.text.join(done[k][0].with, ", ")}: ${g.len()} things")
+            let hash = w.imprint(d, lumps, g, sides[k], known)
+            for j in 0..g.len() { laid[g[j]] = .Some(Settled { hash: hash.clone(), ..done[k][j].clone() }) }
+            // One of them may have left the room that it was in.
+            let room = w.beside_group(d, lumps, g, sides[k])
+            let out = false
+            for i in g {
+                let .Some(t) = laid[i] else { continue }
+                if d.bodies[lumps[i].row].moves() && t.drift <= FALLING && !inside(room, w.box(lumps[i], t.place)) { out = true }
+            }
+            if out && sides[k] < 4.0 { again.push(g.clone()); wide.push(sides[k] * 3.0) }
+        }
+        // Things of two groups may have come to lie beside each other. Then they are one group.
+        let boxes: Vec<Option<(contact.V, contact.V)>> = Vec.from_fn(lumps.len(), |i| if laid[i] is .Some(t) { .Some(wider(w.box(lumps[i], t.place), 0.01)) } else { .None })
+        let pairs: Vec<(u64, u64)> = []
+        for a in 0..lumps.len() {
+            let .Some(t) = laid[a] else { continue }
+            let .Some(p) = boxes[a] else { continue }
+            for b in a + 1..lumps.len() {
+                let .Some(q) = boxes[b] else { continue }
+                if !meet(p, q) { continue }
+                let known = false
+                for id in t.with { if id == lumps[b].id { known = true } }
+                if !known { pairs.push((a, b)) }
+            }
+        }
+        if pairs.len() > 0 {
+            let all: Vec<Vec<u64>> = []
+            let met: Set<u64> = Set.new()
+            for (a, b) in pairs { for i in [a, b] {
+                let .Some(t) = laid[i] else { continue }
+                let g: Vec<u64> = []
+                for id in t.with { for k in 0..lumps.len() { if lumps[k].id == id { g.push(k); break } } }
+                if g.len() > 0 && met.insert(g[0]) { all.push(g) }
+            } }
+            for g in joined(move all, pairs) { again.push(g.clone()); wide.push(BESIDE) }
+        }
+        groups = []
+        sides = []
+        for k in 0..again.len() {
+            // A group that has grown takes the place of the ones that it was made of.
+            let part = false
+            for o in k + 1..again.len() { if again[o].contains(again[k][0]) { part = true } }
+            if !part { groups.push(again[k].clone()); sides.push(wide[k]) }
+        }
+    }
+    laid
+}
+priv fn inside(room: (contact.V, contact.V), b: (contact.V, contact.V)) -> bool { b.0.x >= room.0.x && b.1.x <= room.1.x && b.0.z >= room.0.z && b.1.z <= room.1.z }
+
+/// Put the things where they came to rest, with their dents.
+fn World.put(mut w: World, d: SceneDoc, lumps: [Lump], laid: [Option<Settled>]) {
+    for i in 0..lumps.len() {
+        let .Some(t) = laid[i] else { continue }
+        for j in 0..lumps[i].parts.len() {
+            let k = lumps[i].parts[j]
+            let p = w.parts[k].clone()
+            // Hair and patterns belong to the shape that was modelled.
+            if d.materials[p.look].fur.is_some() && p.home.positions.len() == 0 { p.home = p.mesh.clone() }
+            for x in t.dents { if x.part == j { p = p.dented(x) } }
+            let pattern = w.looks[p.look].px > 0
+            w.parts[k] = p.moved(t.place, pattern)
+        }
+    }
+}
+
+/// Between two and three of them.
+priv fn mixed(x: [bloodshot.V3], c: [u64; 3], s: (f32, f32)) -> bloodshot.V3 { x[c[0]].mul(1.0 - s.0 - s.1).add(x[c[1]].mul(s.0)).add(x[c[2]].mul(s.1)) }
+
+priv fn mixed_uvs(t: [bloodshot.UV3D], from: [[u64; 3]], share: [(f32, f32)]) -> Vec<bloodshot.UV3D> {
+    Vec.from_fn(if t.len() > 0 { from.len() } else { 0 }, |i| {
+        let (a, b, c, s) = (t[from[i][0]], t[from[i][1]], t[from[i][2]], share[i])
+        bloodshot.UV3D { u: a.u + (b.u - a.u) * s.0 + (c.u - a.u) * s.1, v: a.v + (b.v - a.v) * s.0 + (c.v - a.v) * s.1 }
+    })
+}
+
+/// The part with the faces of a dent. What it knows at its points is mixed for the new ones.
+fn Part.dented(move p: Part, x: Dent) -> Part {
+    let old = p.mesh.indices.clone()
+    let n = x.from.len()
+    let from: Vec<[u64; 3]> = Vec.from_fn(n, |i| -> [u64; 3] { let t = 3 * x.from[i].to_u64(); [old[t].to_u64(), old[t + 1].to_u64(), old[t + 2].to_u64()] })
+    let share: Vec<(f32, f32)> = Vec.from_fn(n, |i| (x.shares[2 * i], x.shares[2 * i + 1]))
+    if p.home.positions.len() > 0 {
+        p.home = bloodshot.Mesh3D {
+            positions: Vec.from_fn(n, |i| mixed(p.home.positions, from[i], share[i])), normals: Vec.from_fn(n, |i| mixed(p.home.normals, from[i], share[i]).unit())
+            uvs: mixed_uvs(p.home.uvs, from, share), indices: x.faces.clone()
+        }
+    }
+    p.color = Vec.from_fn(n, |i| mixed(p.color, from[i], share[i]))
+    p.hair = mixed_hair(p.hair, from, share)
+    p.mesh = bloodshot.Mesh3D {
+        positions: Vec.from_fn(n, |i| bloodshot.v3(x.points[3 * i], x.points[3 * i + 1], x.points[3 * i + 2])), normals: Vec.from_fn(n, |i| bloodshot.v3(x.normals[3 * i], x.normals[3 * i + 1], x.normals[3 * i + 2]))
+        uvs: mixed_uvs(p.mesh.uvs, from, share), indices: x.faces.clone()
+    }
+    p.stamp = .None
+    p
+}
+
+/// A part that has moved farther or turned more than this takes its pattern along, in metres and as a sine.
+const SHIFTED: f64 = 0.01
+const TURNED: f64 = 0.02
+
+/// The part as a thing carries it to its place. `pattern`: its look has one that is laid over the world, where
+/// it would stay behind.
+fn Part.moved(move p: Part, place: contact.Place, pattern: bool) -> Part {
+    let (x, y, z) = (place.x.sub(contact.vec(1.0, 0.0, 0.0)).long(), place.y.sub(contact.vec(0.0, 1.0, 0.0)).long(), place.z.sub(contact.vec(0.0, 0.0, 1.0)).long())
+    if x + y + z == 0.0 && place.at.long() == 0.0 { return p }
+    if pattern && !p.metric_uv && !p.is_curves() {
+        let b = Bounds.of(p.mesh.positions)
+        let mid = solid(b.center())
+        if x + y + z > TURNED || place.put(mid).sub(mid).long() > SHIFTED {
+            let from = unwrap(mut p.mesh)
+            p.color = Vec.from_fn(from.len(), |i| p.color[from[i].to_u64()])
+            p.hair = picked_hair(p.hair, from)
+            if p.home.positions.len() > 0 {
+                p.home = bloodshot.Mesh3D {
+                    positions: Vec.from_fn(from.len(), |i| p.home.positions[from[i].to_u64()]), normals: Vec.from_fn(from.len(), |i| p.home.normals[from[i].to_u64()])
+                    uvs: p.mesh.uvs.clone(), indices: p.mesh.indices.clone()
+                }
+            }
+            p.metric_uv = true
+            p.stamp = .None
+        }
+    }
+    for i in 0..p.mesh.positions.len() {
+        p.mesh.positions[i] = lighter(place.put(solid(p.mesh.positions[i])))
+        p.mesh.normals[i] = lighter(place.turn(solid(p.mesh.normals[i])))
+    }
+    if p.stamp is .Some(s) {
+        let t = s.place
+        p.stamp = .Some(Stamp { mold: s.mold, place: bloodshot.Transform3D { x: lighter(place.turn(solid(t.x))), y: lighter(place.turn(solid(t.y))), z: lighter(place.turn(solid(t.z))), origin: lighter(place.put(solid(t.origin))) } })
+    }
+    p
+}
+priv fn lighter(v: contact.V) -> bloodshot.V3 { bloodshot.v3(v.x.to_f32(), v.y.to_f32(), v.z.to_f32()) }
+
+/// Say how the things came to rest, and what is wrong with them.
+fn World.judge_things(w: World, d: SceneDoc, lumps: [Lump], laid: [Option<Settled>], mut r: Report) {
+    for i in 0..lumps.len() {
+        let l = lumps[i]
+        let at = "bodies[${l.row}]"
+        let b = d.bodies[l.row]
+        if b.density.is_some() && !w.closed(l) { r.warn("open_shape", at, "${l.id} has holes, so its density gives the mass of a shell 2 mm thick; give mass_kg") }
+        let .Some(t) = laid[i] else { continue }
+        if b.kind == "soft" { r.note("${l.id}.sunk_mm", t.deep * 1000.0) }
+        if !b.moves() { continue }
+        let (lo, hi) = w.box(l, contact.Place {})
+        let mid = lo.add(hi).mul(0.5)
+        let (went, turned) = (t.place.put(mid).sub(mid), std.f64.acos(std.num.clamp(0.5 * (t.place.x.x + t.place.y.y + t.place.z.z - 1.0), -1.0, 1.0)) * 180.0 / std.f64.PI)
+        r.note("${l.id}.moved_mm", went.long() * 1000.0)
+        r.note("${l.id}.turned_deg", turned)
+        r.note("${l.id}.drift_mm_s", t.drift * 1000.0)
+        for id in t.jammed { r.warn("jammed", at, "${l.id} was modelled so deep in ${if id.len() > 0 { id } else { "something that stays" }} that there is no short way out, so the two don't touch each other; move one of them") }
+        if t.drift > FALLING { r.error("falls", at, "${l.id} does not come to rest, it still moves at ${tenths(t.drift)} m/s: it has nothing under it, or it rolls or slides away"); continue }
+        if t.drift > 0.005 { r.warn("restless", at, "${l.id} still moves at ${tenths(t.drift * 1000.0)} mm/s; look at it before you trust its place") }
+        // 20 degrees away from how it stood, and lower or higher than it was. A ball only rolls.
+        let now = w.box(l, t.place)
+        if t.place.y.y < 0.94 && std.f64.abs(now.1.y - now.0.y - hi.y + lo.y) > 0.1 * (hi.y - lo.y) { r.warn("toppled", at, "${l.id} has fallen over: what it stands on does not hold it as it was modelled") }
+    }
+}
+
+priv fn World.closed(w: World, l: Lump) -> bool {
+    for k in l.parts {
+        if !w.solid_part(k) { continue }
+        let m = w.parts[k].mesh
+        let positions: Vec<f32> = Vec.with_capacity(3 * m.positions.len())
+        for v in m.positions { positions.push(v.x); positions.push(v.y); positions.push(v.z) }
+        if !bodies.room(positions, m.indices).1 { return false }
+    }
+    true
+}
