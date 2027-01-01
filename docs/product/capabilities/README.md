@@ -28,12 +28,9 @@
 | Лапи не ковзають | `engine/feet_tests.blood` | Лише рівна підлога |
 | Відео `film` | `engine/film_tests.blood` | Без звуку |
 | Тканина висить і лягає, `settle` | `engine/settle_tests.blood`, `cloth/` | Прямокутна, лягає на нерухоме |
-<<<<<<< HEAD
 | Речі мають вагу або просідають, `settle`: падають, стоять стосом, стають у ряд, тонуть у ворсі й подушці | `engine/bodies_tests.blood`, `bodies/` | Річ або вся тверда, або вся м’яка. Лише де спинилися, без руху в часі. Десяток речей на м’якому матраці рахується понад три хвилини |
-| Шерсть: справжні волосини в кадрі й відео, поле `fur` у матеріалі, зокрема на персонажі зі скелетом | `fur/`, `engine/hide_tests.blood` | [16–22 с на кадр](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8281862591) із 950 тис. волосин, за словами автора. За рухом шерсть не запізнюється. Здалеку край трохи змазаний, це в роботі. У пакет Roblox не йде |
-=======
 | Шерсть: справжні волосини в кадрі й відео, поле `fur` у матеріалі, зокрема на персонажі зі скелетом | `fur/`, `engine/hide_tests.blood` | [16–22 с на кадр](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8281862591) із 950 тис. волосин, за словами автора. За рухом шерсть не запізнюється. Здалеку край пухнастий із `min_px`, поле типово вимкнене. У пакет Roblox не йде |
->>>>>>> refs/tmp/p269b
+| Ліс і повітря: `woods` садить сосни, голі дерева й кущі зі снігом, `render.haze` ховає далеке | `engine/woods_tests.blood`, [приклад](../../../examples/woods/scene.json) | Рослини стоять нерухомо, на них немає шерсті й світіння. У пакет Roblox не йде |
 | Пакет для Roblox і його звірка `audit` | `engine/package_tests.blood`, частина `example-studio` | У справжній Studio не запускали |
 
 Як описати кожне, каже [інструкція](../../agents/engine.md).
@@ -72,15 +69,19 @@
 
 Два приклади збирають частину з цього в модель без сцени: [очниця і пасма](../../../examples/animal/README.md) та [анімовані повіки](../../../examples/blink/README.md).
 
+Ще один приклад малює сам, без сцени, і лише на Mac:
+
+| Що вміє | Доказ | Межа |
+| --- | --- | --- |
+| Крупний план v33 з шерстю, вологими очима, повіками, губами, язиком, вусами й боке: [команда та пресет](../../../examples/portrait/README.md) | [Чистий клон на M3 Pro](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8284753156), 512 кадрів 1920 × 1080, 282 мс/кадр із кодуванням. Перевірено два синтетичні профілі | Окремий шлях Blood, Objective-C++, Metal і Python на Mac. Ще немає підключення до `scene.json` та довільного скелета |
+
 ## Відкриті PR і гілки
 
 | Що вміє | Де | Доказ | Чого чекає |
 | --- | --- | --- | --- |
-| Ліс із глибиною: `woods` і `haze` у сцені | PR [№267](https://github.com/xliberty2008x/blood-engine/pull/267) | Тести автора | Рев’ю |
 | Волосини на рухомій шкірі, стрічки з них, довжина й проміжки | PR [№220](https://github.com/xliberty2008x/blood-engine/pull/220), [№229](https://github.com/xliberty2008x/blood-engine/pull/229), [№232](https://github.com/xliberty2008x/blood-engine/pull/232), [№238](https://github.com/xliberty2008x/blood-engine/pull/238), [№246](https://github.com/xliberty2008x/blood-engine/pull/246) | Тести авторів. `checks` тестів у `kits/` не запускали | Спільної збірки `kits/` |
 | Дотик, зазори, слід і деформація поверхні на одному годиннику | PR [№219](https://github.com/xliberty2008x/blood-engine/pull/219), [№224](https://github.com/xliberty2008x/blood-engine/pull/224)–[№228](https://github.com/xliberty2008x/blood-engine/pull/228), [№236](https://github.com/xliberty2008x/blood-engine/pull/236), [№237](https://github.com/xliberty2008x/blood-engine/pull/237), [№239](https://github.com/xliberty2008x/blood-engine/pull/239), [№242](https://github.com/xliberty2008x/blood-engine/pull/242), [№245](https://github.com/xliberty2008x/blood-engine/pull/245) | Так само | Так само |
 | З опису до персонажа чи механізму з рухом, звуком і MP4 | PR [№214](https://github.com/xliberty2008x/blood-engine/pull/214)–[№218](https://github.com/xliberty2008x/blood-engine/pull/218), [№221](https://github.com/xliberty2008x/blood-engine/pull/221)–[№223](https://github.com/xliberty2008x/blood-engine/pull/223), разом у `game/avian-study` | Дві вигадані сцени в №218 | Так само |
-| Крупний план v33 з шерстю, вологими очима, повіками, губами, язиком, вусами й боке | [№270](https://github.com/xliberty2008x/blood-engine/pull/270), [команда та пресет](../../../examples/portrait/README.md) | [Чистий клон на M3 Pro](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8284753156), 512 кадрів 1920 × 1080, 282 мс/кадр із кодуванням. Перевірено два синтетичні профілі | Окремий шлях Blood, Objective-C++, Metal і Python на Mac. Ще немає підключення до `scene.json` та довільного скелета |
 | Ширина й вигин перерізу смуги | PR [№253](https://github.com/xliberty2008x/blood-engine/pull/253) | Тести автора | Рев’ю після паузи |
 | Згин смуги зі сталою довжиною | PR [№203](https://github.com/xliberty2008x/blood-engine/pull/203) | Тести автора | Повторює `bendarc`, радили закрити |
 | Раніші сніг, стрічки шерсті й крони лісу з демо | Гілка `codex-christmas-161-surface-source`, [параметри](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8284118894) | Окремо не збирається, це витяги для читання | PR не буде, сніг і ліс написано наново вище |

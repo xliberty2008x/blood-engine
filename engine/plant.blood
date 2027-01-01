@@ -54,7 +54,7 @@ priv struct Habit {
 }
 
 /// Directions around `axis`, one right angle apart.
-priv fn across(axis: bloodshot.V3) -> (bloodshot.V3, bloodshot.V3) {
+priv fn sideways(axis: bloodshot.V3) -> (bloodshot.V3, bloodshot.V3) {
     let other = if std.f32.abs(axis.y) < 0.9 { UP } else { bloodshot.v3(1.0, 0.0, 0.0) }
     let a = other.cross(axis).unit()
     (a, axis.cross(a))
@@ -97,7 +97,7 @@ priv fn Painted.tube(mut p: Painted, way: [Joint], sides: u64, dye: [bloodshot.V
 /// The same with plates of bark: `plates` holds a number around 1 for each corner, in rows, that
 /// makes the place both thicker and lighter.
 priv fn Painted.ridged(mut p: Painted, way: [Joint], sides: u64, dye: [bloodshot.V3], plates: [f32]) {
-    let (a, b) = across(way[1].at.sub(way[0].at).unit())
+    let (a, b) = sideways(way[1].at.sub(way[0].at).unit())
     let first = p.mesh.positions.len().to_u32()
     for i in 0..way.len() {
         let axis = heading(way, i)
@@ -166,7 +166,7 @@ priv fn Painted.tuft(mut p: Painted, mut d: Dice, way: [Joint], count: u64, leng
     let shade = d.between(0.65, 1.15)
     for k in 0..count {
         let (root, axis) = along(way, 0.25 + 0.75 * (k.to_f32() + d.roll()) / count.to_f32())
-        let (a, b) = across(axis)
+        let (a, b) = sideways(axis)
         let turn = k.to_f32() * GOLDEN + d.roll()
         let out = a.mul(std.f32.cos(turn)).add(b.mul(std.f32.sin(turn)))
         let dir = axis.mul(d.between(0.5, 1.1)).add(out).unit()
@@ -199,7 +199,7 @@ priv fn Plant.fork(mut p: Plant, mut d: Dice, way: [Joint], length: f32, habits:
     for k in 0..h.count {
         let share = h.bare + (1.0 - h.bare) * (k.to_f32() + d.roll()) / h.count.to_f32()
         let (root, axis) = along(way, share)
-        let (a, b) = across(axis)
+        let (a, b) = sideways(axis)
         let turn = start + k.to_f32() * GOLDEN
         let out = a.mul(std.f32.cos(turn)).add(b.mul(std.f32.sin(turn)))
         let lean = h.lean * d.between(0.75, 1.25)
@@ -301,7 +301,7 @@ pub fn pine(seed: u64, height: f32, snow: f32) -> Plant {
             p.snow.cover(mut d, bough, snow, 0.03)
             for t in 0u64..5 {
                 let (tip, go) = along(bough, 0.3 + 0.175 * t.to_f32())
-                let (a, b) = across(go)
+                let (a, b) = sideways(go)
                 let spin = t.to_f32() * GOLDEN + d.roll()
                 let twig = stem(mut d, tip.at, go.add(a.mul(std.f32.cos(spin) * 0.8)).add(b.mul(std.f32.sin(spin) * 0.8)).add(UP.mul(0.3)), d.between(0.1, 0.2), 0.003, 0.002, 2, 0.1, 0.2)
                 p.wood.tube(twig, 3, shades(mut d, twig.len(), 0.7, 1.1))

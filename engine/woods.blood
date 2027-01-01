@@ -83,7 +83,7 @@ priv fn extent(area: [Vec<f64>]) -> (f64, f64, f64, f64) {
 }
 
 /// Is the point inside the outline? A ray from it crosses the outline an odd number of times.
-priv fn inside(area: [Vec<f64>], x: f64, z: f64) -> bool {
+priv fn in_area(area: [Vec<f64>], x: f64, z: f64) -> bool {
     let odd = false
     let j = area.len() - 1
     for i in 0..area.len() {
@@ -116,7 +116,7 @@ pub fn WoodsDoc.plant(w: WoodsDoc) -> Vec<Growth> {
         let ix = std.f64.floor(s.0 / w.spacing)
         while ix * w.spacing <= s.2 {
             let (x, z, stand) = square(w, ix, iz)
-            if inside(w.area, x, z) { out.push(stand) }
+            if in_area(w.area, x, z) { out.push(stand) }
             ix += 1.0
         }
         iz += 1.0
