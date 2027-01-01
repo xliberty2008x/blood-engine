@@ -677,11 +677,45 @@ fn World.judge_things(w: World, d: SceneDoc, lumps: [Lump], laid: [Option<Settle
         for id in t.jammed { r.warn("jammed", at, "${l.id} was modelled so deep in ${if id.len() > 0 { id } else { "something that stays" }} that there is no short way out, so the two don't touch each other; move one of them") }
         if t.drift > FALLING { r.error("falls", at, "${l.id} does not come to rest, it still moves at ${tenths(t.drift)} m/s: it has nothing under it, or it rolls or slides away"); continue }
         if t.drift > 0.005 { r.warn("restless", at, "${l.id} still moves at ${tenths(t.drift * 1000.0)} mm/s; look at it before you trust its place") }
-        // 20 degrees away from how it stood, and lower or higher than it was. A ball only rolls.
+        // 20 degrees away from how it stood, and lower or higher than it was. A ball only rolls, and what is flat lies
+        // along the slope of a dent.
         let now = w.box(l, t.place)
-        if t.place.y.y < 0.94 && std.f64.abs(now.1.y - now.0.y - hi.y + lo.y) > 0.1 * (hi.y - lo.y) { r.warn("toppled", at, "${l.id} has fallen over: what it stands on does not hold it as it was modelled") }
+        if t.place.y.y < 0.94 && std.f64.abs(now.1.y - now.0.y - hi.y + lo.y) > 0.1 * (hi.y - lo.y) && t.place.y.dot(w.up_from_dents(lumps, laid, i)) < 0.94 {
+            r.warn("toppled", at, "${l.id} has fallen over: what it stands on does not hold it as it was modelled")
+        }
     }
 }
+
+/// Which way is away from the dents that a thing lies in, on the whole? Straight up, if it lies in none.
+priv fn World.up_from_dents(w: World, lumps: [Lump], laid: [Option<Settled>], i: u64) -> contact.V {
+    let up = contact.vec(0.0, 1.0, 0.0)
+    let .Some(t) = laid[i] else { return up }
+    let (lo, hi) = w.box(lumps[i], t.place)
+    let corners: Vec<f32> = []
+    for k in lumps[i].parts {
+        if !w.solid_part(k) { continue }
+        let m = w.parts[k].mesh
+        for q in m.indices { let p = t.place.put(solid(m.positions[q.to_u64()])); corners.push(p.x.to_f32()); corners.push(p.y.to_f32()); corners.push(p.z.to_f32()) }
+    }
+    let shape = contact.Shape.build(corners, Vec.from_fn(corners.len() / 3, |q| q.to_u32())) catch { _ => return up }
+    let (out, hits): (contact.V, Vec<collide.Hit>) = (contact.vec(0.0, 0.0, 0.0), [])
+    for k in 0..lumps.len() {
+        let .Some(s) = laid[k] else { continue }
+        if k == i { continue }
+        for x in s.dents {
+            for f in 0..x.faces.len() / 3 {
+                let c: [contact.V; 3] = [contact.vec(0.0, 0.0, 0.0); 3]
+                for q in 0u64..3 { let n = 3 * x.faces[3 * f + q].to_u64(); c[q] = s.place.put(contact.vec(x.points[n].to_f64(), x.points[n + 1].to_f64(), x.points[n + 2].to_f64())) }
+                let mid = c[0].add(c[1]).add(c[2]).mul(1.0 / 3.0)
+                if mid.x < lo.x || mid.x > hi.x || mid.z < lo.z || mid.z > hi.z || mid.y < lo.y - TOUCHES || mid.y > hi.y { continue }
+                if shape.close_by(mid, TOUCHES, mut hits) { out = out.add(c[1].sub(c[0]).cross(c[2].sub(c[0]))) }
+            }
+        }
+    }
+    if out.long() > 0.0 { out.unit() } else { up }
+}
+/// What is nearer to a thing than this touches it, in metres.
+const TOUCHES: f64 = 0.001
 
 priv fn World.closed(w: World, l: Lump) -> bool {
     for k in l.parts {
