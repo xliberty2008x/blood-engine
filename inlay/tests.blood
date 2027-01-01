@@ -1,0 +1,128 @@
+namespace inlay
+
+// A white body and a black mark with no grain: the mean of the map is the area of the mark.
+priv const WHITE: Stuff = Stuff { light: [1.0, 1.0, 1.0], dark: [1.0, 1.0, 1.0] }
+priv const BLACK: Stuff = Stuff { light: [0.0, 0.0, 0.0], dark: [0.0, 0.0, 0.0], metal: 1.0 }
+priv const ROD: Part = Part { long: 0.4, start: 0.02, end: 0.02 }
+
+priv fn draw(part: Part, stuffs: [Stuff], marks: [Mark], bits: [u32], wide: u64, high: u64) -> Vec<u8> fails { Problem } {
+    let out = Vec.filled<u8>(4 * wide * high, 7)
+    paint(part, stuffs, marks, bits, wide, high, mut out)?
+    out
+}
+
+/// Metal marks the covered part and is even in area, so its mean is the share of the surface.
+priv fn share(marks: [Mark], bits: [u32], wide: u64, high: u64) -> f64 fails { Problem } {
+    let map = draw(ROD, [WHITE, BLACK], marks, bits, wide, high)?
+    let sum = 0.0f64
+    for i in 0u64..wide * high { sum += map[4 * i + 3].to_f64() }
+    sum / 255.0 / (wide * high).to_f64()
+}
+
+priv fn close(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+test "areas agree with their formulas" {
+    let point = Mark { shape: .Point, stuff: 1, from: 0.35, to: 0.05, count: 4 }
+    // A triangle fills half of its box, a petal two thirds, and a spire of power 1/2 one third.
+    assert close(share([point], [], 400, 200)?, 0.75 * 0.5, 0.002)
+    assert close(share([Mark { curve: 2.0, ..point }], [], 400, 200)?, 0.75 * 2.0 / 3.0, 0.002)
+    assert close(share([Mark { curve: 0.5, ..point }], [], 400, 200)?, 0.75 / 3.0, 0.002)
+    assert close(share([Mark { width: 0.3, phase: 0.117, twist: 2.0, ..point }], [], 400, 200)?, 0.75 * 0.5 * 0.3, 0.002)
+    // The other way round it is the same point.
+    assert close(share([Mark { from: 0.05, to: 0.35, ..point }], [], 400, 200)?, 0.75 * 0.5, 0.002)
+    let gem = Mark { shape: .Gem, stuff: 1, from: 0.1, to: 0.3, count: 5, width: 0.8 }
+    assert close(share([gem], [], 400, 200)?, 0.5 * 0.5 * 0.8, 0.002)
+    assert close(share([Mark { curve: 2.0, ..gem }], [], 400, 200)?, 0.5 * 0.8 * std.f64.PI / 4.0, 0.002)
+    assert close(share([Mark { shape: .Strip, twist: 3.0, ..gem }], [], 400, 200)?, 0.5 * 0.8, 0.002)
+}
+
+test "a line thinner than a pixel keeps its share" {
+    // 0.3 mm of 400, on pixels of 1 mm and wherever it falls.
+    for at in [0.1f64, 0.1004, 0.1009] {
+        assert close(share([Mark { shape: .Band, stuff: 1, from: at, to: at + 0.0003 }], [], 400, 8)?, 0.0003 / 0.4, 0.00001)
+    }
+    let strip = Mark { shape: .Strip, stuff: 1, from: 0.0, to: 0.4, count: 3, width: 0.01, phase: 0.0123 }
+    assert close(share([strip], [], 40, 64)?, 0.01, 0.0005)
+}
+
+test "a grown edge is a veneer of even thickness" {
+    // Round the rod 1000 pixels are 125.7 mm. The edges of a long point are almost parallel to the axis.
+    let point = Mark { shape: .Point, stuff: 1, from: 0.35, to: 0.05, count: 4, width: 0.5 }
+    let reach = 0.5 * 0.5 * 2.0 * std.f64.PI * 0.02 / 4.0
+    let slant = std.f64.sqrt(1.0 + reach * reach / 0.09)
+    let more = share([Mark { grow: 0.001, ..point }], [], 800, 400)? - share([point], [], 800, 400)?
+    // Two edges, each 1 mm thick and as long as the edge, and the sharp end that grew over the tip.
+    let tip = 0.001 * slant * (0.001 * slant * 0.3 / reach)
+    let want = 4.0 * (2.0 * 0.001 * slant * 0.3 + tip) / (0.4 * 2.0 * std.f64.PI * 0.02)
+    assert close(more, want, 0.0005)
+}
+
+test "cells of a motif stand where the bits say" {
+    let bits: [u32; 2] = [0b0110, 0b0001]
+    let m = Mark { shape: .Motif { first: 0, rows: 2, cells: 4 }, stuff: 1, from: 0.1, to: 0.3, count: 2 }
+    let map = draw(ROD, [WHITE, BLACK], [m], bits, 4, 8)?
+    let want: [[u8; 8]; 4] = [[0; 8], [0, 255, 255, 0, 0, 255, 255, 0], [255, 0, 0, 0, 255, 0, 0, 0], [0; 8]]
+    for i in 0u64..4 { for j in 0u64..8 { assert map[4 * (4 * j + i) + 3] == want[i][j] } }
+    // On pixels that do not fit the cells the share stays: 3 cells of 8 on half the length.
+    assert close(share([m], bits, 101, 37)?, 0.5 * 3.0 / 8.0, 0.001)
+}
+
+test "the last mark lies on top and edges mix light, not numbers" {
+    let band = Mark { shape: .Band, stuff: 1, from: 0.0, to: 0.2 }
+    let map = draw(ROD, [BLACK, BLACK, WHITE], [band, Mark { stuff: 2, ..band }], [], 2, 1)?
+    assert map[0] == 255 && map[3] == 0 && map[4] == 0 && map[7] == 255
+    // Half white in linear light is 188.
+    let half_way = draw(ROD, [WHITE, BLACK], [Mark { to: 0.1, ..band }], [], 2, 1)?
+    assert half_way[0] == 188 && half_way[4] == 255
+}
+
+/// The mean step between two rows of a map 200 pixels wide.
+priv fn jump(map: [u8], a: u64, b: u64) -> f64 {
+    let sum = 0.0f64
+    for i in 0u64..200 { sum += std.f64.abs(map[4 * (a * 200 + i)].to_f64() - map[4 * (b * 200 + i)].to_f64()) }
+    sum / 200.0
+}
+
+test "grain has no seam round the part" {
+    let wood = Stuff { light: [0.8, 0.6, 0.4], dark: [0.3, 0.15, 0.05], rings: 0.7, ring: 0.004, wave: 2.0, patches: 0.5, patch: 0.01 }
+    let map = draw(ROD, [wood], [], [], 200, 256)?
+    // The step over the seam is like the steps beside it, and the map is not flat.
+    let usual = 0.0f64
+    for j in 0u64..255 { usual += jump(map, j, j + 1) / 255.0 }
+    assert usual > 0.5
+    assert jump(map, 255, 0) < 3.0 * usual
+    assert jump(map, 64, 192) > 3.0 * usual
+}
+
+test "the same words give the same bytes, another seed another block" {
+    let wood = Stuff { light: [0.8, 0.6, 0.4], dark: [0.3, 0.15, 0.05], rings: 0.7, fibre: 0.5, pores: 0.5 }
+    let a = draw(ROD, [wood], [], [], 64, 32)?
+    assert a == draw(ROD, [wood], [], [], 64, 32)?
+    assert a != draw(Part { seed: 2, ..ROD }, [wood], [], [], 64, 32)?
+}
+
+priv fn code(part: [f64], stuffs: [f64], marks: [f64], bits: [u32], mut out: [u8]) -> i32 { table(part, stuffs, marks, bits, 4, 2, mut out) }
+
+test "wrong words are refused and nothing is written" {
+    let part = [0.4f64, 0.02, 0.02, 1.0]
+    let stuff = [1.0f64, 1.0, 1.0, 0.0, 0.0, 0.0, 0.002, 0.0, 0.0, 0.0, 0.0, 0.0, 0.004, 0.0]
+    let mark = [1.0f64, 0.0, 0.1, 0.3, 4.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+    let out = [7u8; 32]
+    assert code([0.4, 0.0, 0.02, 1.0], stuff, mark, [], mut out) == -2
+    assert code(part, [], mark, [], mut out) == -5
+    for (k, v, want) in [(0u64, 1.5f64, -6i32), (7, 2.0, -7), (6, 0.0, -8)] {
+        let s = stuff
+        s[k] = v
+        assert code(part, s, mark, [], mut out) == want
+    }
+    for (k, v, want) in [(0u64, 9.0f64, -1i32), (1, 3.0, -9), (3, 0.1, -10), (4, 0.0, -11), (7, 0.0, -12), (0, 4.0, -13), (1, 0.5, -1)] {
+        let m = mark
+        m[k] = v
+        assert code(part, stuff, m, [], mut out) == want
+    }
+    let short = [7u8; 31]
+    assert table(part, stuff, mark, [], 4, 2, mut short) == -4
+    assert table(part, stuff, mark, [], 0, 2, mut short) == -3
+    for b in out { assert b == 7 }
+    assert code(part, stuff, mark, [], mut out) == 1
+}

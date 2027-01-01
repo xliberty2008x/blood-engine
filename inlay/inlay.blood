@@ -1,0 +1,371 @@
+/// Colour maps for turned parts: a leg, a handle, a rod. Wood is cut out of a solid block, so its grain
+/// has no seam. Marks are laid into it one over another, and each edge covers a pixel by its true area.
+namespace inlay
+
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+/// The part along its axis, in metres. The radius goes evenly from `start` to `end`.
+@derive(Copy)
+pub struct Part { pub long: f64, pub start: f64, pub end: f64, pub seed: u32 = 1 }
+
+/// What a mark is made of. Colours are sRGB from 0 to 1, strengths go from 0 to 1.
+@derive(Copy)
+pub struct Stuff {
+    pub light: [f64; 3],
+    pub dark: [f64; 3],
+    /// Distance between year rings in metres, and how dark they are.
+    pub ring: f64 = 0.002,
+    pub rings: f64 = 0.0,
+    /// How far the rings wander, counted in rings.
+    pub wave: f64 = 0.0,
+    /// Thin streaks along the part, short dark pores, and dark patches `patch` metres wide.
+    pub fibre: f64 = 0.0,
+    pub pores: f64 = 0.0,
+    pub patches: f64 = 0.0,
+    pub patch: f64 = 0.004,
+    pub metal: f64 = 0.0,
+}
+
+@derive(Copy, Eq)
+pub enum Shape {
+    /// The whole way round.
+    Band,
+    /// A spliced point: as wide as `width` at `from`, sharp at `to`. `curve` 1 is straight, 2 a petal, 0.6 a spire.
+    Point,
+    /// A diamond between `from` and `to`. `curve` 2 makes it an oval.
+    Gem,
+    /// A strip of even width. With `twist` it winds round the part.
+    Strip,
+    /// A picture of cells from `bits`: one number for each row, the lowest bit is the first cell.
+    Motif { first: u32, rows: u32, cells: u32 },
+}
+
+/// `count` equal copies round the part. `phase` is in turns, `twist` in turns for a metre, `width` is a
+/// part of the room one copy has, `grow` moves the edge outwards by metres: the same point, 0.6 mm larger
+/// and laid first, is its veneer.
+@derive(Copy)
+pub struct Mark {
+    pub shape: Shape,
+    pub stuff: u32,
+    pub from: f64,
+    pub to: f64,
+    pub count: u32 = 1,
+    pub phase: f64 = 0.0,
+    pub twist: f64 = 0.0,
+    pub width: f64 = 1.0,
+    pub curve: f64 = 1.0,
+    pub grow: f64 = 0.0,
+}
+
+// Each column is looked at in so many places along the part.
+priv const CUTS: u64 = 4
+
+priv fn problem(code: str, at: str, message: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
+}
+
+priv fn finite(x: f64) -> bool { x - x == 0.0 }
+
+priv fn part01(x: f64) -> bool { x >= 0.0 && x <= 1.0 }
+
+priv fn clamp01(x: f64) -> f64 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+priv fn least(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+
+priv fn most(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+priv fn smooth(a: f64, b: f64, x: f64) -> f64 {
+    let t = clamp01((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn check(part: Part, stuffs: [Stuff], marks: [Mark], bits: [u32], wide: u64, high: u64, room: u64) fails { Problem } {
+    if !(part.long > 0.0 && part.start > 0.0 && part.end > 0.0) || !finite(part.long + part.start + part.end) {
+        fail problem("part", "part", "give a length and two radii above zero, in metres")
+    }
+    if wide < 1 || high < 1 || wide > 8192 || high > 8192 { fail problem("size", "wide,high", "ask for 1 to 8192 pixels each way") }
+    if room != 4 * wide * high { fail problem("room", "out", "make room for four bytes a pixel") }
+    if stuffs.len() == 0 { fail problem("empty", "stuffs", "give the part at least one material: the first one is its body") }
+    for i in 0u64..stuffs.len() {
+        let s = stuffs[i]
+        for k in 0u64..3 {
+            if !part01(s.light[k]) || !part01(s.dark[k]) { fail problem("colour", "stuffs[$i]", "colours go from 0 to 1") }
+        }
+        if !part01(s.rings) || !part01(s.fibre) || !part01(s.pores) || !part01(s.patches) || !part01(s.metal) {
+            fail problem("strength", "stuffs[$i]", "strengths go from 0 to 1")
+        }
+        if !(s.ring > 0.0 && s.patch > 0.0) || !finite(s.ring + s.patch + s.wave) { fail problem("grain", "stuffs[$i]", "rings and patches have a size above zero") }
+    }
+    for i in 0u64..marks.len() {
+        let m = marks[i]
+        if m.stuff.to_u64() >= stuffs.len() { fail problem("stuff", "marks[$i]", "there is no such material") }
+        if !finite(m.from + m.to + m.phase + m.twist + m.grow) || m.from == m.to { fail problem("place", "marks[$i]", "give two different ends and finite numbers") }
+        if m.count < 1 || m.count > 1000 { fail problem("count", "marks[$i]", "lay 1 to 1000 copies") }
+        if !(m.width > 0.0 && m.width <= 1.0) || !(m.curve >= 0.25 && m.curve <= 8.0) { fail problem("form", "marks[$i]", "width goes to 1, curve from 0.25 to 8") }
+        if m.shape is .Motif { first, rows, cells } {
+            if rows < 1 || cells < 1 || cells > 32 || first.to_u64() + rows.to_u64() > bits.len() { fail problem("motif", "marks[$i]", "a motif has 1 to 32 cells in a row and all its rows in bits") }
+        }
+    }
+}
+
+/// Half the width of one copy at `u`, in metres. Nothing there gives a negative number.
+priv fn half(m: Mark, u: f64, pitch: f64) -> f64 {
+    let reach = 0.5 * m.width * pitch
+    let (lo, hi) = if m.from < m.to { (m.from, m.to) } else { (m.to, m.from) }
+    match m.shape {
+        .Point => {
+            // 0 at the sharp end, 1 at the base. Behind the base there is nothing.
+            let t = (m.to - u) / (m.to - m.from)
+            if t > 1.0 { return -1.0 }
+            let rest = most(1.0 - t, 0.02)
+            let slope = reach * m.curve * std.f64.pow(rest, m.curve - 1.0) / (hi - lo)
+            let edge = if t >= 0.0 { reach * (1.0 - std.f64.pow(1.0 - t, m.curve)) } else { slope_at_tip(m, reach, hi - lo) * t * (hi - lo) }
+            edge + m.grow * std.f64.sqrt(1.0 + slope * slope)
+        }
+        .Gem => {
+            let size = 0.5 * (hi - lo)
+            let t = std.f64.abs(u - 0.5 * (lo + hi)) / size
+            if m.curve == 1.0 { return reach * (1.0 - t) + m.grow * std.f64.sqrt(1.0 + reach * reach / (size * size)) }
+            // The grown oval is an oval again.
+            let q = t * size / (size + m.grow)
+            if q >= 1.0 { return -1.0 }
+            (reach + m.grow) * std.f64.pow(1.0 - std.f64.pow(q, m.curve), 1.0 / m.curve)
+        }
+        .Strip => if u < lo || u > hi { -1.0 } else { reach + m.grow }
+        _ => -1.0
+    }
+}
+
+priv fn slope_at_tip(m: Mark, reach: f64, long: f64) -> f64 { reach * m.curve / long }
+
+/// How much of [a, b] lies in [c, d].
+priv fn shared(a: f64, b: f64, c: f64, d: f64) -> f64 { most(0.0, least(b, d) - most(a, c)) }
+
+/// How much of the strip from `at` to `at + step`, in turns, the cells of one motif row cover.
+priv fn cells(row: u32, many: u32, count: f64, at: f64, step: f64) -> f64 {
+    let n = many.to_f64()
+    let (a, b) = (at * count * n, (at + step) * count * n)
+    let sum = 0.0f64
+    let i = std.f64.floor(a)
+    while i < b {
+        let c = i - n * std.f64.floor(i / n)
+        if (row >> c.to_u32()) & 1 == 1 { sum += shared(a, b, i, i + 1.0) }
+        i += 1.0
+    }
+    sum / (b - a)
+}
+
+@overflow(wrap)
+priv fn mix(x: i32, y: i32, z: i32, seed: u32) -> u32 {
+    let h = x.to_u32() * 0x8da6b343u32 ^ y.to_u32() * 0xd8163841u32 ^ z.to_u32() * 0xcb1ab31fu32 ^ seed * 0x9e3779b1u32
+    h = (h ^ (h >> 15)) * 0x2c1b3c6du32
+    h = (h ^ (h >> 12)) * 0x297a2d39u32
+    h ^ (h >> 15)
+}
+
+priv fn dice(x: i32, y: i32, z: i32, seed: u32) -> f64 { mix(x, y, z, seed).to_f64() / 4294967295.0 }
+
+/// Smooth noise from 0 to 1 that changes over a distance of 1.
+priv fn noise(x: f64, y: f64, z: f64, seed: u32) -> f64 {
+    let (fx, fy, fz) = (std.f64.floor(x), std.f64.floor(y), std.f64.floor(z))
+    let (i, j, k) = (fx.to_i32(), fy.to_i32(), fz.to_i32())
+    let (a, b, c) = (x - fx, y - fy, z - fz)
+    let (u, v, w) = (a * a * (3.0 - 2.0 * a), b * b * (3.0 - 2.0 * b), c * c * (3.0 - 2.0 * c))
+    let p = dice(i, j, k, seed) * (1.0 - u) + dice(i + 1, j, k, seed) * u
+    let q = dice(i, j + 1, k, seed) * (1.0 - u) + dice(i + 1, j + 1, k, seed) * u
+    let r = dice(i, j, k + 1, seed) * (1.0 - u) + dice(i + 1, j, k + 1, seed) * u
+    let s = dice(i, j + 1, k + 1, seed) * (1.0 - u) + dice(i + 1, j + 1, k + 1, seed) * u
+    (p * (1.0 - v) + q * v) * (1.0 - w) + (r * (1.0 - v) + s * v) * w
+}
+
+priv fn linear(c: f64) -> f64 { if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) } }
+
+/// A material with its colours already in linear light.
+@derive(Copy)
+priv struct Block { s: Stuff, light: [f64; 3], dark: [f64; 3] }
+
+/// The colour inside the block at a point of the part: `u` along it, `y` and `z` across. Each piece is its own block.
+priv fn grain(b: Block, u: f64, y: f64, z: f64, piece: u32, seed: u32) -> [f64; 3] {
+    let s = b.s
+    let id = mix(piece.to_i32(), 7, 11, seed)
+    let turn = 2.0 * std.f64.PI * (id & 1023).to_f64() / 1024.0
+    let (co, si) = (std.f64.cos(turn), std.f64.sin(turn))
+    let (p, q) = (y * co + z * si, z * co - y * si)
+    let along = u + ((id >> 10) & 1023).to_f64() * 0.01
+    let shade = 0.0f64
+    if s.rings > 0.0 {
+        // The heart of the tree runs 30 mm beside the part and leans a little.
+        let wander = (noise(along * 9.0, p * 70.0, q * 70.0, id) - 0.5) + 0.35 * (noise(along * 31.0, p * 190.0, q * 190.0, id) - 0.5)
+        let far = std.f64.sqrt((p + 0.03) * (p + 0.03) + q * q) + 0.006 * along
+        let r = far / s.ring + s.wave * wander
+        let f = r - std.f64.floor(r)
+        shade += s.rings * smooth(0.1, 0.8, f) * (1.0 - smooth(0.86, 1.0, f))
+    }
+    if s.fibre > 0.0 { shade += s.fibre * (noise(along * 30.0, p * 1500.0, q * 1500.0, id ^ 5) - 0.5) }
+    if s.patches > 0.0 {
+        // Short across the part and wider round it, as in snakewood and burl.
+        let n = noise(along / s.patch, p * 0.5 / s.patch, q * 0.5 / s.patch, id ^ 9) * 0.65 + noise(along * 2.3 / s.patch, p * 1.3 / s.patch, q * 1.3 / s.patch, id ^ 13) * 0.35
+        shade += s.patches * smooth(0.5, 0.62, n)
+    }
+    if s.pores > 0.0 { shade += s.pores * smooth(0.68, 0.85, noise(along * 170.0, p * 2100.0, q * 2100.0, id ^ 17)) }
+    let k = clamp01(shade)
+    [b.light[0] + (b.dark[0] - b.light[0]) * k, b.light[1] + (b.dark[1] - b.light[1]) * k, b.light[2] + (b.dark[2] - b.light[2]) * k]
+}
+
+/// RGBA, `wide` pixels along the part and `high` round it. RGB is sRGB, A is how much of it is metal.
+/// The angle grows from Y to Z. Nothing is written when something is wrong.
+pub fn paint(part: Part, stuffs: [Stuff], marks: [Mark], bits: [u32], wide: u64, high: u64, mut out: [u8]) fails { Problem } {
+    check(part, stuffs, marks, bits, wide, high, out.len())?
+    let blocks: Vec<Block> = []
+    for s in stuffs {
+        blocks.push(Block { s, light: [linear(s.light[0]), linear(s.light[1]), linear(s.light[2])], dark: [linear(s.dark[0]), linear(s.dark[1]), linear(s.dark[2])] })
+    }
+    // sRGB by table, with even steps in the square root: dark colours need the finer ones.
+    let curve: Vec<u8> = Vec.with_capacity<u8>(16385)
+    for i in 0u64..16385 {
+        let x = i.to_f64() / 16384.0
+        let l = x * x
+        let c = if l <= 0.0031308 { 12.92 * l } else { 1.055 * std.f64.pow(l, 1.0 / 2.4) - 0.055 }
+        curve.push((c * 255.0 + 0.5).to_u8())
+    }
+    let sines: Vec<[f64; 2]> = Vec.with_capacity<[f64; 2]>(high)
+    let step = 1.0 / high.to_f64()
+    for j in 0u64..high {
+        let a = 2.0 * std.f64.PI * (j.to_f64() + 0.5) * step
+        sines.push([std.f64.cos(a), std.f64.sin(a)])
+    }
+    let du = part.long / wide.to_f64()
+    let halves: Vec<f64> = Vec.filled<f64>(marks.len() * CUTS, -1.0)
+    for i in 0u64..wide {
+        let left = i.to_f64() * du
+        let u = left + 0.5 * du
+        let radius = part.start + (part.end - part.start) * u / part.long
+        let round = 2.0 * std.f64.PI * radius
+        // What is here at all: the same for every pixel of the column.
+        let here: Vec<u64> = []
+        for n in 0u64..marks.len() {
+            let m = marks[n]
+            let (lo, hi) = if m.from < m.to { (m.from, m.to) } else { (m.to, m.from) }
+            if m.shape is .Band | .Motif {
+                if shared(left, left + du, lo - m.grow, hi + m.grow) > 0.0 { here.push(n) }
+                continue
+            }
+            let some = false
+            for c in 0u64..CUTS {
+                let w = half(m, left + du * (c.to_f64() + 0.5) / CUTS.to_f64(), round / m.count.to_f64()) / round
+                halves[n * CUTS + c] = w
+                some = some || w > 0.0
+            }
+            if some { here.push(n) }
+        }
+        for j in 0u64..high {
+            let at = j.to_f64() * step
+            let (y, z) = (radius * sines[j][0], radius * sines[j][1])
+            let rgb = [0.0f64; 3]
+            let metal = 0.0f64
+            // From the top down, until nothing shows through.
+            let left_over = 1.0f64
+            let n = here.len()
+            while n > 0 && left_over > 0.002 {
+                n -= 1
+                let m = marks[here[n]]
+                let count = m.count.to_f64()
+                let x = at - m.phase - m.twist * u
+                let middle = (x + 0.5 * step) * count
+                let copy = std.f64.floor(middle + 0.5)
+                let piece = (copy - count * std.f64.floor(copy / count)).to_u32()
+                let cover = 0.0f64
+                let (lo, hi) = if m.from < m.to { (m.from, m.to) } else { (m.to, m.from) }
+                match m.shape {
+                    .Band => { cover = shared(left, left + du, lo - m.grow, hi + m.grow) / du; piece = 0 }
+                    .Motif { first, rows, cells: many } => {
+                        let high_row = (hi - lo) / rows.to_f64()
+                        let a = most(left, lo)
+                        let b = least(left + du, hi)
+                        let r = std.f64.floor((a - lo) / high_row)
+                        while r < rows.to_f64() && lo + r * high_row < b {
+                            let here_row = shared(a, b, lo + r * high_row, lo + (r + 1.0) * high_row)
+                            if here_row > 0.0 { cover += here_row / du * cells(bits[first.to_u64() + r.to_u64()], many, count, x, step) }
+                            r += 1.0
+                        }
+                        piece = 0
+                    }
+                    _ => {
+                        for c in 0u64..CUTS {
+                            let w = halves[here[n] * CUTS + c]
+                            if w > 0.0 {
+                                for near in [copy - 1.0, copy, copy + 1.0] {
+                                    let d = x - near / count
+                                    cover += shared(d, d + step, 0.0 - w, w) / step / CUTS.to_f64()
+                                }
+                            }
+                        }
+                    }
+                }
+                let k = left_over * least(cover, 1.0)
+                if k > 0.0 {
+                    let c = grain(blocks[m.stuff.to_u64()], u, y, z, piece + 31 * (here[n].to_u32() + 1), part.seed)
+                    for q in 0u64..3 { rgb[q] += k * c[q] }
+                    metal += k * stuffs[m.stuff.to_u64()].metal
+                    left_over -= k
+                }
+            }
+            if left_over > 0.0 {
+                let c = grain(blocks[0], u, y, z, 0, part.seed)
+                for q in 0u64..3 { rgb[q] += left_over * c[q] }
+                metal += left_over * stuffs[0].metal
+            }
+            let to = 4 * (j * wide + i)
+            for q in 0u64..3 { out[to + q] = curve[(std.f64.sqrt(clamp01(rgb[q])) * 16384.0 + 0.5).to_u64()] }
+            out[to + 3] = (clamp01(metal) * 255.0 + 0.5).to_u8()
+        }
+    }
+}
+
+priv fn refusal(code: str) -> i32 {
+    if code == "part" { -2 }
+    else if code == "size" { -3 }
+    else if code == "room" { -4 }
+    else if code == "empty" { -5 }
+    else if code == "colour" { -6 }
+    else if code == "strength" { -7 }
+    else if code == "grain" { -8 }
+    else if code == "stuff" { -9 }
+    else if code == "place" { -10 }
+    else if code == "count" { -11 }
+    else if code == "form" { -12 }
+    else { -13 }
+}
+
+priv fn whole(x: f64, top: f64) -> bool { x >= 0.0 && x <= top && x == std.f64.floor(x) }
+
+/// The same for a page: rows of numbers, README.md has the layout. 1 is a success.
+pub fn table(part: [f64], stuffs: [f64], marks: [f64], bits: [u32], wide: u32, high: u32, mut out: [u8]) -> i32 {
+    if part.len() != 4 || stuffs.len() % 14 != 0 || marks.len() % 13 != 0 || !whole(part[3], 4294967295.0) { return -1 }
+    let all: Vec<Stuff> = []
+    for i in 0u64..stuffs.len() / 14 {
+        let s = stuffs[14 * i..14 * i + 14]
+        all.push(Stuff { light: [s[0], s[1], s[2]], dark: [s[3], s[4], s[5]], ring: s[6], rings: s[7], wave: s[8], fibre: s[9], pores: s[10], patches: s[11], patch: s[12], metal: s[13] })
+    }
+    let laid: Vec<Mark> = []
+    for i in 0u64..marks.len() / 13 {
+        let m = marks[13 * i..13 * i + 13]
+        for k in [1u64, 4, 10, 11, 12] {
+            if !whole(m[k], 1000000.0) { return -1 }
+        }
+        let shape: Shape = if m[0] == 0.0 { .Band }
+            else if m[0] == 1.0 { .Point }
+            else if m[0] == 2.0 { .Gem }
+            else if m[0] == 3.0 { .Strip }
+            else if m[0] == 4.0 { .Motif { first: m[10].to_u32(), rows: m[11].to_u32(), cells: m[12].to_u32() } }
+            else { return -1 }
+        laid.push(Mark { shape, stuff: m[1].to_u32(), from: m[2], to: m[3], count: m[4].to_u32(), phase: m[5], twist: m[6], width: m[7], curve: m[8], grow: m[9] })
+    }
+    try { paint(Part { long: part[0], start: part[1], end: part[2], seed: part[3].to_u32() }, all, laid, bits, wide.to_u64(), high.to_u64(), mut out)? } catch { e => return refusal(e.code) }
+    1
+}
+
+@export("inlay_paint")
+pub fn ffi_paint(part: [f64], stuffs: [f64], marks: [f64], bits: [u32], wide: u32, high: u32, mut out: [u8]) -> i32 {
+    table(part, stuffs, marks, bits, wide, high, mut out)
+}
