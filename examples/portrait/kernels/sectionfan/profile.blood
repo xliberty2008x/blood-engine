@@ -1,0 +1,52 @@
+namespace sectionfan
+
+@derive(Show, std.Json)
+pub struct SectionfanProblem {
+    pub code:i32
+    pub index:u64
+    pub message:str
+}
+
+// For finite inputs with gain > 0 and representable outputs.
+// The same gain, slope and cup apply to a whole transverse section.
+// In exact arithmetic du/dx=gain, du/dy=0, dv/dy=1/gain.
+pub fn sectionfan_point(x:f32,y:f32,gain:f32,slope:f32,cup:f32) -> [f32;2] {
+    let g=gain.to_f64()
+    let u=x.to_f64()*g
+    let rise=slope.to_f64()+cup.to_f64()*u
+    let v=y.to_f64()/g+u*rise
+    return [u.to_f32(),v.to_f32()]
+}
+
+pub fn sectionfan_rows(rows:[f32],mut out:[f32]) fails { SectionfanProblem } {
+    if rows.len()%5!=0 || out.len()!=2*(rows.len()/5) {
+        fail SectionfanProblem {code:-1,index:out.len(),message:"Supply (x,y,gain,slope,cup) and two outputs per point."}
+    }
+    // Reject the whole batch before writing any point.
+    for j in 0u64..rows.len()/5 {
+        let i=5*j
+        for k in 0u64..5 {
+            if !std.f32.is_finite(rows[i+k]) {
+                fail SectionfanProblem {code:-2,index:i+k,message:"Supply a finite scalar."}
+            }
+        }
+        if rows[i+2]<=0.0 {
+            fail SectionfanProblem {code:-3,index:i+2,message:"Use a positive width scale."}
+        }
+        let p=sectionfan_point(rows[i],rows[i+1],rows[i+2],rows[i+3],rows[i+4])
+        if !std.f32.is_finite(p[0]) || !std.f32.is_finite(p[1]) {
+            fail SectionfanProblem {code:-4,index:i,message:"Rescale the section so both coordinates fit f32."}
+        }
+    }
+    for j in 0u64..rows.len()/5 {
+        let i=5*j
+        let p=sectionfan_point(rows[i],rows[i+1],rows[i+2],rows[i+3],rows[i+4])
+        out[2*j]=p[0]
+        out[2*j+1]=p[1]
+    }
+}
+
+@export("sectionfan_sample")
+pub fn sectionfan_sample(rows:[f32],mut out:[f32]) -> i32 {
+    try { sectionfan_rows(rows,mut out)?; 1 } catch { e => e.code }
+}

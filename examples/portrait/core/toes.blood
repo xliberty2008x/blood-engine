@@ -1,0 +1,104 @@
+namespace portrait
+
+// Target = dynamic pressure location XZ and total reaction / weight.
+// Solve once on the uncompressed soles. Every draw is a pure function of
+// the pose, including seeks and reversals. The layout is owned by sole.blood.
+// Each report is [poleX,poleZ,minY,k,fraction,bend,spread] in world Y-up.
+@export("portrait_toes")
+pub fn toes(raw:[f32], palette:[f32], mut mesh:[f32], begin:u64, stride:u64,
+            center:[f32], mut state:[f32]) -> i32 {
+    let n=mesh.len()/6
+    if raw.len()!=14*n || mesh.len()!=6*n || palette.len()<276 || center.len()!=3 || state.len()!=140 {return -1}
+    if begin>n || stride==0 || stride>(n-begin)/20 {return -2}
+    let sites=[0.0f32;60]
+    let p=[0.0f32;20]
+    let rot=[0.0f32;80]
+    let axes=[0.0f32;60]
+    for i in 0u64..20 {
+        let a=6*(begin+i*stride)
+        let low=mesh[a+1]
+        for j in 1u64..stride {low=std.num.min(low,mesh[a+6*j+1])}
+        let stiffness=(if center[2]>0.0 {1.0f32} else {0.0f32})*step(0.0f32,0.11f32,0.001f32-low)*(if i%5==0 {2.4f32} else {1.0f32})
+        sites[i*3]=mesh[a]
+        sites[i*3+1]=mesh[a+2]
+        sites[i*3+2]=stiffness
+        state[7*i]=mesh[a]
+        state[7*i+1]=mesh[a+2]
+        state[7*i+2]=low
+        state[7*i+3]=stiffness
+    }
+    let ok=digits_share(sites,[center[0],center[1],0.9f32],128,mut p)
+    if ok<0 {return -3}
+    for i in 0u64..20 {
+        let a=14*(begin+i*stride)
+        let toe=i%5
+        let outer=toe==1 || toe==4
+        let sign=(if i/5%2==0 {-1.0f32} else {1.0f32})*(if toe<3 {-1.0f32} else {1.0f32})
+        let gap=(state[7*i+2]-0.001f32)/0.72f32
+        let drive=digits_drive(gap,p[i]*center[2]*20.0f32*std.num.min(1.0f32,sites[3*i+2]),
+                if outer {0.32f32} else {0.225f32},0.085f32,
+                sign*(if outer {0.101f32} else {0.028f32}),
+                sign*(if outer {0.30f32} else {0.087f32}))
+        state[7*i+4]=p[i]
+        state[7*i+5]=if toe==0 {0.0f32} else {drive[0]}
+        state[7*i+6]=if toe==0 {0.0f32} else {drive[1]}
+        axes[i*3]=raw[a]-sign*(if outer {0.10f32} else {0.025f32})
+        axes[i*3+1]=0.14f32
+        axes[i*3+2]=raw[a+2]-(if outer {0.32f32} else {0.48f32})
+        let r=digits_rotation(state[7*i+5],state[7*i+6])
+        for j in 0u64..4 {rot[4*i+j]=r[j]}
+    }
+
+    // Rigid pad transforms, with normalized overlapping toe influences in
+    // the continuous outer skin. Add deltas in the foot frame to preserve
+    // upstream body deformation. The coat follows the same mesh anchors.
+    for j in 0u64..begin+20*stride {
+        let a=j*14
+        let id=raw[a+10]
+        if id==13.0 || id==16.0 || id==19.0 || id==22.0 {
+            let bone=id.to_u64()
+            let base=5*((bone-13)/3)
+            let pad=j>=begin
+            let rear=if bone<19 {4.587f32} else {-3.993f32}
+            let skin=step(-0.16f32,0.34f32,raw[a+2]-rear)*(1.0f32-step(0.32f32,1.01f32,raw[a+1]))*raw[a+6]
+            if pad || skin>0.0 {
+                let d=[0.0f32;6]
+                let total=0.0f32
+                for h in 1u64..5 {
+                    let i=base+h
+                    let pole=14*(begin+i*stride)
+                    let dx=raw[a]-raw[pole]
+                    let dz=raw[a+2]-raw[pole+2]
+                    let weight=if pad {if (j-begin)/stride==i {1.0f32} else {0.0f32}}
+                        else {std.f32.exp(-33.0f32*dx*dx-8.0f32*dz*dz)}
+                    if weight>0.0 {
+                        let r=[rot[4*i],rot[4*i+1],rot[4*i+2],rot[4*i+3]]
+                        let x=raw[a]-axes[i*3]
+                        let y=raw[a+1]-axes[i*3+1]
+                        let z=raw[a+2]-axes[i*3+2]
+                        let pos=digits_rotate(r,x,y,z)
+                        let norm=digits_rotate(r,raw[a+3],raw[a+4],raw[a+5])
+                        total+=weight
+                        d[0]+=(pos[0]-x)*weight
+                        d[1]+=(pos[1]-y)*weight
+                        d[2]+=(pos[2]-z)*weight
+                        for k in 0u64..3 {d[3+k]+=(norm[k]-raw[a+3+k])*weight}
+                    }
+                }
+                if total>0.0 {
+                    let mix=if pad {1.0f32} else {skin/total}
+                    let v=j*6
+                    for k in 0u64..6 {
+                        let m=bone*12+4*(k%3)
+                        let b=(k/3)*3
+                        mesh[v+k]+=mix*(palette[m]*d[b]+palette[m+1]*d[b+1]+palette[m+2]*d[b+2])
+                    }
+                    if !pad {mesh[v+1]=std.num.max(0.0f32,mesh[v+1])}
+                    let l=std.f32.sqrt(mesh[v+3]*mesh[v+3]+mesh[v+4]*mesh[v+4]+mesh[v+5]*mesh[v+5])
+                    if l>0.0 {for k in 3u64..6 {mesh[v+k]=mesh[v+k]/l}}
+                }
+            }
+        }
+    }
+    1
+}

@@ -1,0 +1,573 @@
+namespace portrait
+
+// One annular fold spans both lips. The corners interpolate continuously
+// between skull and jaw. The second patch is the dorsal/ventral tongue.
+// Rest coordinates remain immutable, including through a seek or loop.
+@export("portrait_muzzle")
+pub fn muzzle(cols: u64, rows: u64, mut raw: [f32], mut uv: [f32]) -> i32 {
+    if cols<12 || rows<5 || cols>raw.len()/28 || rows!=raw.len()/(28*cols) {return -1}
+    if raw.len()!=28*cols*rows || uv.len()!=4*cols*rows {return -1}
+    for i in 0u64..2u64 {
+        for j in 0u64..rows {
+            let t=2.0f32*j.to_f32()/(rows-1).to_f32()-1.0f32
+            let r=std.f32.sin(1.54f32*t)
+            let dome=std.f32.cos(1.74f32*t)
+            let breadth=if j==0 || j+1==rows {0.0f32} else {std.f32.cos(1.57079633f32*t)}
+            let rise=std.f32.sin(1.57079633f32*t)
+            for k in 0u64..cols {
+                let a=6.28318531f32*k.to_f32()/cols.to_f32()
+                // Densify both banks, keeping all four cardinal points fixed.
+                if i==1 {
+                    a+=0.245f32*std.f32.sin(2.0f32*a)
+                    // Match the winding of the ring diagonal on both banks.
+                    let bank=std.f32.sin(a)
+                    a+=(0.110f32+0.052f32*bank)*rise*bank*bank
+                }
+                let ca=std.f32.cos(a)
+                let sa=std.f32.sin(a)
+                let side=sa*sa
+                // The external lip extends back over the canine before
+                // turning up to the cheek. The lower roll sits behind it.
+                // Around a corner keep a near-circular projection of the
+                // aperture as the jaws rotate. A smooth endpoint at either
+                // crest keeps its attachment rigid over the front teeth.
+                let square=step(-0.90f32,0.90f32,ca)
+                let weight=square+0.66f32*(0.5f32+0.5f32*ca-square)
+                let corner=side*side
+                let skew=sa*side
+                let x=sa*(0.527f32+0.100f32*weight+0.056f32*corner+(0.058f32-0.015f32*side)*r)
+                let cleft=weight*std.f32.exp(-115.0f32*x*x)
+                let hanging=step(0.02f32,0.34f32,side)*(1.0f32-step(0.34f32,0.93f32,side))
+                let h=-1.432f32+ca*(0.016f32+0.035f32*r)+0.015f32*corner+0.012f32*cleft
+                h-=(0.018f32+0.012f32*weight)*hanging
+                let z=3.638f32+0.059f32*ca-0.112f32*side-0.260f32*corner-0.013f32*cleft+0.066f32*dome
+                // Roll the edge into the cheek over the canine. Both returns
+                // extend under the fur so the free edge is inside the pad.
+                let lobes=step(0.002f32,0.14f32,side)*(1.0f32-step(0.41f32,0.91f32,side))
+                let roll=step(-0.1f32,1.0f32,t)
+                let lower=1.0f32-weight
+                let wings=step(0.31f32,0.98f32,side)
+                h+=weight*(0.031f32*corner-0.007f32*lobes)-0.006f32*cleft
+                h+=r*(0.006f32+0.019f32*side)*ca
+                h+=roll*(weight*(0.032f32+0.062f32*wings)-lower*0.038f32)
+                z-=0.002f32*weight+(0.013f32+0.011f32*weight)*wings
+                z-=roll*(0.022f32+0.100f32*lower)
+                // The incisor tips sweep forward underneath the roll at
+                // partial closure. Keep the external crest anterior to them.
+                z+=0.022f32*weight*(1.0f32-step(0.015f32,0.34f32,side))*(1.0f32-0.4f32*roll)
+                // A fixed left-right difference grows from zero slope at
+                // the philtrum. The two halves share the same centre seam.
+                // Follow the relaxed +X pad across both lip margins.
+                // A shared shift keeps their contact distance intact.
+                let pad=sa*lobes
+                h+=0.018f32*skew-0.021f32*pad
+                z+=0.005f32*pad
+                z+=0.013f32*skew
+                x+=0.008f32*corner
+                // Inner margin turns back onto the lining. At the corners
+                // the outer margin fans into the cheek behind the fold.
+                let inner=1.0f32-step(-1.0f32,-0.42f32,t)
+                let outer=step(0.36f32,1.0f32,t)*side*side
+                z-=0.204f32*inner+0.428f32*outer
+                // Continue the inner fold behind the back teeth, closing the
+                // lateral gap to the dark lining as the jaw rotates.
+                x-=(0.063f32+0.204f32*corner)*sa*inner
+                z-=0.199f32*corner*inner
+                h-=0.034f32*inner*weight
+                // Rear hem tucks down past the moving cavity at the jaw.
+                h-=0.170f32*lower*outer
+                x-=0.188f32*sa*outer
+                if i==1 {
+                    weight=0.0f32
+                    // Horizontal sections of one soft body. The root is
+                    // broader and thicker than the rounded free end. The
+                    // shallow furrow fades into a soft, unsplit apex.
+                    let run=breadth*ca
+                    let radius=0.337f32-0.018f32*run-0.016f32*run*run
+                    let mid=0.010f32*run*run-0.006f32*run
+                    let delta=radius*breadth*sa
+                    x=mid+delta
+                    let top=step(-0.32f32,0.56f32,rise)
+                    let channel=std.f32.exp(-269.0f32*delta*delta)
+                    let line=channel*top*(1.0f32-step(0.58f32,1.0f32,run))
+                    z=2.960f32+0.533f32*run-0.012f32*channel*step(0.64f32,1.0f32,run)
+                    h=-1.477f32+(0.201f32-0.026f32*run)*rise
+                    h-=0.033f32*line+0.037f32*run*run
+                    h+=0.024f32*run+0.045f32*delta+0.009f32*sa*breadth*top
+                    h-=0.036f32*step(0.0f32,1.0f32,-rise)
+                }
+                if i==0 {
+                    let hem=lip_hem(t,sa,weight)
+                    x+=hem[0]
+                    h+=hem[1]
+                    z+=hem[2]
+                }
+                let q=(i*rows+j)*cols+k
+                for b in 0u64..14u64 {raw[14*q+b]=0.0f32}
+                raw[14*q]=x
+                raw[14*q+1]=9.9f32+0.9781476f32*h+0.2079117f32*z
+                raw[14*q+2]=5.335f32-0.2079117f32*h+0.9781476f32*z
+                // Normals are reconstructed from the final posed positions.
+                raw[14*q+5]=1.0f32
+                raw[14*q+6]=weight
+                raw[14*q+7]=1.0f32-weight
+                raw[14*q+10]=5.0f32
+                raw[14*q+11]=6.0f32
+                uv[2*q]=1.25f32+i.to_f32()
+                uv[2*q+1]=t
+            }
+        }
+    }
+    1
+}
+
+// Head-relative opening is a chord on the unit sphere. It is unchanged by
+// rigid motion of the character, and needs no history or inverse trig.
+// A relaxed hinge for a held inquisitive pose. Rotate about the original
+// jaw pivot, with the respiratory signal sampled on the animation clock.
+@export("portrait_pant_hinge")
+pub fn pant_hinge(weight:f32,air:f32,mut jaw:[f32]) -> i32 {
+    if jaw.len()!=12 || !(weight>=0.0 && weight<=1.0 && air>=0.0 && air<=1.0) {return -1}
+    if weight==0.0 {return 1}
+    let a=weight*(0.392f32+0.031f32*air)
+    let c=std.f32.cos(a)
+    let s=std.f32.sin(a)
+    for i in 0u64..3u64 {
+        let j=i*4
+        let v=jaw[j+1]
+        let w=jaw[j+2]
+        jaw[j+1]=c*v+s*w
+        jaw[j+2]=c*w-s*v
+        jaw[j+3]+=(v-jaw[j+1])*9.040573f32+(w-jaw[j+2])*7.958004f32
+    }
+    1
+}
+
+@export("portrait_muzzle_pose")
+pub fn muzzle_pose(cols:u64,rows:u64,joints:[f32],raw:[f32],mut mesh:[f32]) -> i32 {
+    muzzle_articulate(cols,rows,0.0f32,joints,raw,mut mesh)
+}
+
+@export("portrait_muzzle_articulate")
+pub fn muzzle_articulate(cols: u64, rows: u64, sustain:f32, joints: [f32], raw: [f32], mut mesh: [f32]) -> i32 {
+    muzzle_loaded(cols,rows,sustain,0.0f32,joints,raw,mut mesh)
+}
+
+// Side is the signed load along the hinge axis in units of gravity.
+// The caller projects the vertical in world space, outside this local solve.
+@export("portrait_muzzle_loaded")
+pub fn muzzle_loaded(cols:u64,rows:u64,sustain:f32,side:f32,joints:[f32],raw:[f32],mut mesh:[f32]) -> i32 {
+    if !(sustain>=0.0 && sustain<=1.0 && side>=-1.0 && side<=1.0) {return -2}
+    if cols<12 || rows<5 || cols>raw.len()/28 || rows!=raw.len()/(28*cols) {return -1}
+    let n=cols*rows
+    if raw.len()!=28*n || mesh.len()!=12*n || joints.len()!=24 {return -1}
+    let phase=[0.0f32;1]
+    if joint_flex(joints,2,0.02f32,0.66f32,mut phase)!=1 {return -2}
+    let flex=phase[0]
+    // Jaw clearance is only an upper limit. Protraction also requires
+    // an active motor drive. Keep the tip tucked during a short bark.
+    let ramp=step(0.174f32,0.628f32,flex)
+    let feed=ramp+0.54f32*ramp*(1.0f32-ramp)
+    let pant=sustain*feed
+    let q=side*side
+    let load=side/std.f32.sqrt(1.0f32+2.38f32*q+0.88f32*q*q)
+    let squeeze=1.0f32-0.391f32*pant
+    let lateral=0.066f32*load
+    for i in 0u64..2*n {
+        let x=raw[14*i]
+        let depth=(raw[14*i+1]-9.9f32)*0.2079117f32+(raw[14*i+2]-5.335f32)*0.9781476f32
+        let weight=raw[14*i+6]
+        let front=step(2.76f32,3.52f32,depth)
+        // Slack disappears as the hinge opens. The commissure retracts
+        // in the cheek while the upper lip rolls above the canine.
+        let arc=step(0.28f32,0.62f32,std.f32.abs(x))
+        let link=4.0f32*weight*(1.0f32-weight)
+        let tension=link*(0.61f32+0.39f32*flex)
+        let lift=if i<n {weight*(0.033f32+0.048f32*arc)+tension*(0.025f32+0.015f32*x)} else {
+            // The root stays deep against the floor of the mouth. The
+            // leading edge curls up, then slightly cups on a full bark.
+            let bend=step(3.19f32,3.51f32,depth)
+            let height=(raw[14*i+1]-9.9f32)*0.9781476f32-(raw[14*i+2]-5.335f32)*0.2079117f32
+            let base=step(-1.68f32,-1.425f32,height)
+            // A spreading load raises the blade under the dorsal pad.
+            // The root stays seated. In late opening the front bends and
+            // the rim rolls inward as its two sides lift unequally.
+            let cup=step(0.0f32,0.235f32,std.f32.abs(x))
+            let up=0.061f32+0.176f32*front+0.086f32*bend*flex
+            let yaw=front*(0.060f32*x+0.026f32*cup*flex)
+            let crease=std.f32.exp(-371.0f32*x*x)*step(-1.54f32,-1.23f32,height)
+            // Raise the underside with the dorsal surface. Moving just
+            // the upper pad would inflate the tongue under load.
+            let carry=0.67f32+0.33f32*base
+            carry*(up+yaw-0.030f32*crease*front*flex)
+        }
+        let reach=if i<n {weight*(0.086f32*arc+0.068f32)-0.054f32*tension+0.060f32*arc} else {0.021f32*front*(1.0f32-0.80f32*flex)}
+        // Unfold the tucked corners early, before continued hinge
+        // travel pulls them back. The crest then drapes over the canines.
+        if i<n {
+            let unwrap=arc*(1.0f32-step(0.06f32,0.64f32,flex))
+            reach+=0.707f32*unwrap+0.55f32*unwrap*(1.0f32-step(0.07f32,0.19f32,flex))*weight
+            let lower=1.0f32-weight
+            lift-=0.030f32*lower*(1.0f32-arc)
+            // Carry the cheek lift onto the upper canine fold.
+            lift-=0.023f32*weight*arc
+            lift+=0.035f32*x*weight*weight*arc
+        }
+        let spread=if i<n {x*(0.010f32-0.076f32*tension-0.022f32*arc)} else {-x*0.083f32+0.019f32*front*flex}
+        // The inner and outer hems stay seated. Material longitude, not
+        // the projected x coordinate, joins both sides of the commissure.
+        let fold=[0.0f32;3]
+        let seat=0.0f32
+        if i<n {
+            let r=2.0f32*(i/cols).to_f32()/(rows-1).to_f32()-1.0f32
+            // The lateral upper return follows the cheek in the skull
+            // frame. Blend only the outer hem so the free lip crest,
+            // commissure and tooth clearance retain their motion.
+            let cheek=step(0.35f32,0.72f32,weight)*step(0.17f32,0.40f32,std.f32.abs(x))
+            seat=0.060f32*flex*cheek*step(0.26f32,0.84f32,r)
+            let lon=std.f32.sin(6.28318531f32*(i%cols).to_f32()/cols.to_f32())
+            let free=1.0f32-step(0.23f32,1.0f32,std.f32.abs(r))
+            let membership=2.0f32*weight-1.0f32
+            fold=labial_fold(lon,membership,flex,free,
+                           [0.081f32,0.034,0.070,0.058,0.084,-0.052])
+        } else {
+            // The lateral banks of the tongue roll up as its blade
+            // presses forward. Broad displacement keeps its ventral
+            // skin close to the length of the dorsal side.
+            let slide=front*step(0.25f32,0.90f32,flex)
+            reach+=0.081f32*slide*(1.0f32-step(0.08f32,0.34f32,std.f32.abs(x)))
+            lift+=0.045f32*slide*(0.65f32+step(0.01f32,0.19f32,std.f32.abs(x)))
+            spread+=0.139f32*x*slide
+            // The jaw carries the root. Feed material over the lower
+            // incisors before bending its free portion over the lip.
+            if pant>0.0 {
+                let h=(raw[14*i+1]-9.9f32)*0.9781476f32-(raw[14*i+2]-5.335f32)*0.2079117f32
+                let u=(depth-2.960f32)/0.533f32
+                let anchor=step(2.47f32,3.27f32,depth)
+                let mid=0.010f32*u*u-0.006f32*u
+                let transverse=x-mid
+                let lip=step(2.97f32,3.43f32,depth)
+                // Arc length follows the centreline, separate from the
+                // cross-section. Do not let the side rolls determine feed.
+                let free=depth+pant*(0.765f32*anchor+lip*(0.014f32*transverse+0.034f32*transverse*transverse))
+                let carry=pant*step(2.49f32,2.96f32,depth)
+                let thin=(h+1.477f32+0.037f32*u*u-0.024f32*u)*0.684f32*squeeze
+                let loose=step(3.625f32,4.135f32,free)
+                let shoulder=step(3.595f32,3.930f32,free)
+                let width=bulk_scale(squeeze,carry*shoulder,1.21f32)
+                let pad=step(3.13f32,3.48f32,depth)
+                let wide=transverse*(width*(1.0f32+carry*shoulder*(1.01f32-0.39f32*pad))-1.0f32)
+                let radius=transverse+wide
+                // Only unbraced tissue can drift sideways. Its travel
+                // vanishes at the lip. Small rotation about the tangent
+                // carries the whole section instead of shearing its skin.
+                let travel=seatspan_offset(0.57f32*load,free-3.625f32,0.48f32)
+                let slip=shoulder*carry*travel
+                let bank=0.035f32*load*shoulder*carry
+                let sr=std.f32.sin(bank)
+                let cr=std.f32.cos(bank)
+                let rim=rimarc_point(radius,0.27f32,0.378f32)
+                let sx=radius+shoulder*(rim[0]-radius)
+                let ridge=0.018f32*std.f32.exp(-183.0f32*transverse*transverse)*(1.0f32-step(3.18f32,3.48f32,depth))
+                let sy=thin*(1.0f32+0.088f32*loose)+loose*(0.45f32*rim[1]-ridge)
+                let arcxy=bendarc_point(free-3.605f32,cr*sx-sr*sy,sr*sx+cr*sy,lateral,-2.115f32)
+                fold[0]=arcxy[1]-transverse+slip
+                let crest=4.0f32*pant*(1.0f32-pant)*0.115f32*step(2.85f32,3.31f32,depth)
+                fold[1]=carry*(thin-1.089f32-h-flex*lift)+crest+arcxy[2]-thin
+                fold[2]=3.605f32+arcxy[0]-depth-pant*flex*reach
+                // Resolve both arches in jaw space. The canines form a narrow
+                // passage before the cutting edges. Compress only that section
+                // and let the free blade keep its full spread and curl.
+                let z=depth+flex*reach+fold[2]
+                let px=x+flex*spread+fold[0]
+                let vent=step(0.0f32,0.20f32,sustain*feed)
+                let neck=step(2.85f32,3.34f32,z)*(1.0f32-step(3.45f32,3.724f32+0.018f32*q,z))
+                fold[0]-=vent*neck*0.574f32*px
+                // Support planes on the two incisor rows. Project the upper
+                // cutting edge about the same fixed pivot as pant_hinge.
+                let sine=-(joints[1]*joints[14]+joints[5]*joints[18]+joints[9]*joints[22])
+                let cosine=joints[1]*joints[13]+joints[5]*joints[17]+joints[9]*joints[21]
+                let high=-1.386f32-0.187f32*cosine+1.22f32*sine
+                let low=-1.273f32
+                let half=std.f32.max(0.012f32,0.5f32*(high-low))
+                let centre=low+half
+                let py=h+flex*lift+fold[1]
+                let dy=py+1.115f32+0.24f32*(1.0f32-step(0.08f32,0.80f32,pant))
+                let compressed=dy*(0.76f32*(1.0f32-0.3800f32*pant)/0.198f32)
+                let gate=step(2.99f32,3.45f32,z)*(1.0f32-step(3.60f32,3.835f32+0.142f32*q,z))
+                fold[1]+=vent*gate*(centre+half*compressed-py)
+                // Sheath the underside over the rim. Lower the centre
+                // line with the jaw, including through partial extension.
+                let out=step(3.62f32,3.985f32,z)
+                fold[1]+=out*carry*(centre+1.089f32-0.040f32)
+                // Seat the underside on the incisor arcade. Fit the lower
+                // envelope across the three paired crown heights. Keep a
+                // little clearance at grazing angles as the blade withdraws.
+                let abscissa=std.f32.abs(x+flex*spread+fold[0])
+                let rest=step(3.42f32,3.55f32,z)*(1.0f32-step(3.73f32,4.035f32,z))
+                // A partly closed arch already pushes the underside
+                // down. Only use the slack left after compression.
+                let slack=step(0.024f32,0.102f32,half)
+                let seatLoad=step(0.50f32,0.98f32,pant)*rest*slack
+                let bed=0.098f32-0.042f32*step(0.017f32,0.257f32,abscissa)
+                fold[1]-=bed*seatLoad
+                // Fill the dorsal side of the compressed pad into the
+                // available space, without lifting its contact surface.
+                let dorsal=step(-0.052f32,0.081f32,thin)
+                let throat=step(3.32f32,3.58f32,z)*(1.0f32-step(3.66f32,3.98f32,z))
+                fold[1]+=0.062f32*dorsal*throat*slack*step(0.36f32,0.95f32,pant)
+                // Free edges turn with the hinge-relative load only after
+                // crossing the teeth. Roll about the supported section.
+                let tilt=0.08f32*load*step(3.7f32,3.925f32,z)*carry
+                let liftEdge=0.066f32*step(3.71f32,3.89f32,z)*(1.0f32-0.72f32*step(3.86f32,4.10f32,z))
+                fold[1]+=tilt*sx+liftEdge*carry
+                fold[1]-=0.069f32*pad*loose*carry
+                // Expand each released section in its transverse plane. Keep
+                // the incisor bed fixed. The gravity-side bank rises first,
+                // then turns back into the rounded pad toward the distal end.
+                let release=step(3.612f32,4.019f32,z)*pant*pant
+                let torque=step(0.01f32,0.24f32,q)
+                let growth=1.0f32+release*(0.106f32+0.158f32*torque)
+                let across=x+flex*spread+fold[0]-0.32f32*load
+                let vertical=h+flex*lift+fold[1]+1.33f32
+                let fan=sectionfan_point(across,vertical,growth,0.68f32*load*release,0.052f32*release)
+                let bankRoll=1.0f32-0.805f32*step(3.89f32,4.141f32,z)
+                fold[0]+=fan[0]-across+0.485f32*load*release*bankRoll
+                fold[1]+=fan[1]-vertical+release*(0.127f32-0.114f32*torque)
+                let crestRoll=step(3.59f32,3.886f32,z)*(1.0f32-step(3.84f32,4.11f32,z))
+                fold[1]+=crestRoll*carry*carry*(0.083f32+0.089f32*step(-0.02f32,0.15f32,load*across))
+            }
+        }
+        for axis in 0u64..3u64 {
+            let j=4*axis
+            let u=joints[j+12]+weight*(joints[j]-joints[j+12])
+            let v=joints[j+13]+weight*(joints[j+1]-joints[j+13])
+            let w=joints[j+14]+weight*(joints[j+2]-joints[j+14])
+            let up=flex*lift+fold[1]
+            let out=flex*reach+fold[2]
+            mesh[6*i+axis]+=u*(flex*spread+fold[0])+v*(0.9781476f32*up+0.2079117f32*out)+w*(0.9781476f32*out-0.2079117f32*up)
+            mesh[6*i+axis]+=seat*(0.9781476f32*joints[j+1]-0.2079117f32*joints[j+2])
+        }
+    }
+    for i in 0u64..2*rows {
+        let j=i%rows
+        for k in 0u64..cols {
+            let a=6*(i*cols+k)
+            if i>=rows && (j==0 || j+1==rows) {
+                let sign=if j==0 {-1.0f32} else {1.0f32}
+                // A pole has duplicated indices. Average the oriented
+                // fan once and share its normal across the entire ring.
+                let pole=6*i*cols
+                if k==0 {
+                    let near=if j==0 {pole+6*cols} else {pole-6*cols}
+                    let fan=[0.0f32;3]
+                    for t in 0u64..cols {
+                        let b=near+6*t
+                        let c=near+6*((t+1)%cols)
+                        for axis in 0u64..3 {
+                            let u=(axis+1)%3
+                            let v=(axis+2)%3
+                            fan[axis]+=(mesh[b+u]-mesh[a+u])*(mesh[c+v]-mesh[a+v])-(mesh[c+u]-mesh[a+u])*(mesh[b+v]-mesh[a+v])
+                        }
+                    }
+                    let len=std.f32.sqrt(fan[0]*fan[0]+fan[1]*fan[1]+fan[2]*fan[2])
+                    if !(len>0.0f32) {return -2}
+                    for axis in 0u64..3 {mesh[a+3+axis]=sign*fan[axis]/len}
+                } else {
+                    for axis in 0u64..3 {mesh[a+3+axis]=mesh[pole+3+axis]}
+                }
+            } else {
+                let l=6*(i*cols+(k+cols-1)%cols)
+                let r=6*(i*cols+(k+1)%cols)
+                let b=if j==0 {a} else {a-6*cols}
+                let h=if j+1==rows {a} else {a+6*cols}
+                let u0=mesh[r]-mesh[l]
+                let u1=mesh[r+1]-mesh[l+1]
+                let u2=mesh[r+2]-mesh[l+2]
+                let v0=mesh[h]-mesh[b]
+                let v1=mesh[h+1]-mesh[b+1]
+                let v2=mesh[h+2]-mesh[b+2]
+                let x=u1*v2-u2*v1
+                let y=u2*v0-u0*v2
+                let z=u0*v1-u1*v0
+                let d=std.f32.sqrt(x*x+y*y+z*z)
+                if !(d>0.0f32) {return -2}
+                mesh[a+3]=x/d
+                mesh[a+4]=y/d
+                mesh[a+5]=z/d
+            }
+        }
+    }
+    1
+}
+
+test "the lip has a soft commissure and the tongue follows the jaw" {
+    let raw=[0.0f32;1680]
+    let uv=[0.0f32;240]
+    assert muzzle(12,5,mut raw,mut uv)==1
+    assert raw[6]==1.0f32 && raw[14*6+6]==0.0f32
+    assert raw[14*3+6]>0.49f32 && raw[14*3+6]<0.51f32
+    assert raw[14*75+7]==1.0f32
+    assert muzzle(12,6,mut raw,mut uv)==-1
+}
+
+test "upper lip clears lower lip and corner difference tapers off at the seal" {
+    let raw=[0.0f32;1680]
+    let uv=[0.0f32;240]
+    assert muzzle(12,5,mut raw,mut uv)==1
+    let crest=14u64*24
+    let jaw=14u64*30
+    let left=14u64*27
+    let right=14u64*33
+    assert raw[crest+2]>raw[jaw+2]+0.06f32
+    let dy=raw[left+1]-raw[right+1]
+    let dz=raw[left+2]-raw[right+2]
+    let skew=0.9781476f32*dy-0.2079117f32*dz
+    assert skew>0.03f32 && skew<0.04f32
+    assert std.f32.abs(raw[crest])<0.00001f32 && std.f32.abs(raw[jaw])<0.00001f32
+}
+
+// Two low ridges carry the exposed crowns. Rings follow the arch rather
+// than crossing the tongue, with the inner face lapping behind each tooth.
+@export("portrait_gingiva")
+pub fn gingiva(cols:u64, rows:u64, mut raw:[f32], mut uv:[f32]) -> i32 {
+    if cols<8 || rows<9 || cols>raw.len()/28 || rows!=raw.len()/(28*cols) {return -1}
+    if raw.len()!=28*cols*rows || uv.len()!=4*cols*rows {return -1}
+    for arch in 0u64..2u64 {
+        let lower=arch==1
+        let sign=if lower {1.0f32} else {-1.0f32}
+        for row in 0u64..rows {
+            let t=2.0f32*row.to_f32()/(rows-1).to_f32()-1.0f32
+            let x=if lower {0.476f32*t} else {0.514f32*t}
+            let a=std.f32.abs(x)
+            let back=step(0.359f32,0.513f32,a)
+            let slope=1.56f32*x
+            let ripples=std.f32.cos((if lower {66.0f32} else {60.0f32})*x)
+            let summit=(if lower {-1.357f32} else {-1.397f32})+sign*(0.004f32*ripples-0.016f32*back)
+            // Scallops wrap around the incisor necks without moving the
+            // measured crown seat at the apex of either ridge.
+            let collar=step(0.19f32,0.31f32,a)*(1.0f32-step(0.31f32,0.45f32,a))
+            let deep=(if lower {3.629f32} else {3.688f32})+0.006f32*collar-0.78f32*x*x-0.315f32*back
+            for col in 0u64..cols {
+                let angle=6.28318531f32*col.to_f32()/cols.to_f32()
+                let ca=std.f32.cos(angle)
+                let sa=std.f32.sin(angle)
+                let radius=(if lower {0.051f32} else {0.066f32})-0.006f32*ripples
+                let h=summit+sign*0.092f32*(ca-1.0f32)
+                let slopeZ=if lower {0.135f32} else {0.086f32}
+                slopeZ+=0.081f32*step(0.315f32,0.445f32,a)
+                let z=deep+radius*sa-slopeZ*(1.0f32-ca)-0.015f32
+                // Continue the lingual wall onto the oral floor. The
+                // returning side descends below the soft tongue. Keep
+                // the crown seat and the entire outer wall unchanged.
+                let floor=if lower && sa<0.0f32 {0.715f32} else {0.0f32}
+                let lift=floor*0.103f32
+                z-=floor*sa*sa
+                h+=lift*sa*sa
+                let q=(arch*rows+row)*cols+col
+                let radial=(radius*ca-slopeZ*sa-2.0f32*floor*sa*ca)/0.092f32
+                let forward=sa*(1.0f32-2.0f32*lift*ca/0.092f32)
+                let mag=1.0f32/std.f32.sqrt(radial*radial+(1.0f32+slope*slope)*forward*forward)
+                let ny=sign*radial*mag
+                let nz=forward*mag
+                for b in 0u64..14u64 {raw[14*q+b]=0.0f32}
+                raw[14*q]=x
+                raw[14*q+1]=9.9f32+0.9781476f32*h+0.2079117f32*z
+                raw[14*q+2]=5.335f32-0.2079117f32*h+0.9781476f32*z
+                raw[14*q+3]=slope*nz
+                raw[14*q+4]=0.9781476f32*ny+0.2079117f32*nz
+                raw[14*q+5]=0.9781476f32*nz-0.2079117f32*ny
+                raw[14*q+6]=1.0f32
+                raw[14*q+10]=5.0f32+arch.to_f32()
+                uv[2*q]=3.25f32+arch.to_f32()
+                uv[2*q+1]=ca
+            }
+        }
+    }
+    1
+}
+
+@export("portrait_gingiva_pose")
+pub fn gingiva_pose(joints:[f32], mut mesh:[f32]) -> i32 {
+    if joints.len()!=24 || mesh.len()%12!=0 {return -1}
+    let phase=[0.0f32;1]
+    if joint_flex(joints,2,0.02f32,0.66f32,mut phase)!=1 {return -2}
+    let active=step(0.00f32,0.12f32,phase[0])
+    let n=mesh.len()/12
+    for b in 0u64..2u64 {
+        let slide=(1.0f32-active)*(if b==0 {-0.204f32} else {-0.232f32})
+        for a in 0u64..3u64 {
+            let row=12*b+4*a
+            let shift=slide*(0.2079117f32*joints[row+1]+0.9781476f32*joints[row+2])
+            for i in 0u64..n {mesh[(b*n+i)*6+a]+=shift}
+        }
+    }
+    1
+}
+
+
+test "gum ridges seat on opposite jaws and support the incisor cut" {
+    let raw=[0.0f32;2016]
+    let uv=[0.0f32;288]
+    assert gingiva(8,9,mut raw,mut uv)==1
+    let i=14u64*32
+    let j=14u64*104
+    assert raw[i+10]==5.0f32 && raw[j+10]==6.0f32
+    let a=0.9781476f32*(raw[i+1]-9.9f32)-0.2079117f32*(raw[i+2]-5.335f32)
+    let b=0.9781476f32*(raw[j+1]-9.9f32)-0.2079117f32*(raw[j+2]-5.335f32)
+    assert a< -1.388f32 && b> -1.366f32
+    assert gingiva(8,10,mut raw,mut uv)== -1
+}
+
+// Continue the furry chin into the lower fold. The crest of the chin
+// carries the same jaw transform as the lower lip. Shift its bind points
+// before coating and apply the inverse transpose to the resting normals.
+@export("portrait_chin")
+pub fn chin(mut raw:[f32], uv:[f32]) -> i32 {
+    if uv.len()%2!=0 || raw.len()%14!=0 || raw.len()/14!=uv.len()/2 {return -1}
+    let d=0.2079117f32
+    let c=0.9781476f32
+    let dy=c*0.022f32+d*0.083f32
+    let dz=c*0.083f32-d*0.022f32
+    for i in 0u64..uv.len()/2 {
+        if uv[2*i]>0.625f32 && uv[2*i]<0.6875f32 && uv[2*i+1]<0.125f32 {
+            let k=14*i
+            let z=(raw[k+1]-9.9f32)*d+(raw[k+2]-5.335f32)*c
+            let t=std.f32.clamp((z-3.045f32)/0.5f32,0.0f32,1.0f32)
+            if t>0.0f32 {
+                let w=t*t*(3.0f32-2.0f32*t)
+                let slope=12.0f32*t*(1.0f32-t)
+                let nx=raw[k+3]
+                let ny=raw[k+4]
+                let nz=raw[k+5]
+                let q=slope*(ny*dy+nz*dz)/(1.0f32+slope*(d*dy+c*dz))
+                ny-=d*q
+                nz-=c*q
+                let size=std.f32.sqrt(nx*nx+ny*ny+nz*nz)
+                if !(size>0.0f32) {return -2}
+                raw[k+1]+=dy*w
+                raw[k+2]+=dz*w
+                raw[k+3]=nx/size
+                raw[k+4]=ny/size
+                raw[k+5]=nz/size
+            }
+        }
+    }
+    1
+}
+
+test "chin touches only its own tile and keeps the jaw weights" {
+    let p=[0.0f32;28]
+    let uv=[0.654f32,0.042f32,0.60f32,0.042f32]
+    for k in 0u64..2u64 {
+        p[14*k+1]=9.2f32
+        p[14*k+2]=9.0f32
+        p[14*k+5]=1.0f32
+        p[14*k+6]=1.0f32
+    }
+    assert chin(mut p,uv)==1
+    assert p[2]>9.0f32 && p[16]==9.0f32
+    assert p[6]==1.0f32 && p[20]==1.0f32
+    assert std.f32.abs(p[4]*p[4]+p[5]*p[5]-1.0f32)<0.00001f32
+    assert chin(mut p,uv[0..3])== -1
+}
