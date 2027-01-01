@@ -1,0 +1,145 @@
+namespace meshframe
+
+priv fn triangle(name: str) -> Part {
+    Part {
+        name: name.clone()
+        positions: [0.0,0.0,0.0, 0.5,0.0,0.0, 0.0,0.25,0.0]
+        normals: [0.0,0.0,1.0, 0.0,0.0,2.0, 0.0,0.0,3.0]
+        indices: [0,1,2]
+    }
+}
+
+// Кожне слово читаємо прямо з байтів результату.
+priv fn read32(data: [u8], pos: u64) -> u64 {
+    let v = 0u64
+    for i in 0u64..4u64 { v = v*256+data[pos+3-i].to_u64() }
+    v
+}
+
+test "два вузли з різними каналами, межі, усі байти сіток та повтор" {
+    let parts = [triangle("лист"), triangle("b\"2")]
+    parts[1].positions[0] = -0.125
+    parts[1].colors = [1.0,0.0,0.0, 0.0,0.5,0.0, 0.0,0.0,0.25]
+    parts[1].uv = [-0.5,0.0, 1.0,0.0, 0.0,1.25]
+    parts[1].indices = [2,0,1]
+    let bytes = encode(parts)?
+    let again = encode(parts)?
+    assert bytes.len() == again.len()
+    for i in 0u64..bytes.len() { assert bytes[i] == again[i] }
+    assert read32(bytes,0) == 0x46546C67 && read32(bytes,4) == 2
+    assert read32(bytes,8) == bytes.len() && read32(bytes,16) == 0x4E4F534A
+    let offset = read32(bytes,12)+20
+    assert offset%4 == 0 && read32(bytes,offset) == 228 && read32(bytes,offset+4) == 0x004E4942
+    assert offset+8+228 == bytes.len()
+    let text = std.text.from_utf8_slice(bytes[20..offset])?
+    assert text.contains("\"POSITION\"") && text.contains("\"NORMAL\"")
+    assert text.contains("\"COLOR_0\"") && text.contains("\"TEXCOORD_0\"")
+    assert text.contains("\"bufferViews\"") && !text.contains("null")
+    let doc = std.json.decode<Header>(text)?
+    assert doc.asset.version == "2.0" && doc.scene == 0 && doc.scenes.len() == 1
+    assert doc.nodes.len() == 2 && doc.meshes.len() == 2 && doc.scenes[0].nodes.len() == 2
+    assert doc.buffers.len() == 1 && doc.buffers[0].length == 228
+    assert doc.spans.len() == 8 && doc.accessors.len() == 8
+    let starts = [0u64,36,72,84,120,156,192,216,228]
+    for j in 0u64..8u64 {
+        let view = doc.spans[j]
+        let field = doc.accessors[j]
+        assert view.buffer == 0 && view.offset == starts[j] && view.length == starts[j+1]-starts[j]
+        assert field.view == j && field.count == 3
+        if j == 2 || j == 7 {
+            assert view.target == 34963 && field.component == 5125 && field.shape == "SCALAR"
+        } else {
+            assert view.target == 34962 && field.component == 5126
+            if j == 6 { assert field.shape == "VEC2" } else { assert field.shape == "VEC3" }
+        }
+    }
+    for i in 0u64..2u64 {
+        assert doc.scenes[0].nodes[i] == i && doc.nodes[i].mesh == i && doc.nodes[i].name == parts[i].name
+        let prim = doc.meshes[i].primitives[0]
+        assert prim.attributes.position == i*3 && prim.attributes.normal == i*3+1 && prim.indices == 2+5*i
+        let coords = doc.accessors[i*3]
+        assert coords.min[0] == -0.125*i.to_f32() && coords.min[1] == 0.0 && coords.min[2] == 0.0
+        assert coords.max[0] == 0.5 && coords.max[1] == 0.25 && coords.max[2] == 0.0
+        let base = offset+8+84*i
+        for k in 0u64..9u64 {
+            assert read32(bytes,base+4*k) == parts[i].positions[k].to_bits().to_u64()
+            let n = if k%3 == 2 { 0x3F800000u64 } else { 0u64 }
+            assert read32(bytes,base+36+4*k) == n
+        }
+        for k in 0u64..3u64 { assert read32(bytes,offset+8+72+144*i+4*k) == parts[i].indices[k].to_u64() }
+    }
+    for k in 0u64..9u64 { assert read32(bytes,offset+8+156+4*k) == parts[1].colors[k].to_bits().to_u64() }
+    for k in 0u64..6u64 { assert read32(bytes,offset+8+192+4*k) == parts[1].uv[k].to_bits().to_u64() }
+    assert parts[0].normals[8] == 3.0
+}
+
+priv fn reject(parts: [Part], code: str) {
+    try { let _ = encode(parts)?; assert false }
+    catch { e => assert e.code == code && e.at != "" && e.message != "" }
+}
+
+test "порожня сцена, дублі, некоректна довжина й локальність індексів" {
+    let empty: Vec<Part> = []
+    reject(empty,"empty")
+    reject([triangle("")],"name")
+    reject([triangle("a"),triangle("a")],"name")
+    let p = triangle("b")
+    p.indices[2] = 3
+    reject([triangle("a"),p.clone()],"index")
+    p.indices = [0,1]
+    reject([p.clone()],"triangles")
+    p.indices.push(2)
+    p.uv.push(0.0)
+    reject([p.clone()],"layout")
+    p.uv = []
+    p.normals.push(0.0)
+    reject([p.clone()],"layout")
+}
+
+test "відмова на нульовій нормалі, нескінченних координатах або кольорі поза межами" {
+    let p = triangle("a")
+    let inf = std.f32.from_bits(0x7f800000u32)
+    p.normals[8] = 0.0
+    reject([p.clone()],"normal")
+    p.normals[8] = inf
+    reject([p.clone()],"normal")
+    p.normals[8] = 1.0
+    p.positions[0] = inf
+    reject([p.clone()],"position")
+    p.positions[0] = 0.0
+    p.colors = Vec.filled(9,-0.1f32)
+    reject([p.clone()],"color")
+    p.colors = []
+    p.uv = Vec.filled(6,inf)
+    reject([p.clone()],"uv")
+}
+
+test "окремі необов’язкові канали, ширина індексу й нормалі у різних масштабах" {
+    let a = triangle("first")
+    let b = triangle("second")
+    a.colors = Vec.filled(9,0.125f32)
+    b.uv = Vec.filled(6,-0.25f32)
+    a.normals[2] = std.f32.MAX
+    a.normals[5] = 1.0e-25f32
+    let bytes = encode([a,b])?
+    let end = 20+read32(bytes,12)
+    let doc = std.json.decode<Header>(std.text.from_utf8_slice(bytes[20..end])?)?
+    let first = doc.meshes[0].primitives[0].attributes
+    let second = doc.meshes[1].primitives[0].attributes
+    let .Some(colors) = first.color else { assert false; return }
+    let .Some(uv) = second.uv else { assert false; return }
+    assert colors == 2 && uv == 6
+    assert first.uv is .None
+    assert second.color is .None
+    for i in 0u64..3u64 { assert read32(bytes,end+8+36+12*i+8) == 0x3F800000 }
+    // 65 535 — звичайний індекс, якщо формат індексів u32.
+    let wide = triangle("wide")
+    wide.positions = Vec.filled(65536*3,0.0f32)
+    wide.normals = Vec.filled(65536*3,0.0f32)
+    for i in 0u64..65536u64 { wide.normals[3*i+2] = 1.0 }
+    wide.positions[3] = 1.0
+    wide.positions[65535*3+1] = 1.0
+    wide.indices[2] = 65535
+    let raw = encode([wide])?
+    assert read32(raw,raw.len()-4) == 65535
+}
