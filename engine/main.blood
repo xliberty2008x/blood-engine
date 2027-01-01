@@ -35,6 +35,7 @@ struct Args {
     drawn: str = ""
     around: u64 = 3
     hair: f64 = 1.0
+    tile: Option<u64> = .None
 }
 
 /// Seconds as a number, or as a frame and a rate, `50/30`, which no decimal number would hit.
@@ -68,6 +69,7 @@ fn parse_args(argv: [str]) -> Option<Args> {
             a.fps = std.num.parse_u64(value) ?? 0
             if a.fps == 0 || a.fps > 120 { return .None }
         }
+        else if name == "--tile" { a.tile = .Some(std.num.parse_u64(value) ?? 0) }
         else if name == "--hair" {
             a.hair = std.num.parse_f64(value) ?? 0.0
             if !(a.hair >= 0.01 && a.hair <= 1.0) { return .None }
@@ -189,7 +191,9 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     for i in 0..names.len() {
         if names[i] != a.camera && !(a.camera.len() == 0 && names.len() == 1) { continue }
         let samples = if a.samples > 0 { a.samples } else { doc.render.samples }
-        world.film(doc, i, reel, FrameOptions { samples, around: a.around, drawn: a.drawn.clone() }, a.frames, a.out, mut r)?
+        let opt = FrameOptions { samples, around: a.around, drawn: a.drawn.clone() }
+        if a.tile is .Some(x) { opt.tile = x }
+        world.film(doc, i, reel, opt, a.frames, a.out, mut r)?
         return
     }
     r.error("unknown_camera", "--camera", "a film needs one of the cameras: ${std.text.join(names, ", ")}")
@@ -202,6 +206,7 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error, std
     for c in doc.cameras { if a.camera.len() == 0 || a.camera == c.id { chosen.push(c.clone()) } }
     if chosen.len() == 0 { r.error("unknown_camera", "--camera", "no camera ${a.camera}"); return }
     let opt = FrameOptions { samples: if a.samples > 0 { a.samples } else { doc.render.samples } }
+    if a.tile is .Some(x) { opt.tile = x }
     let stage = Stage.new(world, doc, opt)?
     for i in 0..chosen.len() {
         let c = chosen[i]
