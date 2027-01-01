@@ -1,0 +1,6 @@
+Package {
+    name: "bodies"
+    caps: []
+    test_caps: [.Stdio]
+    deps: [Dep { name: "collide" }, Dep { name: "contact" }]
+}

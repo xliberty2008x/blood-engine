@@ -1,0 +1,123 @@
+/// Things that don't yield: they fall, stand, slide and tip over.
+namespace bodies
+
+priv fn floor() -> Thing { thing(contact.vec(-3.0, -0.1, -3.0), contact.vec(3.0, 0.0, 3.0)) }
+priv fn weighing(t: Thing, mass: f64) -> Thing { let t = t.clone(); t.mass = mass; t }
+/// Everything turned around z by an angle, in radians.
+priv fn leaned(t: Thing, a: f64) -> Thing {
+    let t = t.clone()
+    for i in 0..t.positions.len() / 3 {
+        let (x, y) = (t.positions[3 * i].to_f64(), t.positions[3 * i + 1].to_f64())
+        t.positions[3 * i] = (x * std.f64.cos(a) - y * std.f64.sin(a)).to_f32()
+        t.positions[3 * i + 1] = (x * std.f64.sin(a) + y * std.f64.cos(a)).to_f32()
+    }
+    t
+}
+/// How far a thing is turned from the way it was modelled, in degrees.
+fn tipped(p: contact.Place) -> f64 { std.f64.acos(std.f64.max(-1.0, std.f64.min(1.0, (p.x.x + p.y.y + p.z.z - 1.0) * 0.5))) * 180.0 / std.f64.PI }
+
+test "bodies: a box comes down on a floor and stands there, and a stack of three stays a stack" {
+    let one = weighing(thing(contact.vec(-0.1, 0.05, -0.1), contact.vec(0.1, 0.15, 0.1)), 1.0)
+    let two = weighing(thing(contact.vec(-0.05, 0.18, -0.1), contact.vec(0.15, 0.28, 0.1)), 3.0)
+    let three = weighing(thing(contact.vec(-0.08, 0.3, -0.08), contact.vec(0.08, 0.4, 0.08)), 0.3)
+    let t = std.perf.now_ns()
+    let r = settle([floor(), one, two, three], 5.0)?
+    let high = [0.0f64, 0.05, 0.08, 0.1]
+    for i in 1u64..4 {
+        let p = r.things[i].place
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("$i: ${p.at.x * 1000.0} ${p.at.y * 1000.0} ${p.at.z * 1000.0} mm, tipped ${tipped(p)}, ${r.steps} steps, drift ${r.drift}, ${(std.perf.now_ns() - t) / 1000000} ms") }
+        assert near(p.at.y, -high[i] + GAP * i.to_f64(), 0.0002) && std.f64.abs(p.at.x) < 0.001 && std.f64.abs(p.at.z) < 0.001 && tipped(p) < 0.2
+    }
+}
+
+test "bodies: a stack comes to rest whatever order its boxes are given in" {
+    let table = thing(contact.vec(0.4, 0.72, -1.8), contact.vec(1.6, 0.75, -1.0))
+    // Four boxes of different sizes, each a little in the one under it and a little aside of it.
+    let boxes: Vec<Thing> = []
+    for (a, b) in [(contact.vec(1.22231, 0.74922, -1.48277), contact.vec(1.38363, 0.80038, -1.32144)), (contact.vec(1.21833, 0.79985, -1.47688), contact.vec(1.36403, 0.8714, -1.33118)), (contact.vec(1.21215, 0.87043, -1.49881), contact.vec(1.40219, 0.92575, -1.30877)), (contact.vec(1.20529, 0.92482, -1.49958), contact.vec(1.3848, 0.98563, -1.32008))] { boxes.push(weighing(thing(a, b), 0.3)) }
+    // How high each one has to come, in millimetres.
+    let high = [0.88f64, 1.51, 2.58, 3.61]
+    for order in [[0u64, 1, 2, 3], [0u64, 1, 3, 2], [0u64, 2, 1, 3], [0u64, 2, 3, 1], [0u64, 3, 1, 2], [0u64, 3, 2, 1], [1u64, 0, 2, 3], [1u64, 0, 3, 2], [3u64, 0, 1, 2], [3u64, 1, 0, 2], [3u64, 2, 1, 0]] {
+        let things: Vec<Thing> = []
+        for k in order { things.push(boxes[k].clone()) }
+        things.push(table.clone())
+        let r = settle(things, 3.0)?
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("${order[0]}${order[1]}${order[2]}${order[3]}: ${r.steps} steps, drift ${r.drift}") }
+        assert r.steps < 1000 && r.drift < 0.0002
+        for i in 0u64..4 { let p = r.things[i].place; assert near(p.at.y * 1000.0, high[order[i]], 0.05) && tipped(p) < 0.01 }
+    }
+}
+
+test "bodies: a tower of twelve boxes stands still" {
+    let things: Vec<Thing> = [floor()]
+    for i in 0u64..12 {
+        // Each one a little aside of the one under it, and 0.3 mm in it.
+        let (x, y, z) = (0.006 * (i % 3).to_f64() - 0.006, 0.0497 * i.to_f64(), 0.005 * (i % 4).to_f64() - 0.007)
+        things.push(weighing(thing(contact.vec(x - 0.07, y, z - 0.07), contact.vec(x + 0.07, y + 0.05, z + 0.07)), 0.3))
+    }
+    let t = std.perf.now_ns()
+    let r = settle(things, 12.0)?
+    let p = r.things[12].place
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("the highest: ${p.at.x * 1000.0} ${p.at.y * 1000.0} ${p.at.z * 1000.0} mm, tipped ${tipped(p)}, ${r.steps} steps, drift ${r.drift}, ${(std.perf.now_ns() - t) / 1000000} ms") }
+    assert r.drift < 0.0002 && near(p.at.y, 0.0045, 0.0001) && tipped(p) < 0.05
+}
+
+test "bodies: a box over the edge of a table stays or falls as its middle says" {
+    let table = thing(contact.vec(-1.0, 0.68, -0.5), contact.vec(0.0, 0.7, 0.5))
+    for (x, stays) in [(-0.02f64, true), (0.02, false)] {
+        let small = weighing(thing(contact.vec(x - 0.1, 0.701, -0.05), contact.vec(x + 0.1, 0.75, 0.05)), 0.5)
+        let t = std.perf.now_ns()
+        let r = settle([floor(), table.clone(), small], 8.0)?
+        let p = r.things[2].place
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("$x: ${p.at.y} m, tipped ${tipped(p)}, ${r.steps} steps, drift ${r.drift}, ${(std.perf.now_ns() - t) / 1000000} ms") }
+        assert r.drift < 0.001
+        if stays { assert std.f64.abs(p.at.y) < 0.002 && tipped(p) < 0.1 } else { assert p.put(contact.vec(x, 0.72, 0.0)).y < 0.2 }
+    }
+}
+
+test "bodies: on a slope a rough thing stays and a smooth one slides" {
+    // 20 degrees: the edge is a friction of 0.364.
+    let slope = leaned(thing(contact.vec(-2.0, -0.05, -0.5), contact.vec(2.0, 0.0, 0.5)), 0.349)
+    for (friction, stays) in [(0.4f64, true), (0.33, false)] {
+        let (a, b) = (slope.clone(), leaned(thing(contact.vec(-0.05, 0.0005, -0.05), contact.vec(0.05, 0.05, 0.05)), 0.349))
+        a.friction = friction
+        b.friction = friction
+        b.mass = 0.7
+        let r = settle([a, b], 1.0)?
+        let p = r.things[1].place
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("$friction: ${p.at.long() * 1000.0} mm, ${r.steps} steps, drift ${r.drift}") }
+        assert if stays { p.at.long() < 0.001 && r.drift < 0.001 } else { p.at.long() > 0.05 }
+    }
+}
+
+test "bodies: a ball rolls into a trough and stops there" {
+    let (a, b) = (leaned(thing(contact.vec(-1.0, -0.05, -0.5), contact.vec(0.0, 0.0, 0.5)), -0.3), leaned(thing(contact.vec(0.0, -0.05, -0.5), contact.vec(1.0, 0.0, 0.5)), 0.3))
+    let small = ball(contact.vec(0.1, 0.09, 0.0), 0.05, 24)
+    small.mass = 0.2
+    let t = std.perf.now_ns()
+    let r = settle([a, b, small], 10.0)?
+    let at = r.things[2].place.put(contact.vec(0.1, 0.09, 0.0))
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("${at.x} ${at.y} ${at.z}, ${r.steps} steps, drift ${r.drift}, ${(std.perf.now_ns() - t) / 1000000} ms") }
+    assert std.f64.abs(at.x) < 0.003 && near(at.y, 0.05 / std.f64.cos(0.3), 0.001) && r.drift < 0.001
+}
+
+test "bodies: what is modelled a little in another thing comes out by the shortest way" {
+    let shelf = thing(contact.vec(-1.0, -0.02, -0.2), contact.vec(1.0, 0.0, 0.2))
+    // A box 12 mm in the shelf, a book beside it that is 1 mm in that box, and one that hangs 40 mm over it.
+    let one = weighing(thing(contact.vec(-0.1, -0.012, -0.1), contact.vec(0.1, 0.188, 0.1)), 1.0)
+    let two = weighing(thing(contact.vec(0.099, 0.0, -0.1), contact.vec(0.129, 0.2, 0.1)), 0.6)
+    let three = weighing(thing(contact.vec(-0.4, 0.04, -0.05), contact.vec(-0.3, 0.1, 0.05)), 0.2)
+    let r = settle([shelf.clone(), one, two, three], 5.0)?
+    for (i, x, y) in [(1u64, 0.0f64, 0.012f64), (2, 0.001, 0.0), (3, 0.0, -0.04)] {
+        let p = r.things[i].place
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("$i: ${p.at.x * 1000.0} ${p.at.y * 1000.0} ${p.at.z * 1000.0} mm, tipped ${tipped(p)}, drift ${r.drift}") }
+        assert near(p.at.y, y + GAP, 0.0002) && near(p.at.x, x, 0.0008) && tipped(p) < 0.2
+    }
+    assert r.jammed.len() == 0
+    // Two things in each other almost to the middle: there is no short way, and neither may fly off.
+    let four = weighing(thing(contact.vec(-0.1, 0.0, -0.1), contact.vec(0.1, 0.2, 0.1)), 1.0)
+    let five = weighing(thing(contact.vec(0.0, 0.0, -0.05), contact.vec(0.2, 0.15, 0.05)), 1.0)
+    let r = settle([shelf, four, five], 5.0)?
+    assert r.jammed.len() == 1 && r.drift < 0.001
+    for i in 1u64..3 { assert near(r.things[i].place.at.y, GAP, 0.0002) && std.f64.abs(r.things[i].place.at.x) < 0.001 }
+}

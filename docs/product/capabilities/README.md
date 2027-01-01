@@ -14,7 +14,7 @@
 | **PR, гілка** | Код на GitHub, у `staging` його немає |
 | **Не передано** | Відомо лише з результату або з допису. Коду на GitHub немає, відтворити не можна |
 
-У `staging` 71 пакет. Сам `engine/` користується шістьма: `rig`, `rigglb`, `fur`, `cloth`, `contact`, `collide`. Ще три працюють окремо: `live`, `balls`, `reference`. **Решта 61 — рівень «Пакет».**
+У `staging` 72 пакети. Сам `engine/` користується сімома: `rig`, `rigglb`, `fur`, `cloth`, `contact`, `collide`, `bodies`. Ще три працюють окремо: `live`, `balls`, `reference`. **Решта 61 — рівень «Пакет».**
 
 Доказ для всього, що в `staging`: [`checks` партії №264](https://github.com/xliberty2008x/blood-engine/actions/runs/53158418649), 718 тестів Blood пройшли. Він іде на Linux без відеокарти. Шейдерів `*.metal` і прикладів `examples/*/run.py` він не запускає. Інший доказ названо в таблицях.
 
@@ -28,6 +28,7 @@
 | Лапи не ковзають | `engine/feet_tests.blood` | Лише рівна підлога |
 | Відео `film` | `engine/film_tests.blood` | Без звуку |
 | Тканина висить і лягає, `settle` | `engine/settle_tests.blood`, `cloth/` | Прямокутна, лягає на нерухоме |
+| Речі мають вагу або просідають, `settle`: падають, стоять стосом, стають у ряд, тонуть у ворсі й подушці | `engine/bodies_tests.blood`, `bodies/` | Річ або вся тверда, або вся м’яка. Лише де спинилися, без руху в часі. Десяток речей на м’якому матраці рахується понад три хвилини |
 | Шерсть: справжні волосини в кадрі й відео, поле `fur` у матеріалі, зокрема на персонажі зі скелетом | `fur/`, `engine/hide_tests.blood` | [16–22 с на кадр](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8281862591) із 950 тис. волосин, за словами автора. За рухом шерсть не запізнюється. Здалеку край трохи змазаний, це в роботі. У пакет Roblox не йде |
 | Пакет для Roblox і його звірка `audit` | `engine/package_tests.blood`, частина `example-studio` | У справжній Studio не запускали |
 
@@ -71,7 +72,6 @@
 
 | Що вміє | Де | Доказ | Чого чекає |
 | --- | --- | --- | --- |
-| Речі стають на місце й продавлюють м’яке: `bodies/` | Гілка `claude/project-thread-q9jjrn` | Числа автора: [110 речей за 16 с](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8281862591) | PR і рев’ю |
 | Ліс із глибиною: `woods` і `haze` у сцені | PR [№267](https://github.com/xliberty2008x/blood-engine/pull/267) | Тести автора | Рев’ю |
 | Волосини на рухомій шкірі, стрічки з них, довжина й проміжки | PR [№220](https://github.com/xliberty2008x/blood-engine/pull/220), [№229](https://github.com/xliberty2008x/blood-engine/pull/229), [№232](https://github.com/xliberty2008x/blood-engine/pull/232), [№238](https://github.com/xliberty2008x/blood-engine/pull/238), [№246](https://github.com/xliberty2008x/blood-engine/pull/246) | Тести авторів. `checks` тестів у `kits/` не запускали | Спільної збірки `kits/` |
 | Дотик, зазори, слід і деформація поверхні на одному годиннику | PR [№219](https://github.com/xliberty2008x/blood-engine/pull/219), [№224](https://github.com/xliberty2008x/blood-engine/pull/224)–[№228](https://github.com/xliberty2008x/blood-engine/pull/228), [№236](https://github.com/xliberty2008x/blood-engine/pull/236), [№237](https://github.com/xliberty2008x/blood-engine/pull/237), [№239](https://github.com/xliberty2008x/blood-engine/pull/239), [№242](https://github.com/xliberty2008x/blood-engine/pull/242), [№245](https://github.com/xliberty2008x/blood-engine/pull/245) | Так само | Так само |
