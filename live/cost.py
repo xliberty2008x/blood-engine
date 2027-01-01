@@ -19,7 +19,7 @@ VIEWS = {"table": ((0.2, 1.4, 1.2), (0.1, 0, 0.05), 1), "balls": ((0.42, 0.2, 0.
          "above": ((0, 1.9, 0.01), (0, 0, 0), 1)}
 
 
-def table(view="table", lamp=True, shadow=True, coat=True):
+def table(view="table", lamp=True, shadow=True, coat=True, cue=True):
     points, indices = ball(24)
     spheres = [(-0.7, R, 0.05)] + [(0.5+1.7322*R*i, R, (2*j-i)*R) for i in range(5) for j in range(i+1)]
     cushions = [(0, 0.02, z, 1.3, 0.02, 0.03) for z in (-0.68, 0.68)] + [(x, 0.02, 0, 0.03, 0.02, 0.65) for x in (-1.27, 1.27)]
@@ -49,7 +49,7 @@ def table(view="table", lamp=True, shadow=True, coat=True):
     if shadow:
         scene["spheres"] = [x for s in spheres for x in (*s, R)]
         scene["boxes"] = [x for b in cushions for x in b]
-        scene["rods"] = [-0.8, 0.05, 0.06, 0.006, -1.9, 0.25, 0.14, 0.014]
+        scene["rods"] = [] if not cue else [-0.8, 0.05, 0.06, 0.006, -1.9, 0.25, 0.14, 0.014]
         scene["paints"] = sum((c + gloss for c in colors[5:] + colors[1:5]), [])
     grow = VIEWS[view][2]
     for name in ("transforms", "camera", "lamp", "spheres", "boxes", "rods"):
@@ -72,7 +72,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=EXE.parent) as folder:
         for view in VIEWS:
             steps = [("no lamp", dict(lamp=False, shadow=False, coat=False)), ("+ lamp", dict(shadow=False, coat=False)),
-                     ("+ lacquer", dict(shadow=False)), ("+ shadows, no lacquer", dict(coat=False)), ("everything", {})]
+                     ("+ lacquer", dict(shadow=False)), ("+ shadows, no lacquer", dict(coat=False)), ("everything but the cue", dict(cue=False)), ("everything", {})]
             for name, parts in steps:
                 print(f"{view}: {name}: {measure(table(view, **parts), frames, folder, passes=passes):.2f} ms", flush=True)
             for percent in (70, 50):
