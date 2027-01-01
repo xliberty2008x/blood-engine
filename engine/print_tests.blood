@@ -1,0 +1,423 @@
+/// Pictures on the parts of a model: in a frame, in the package, and on what moves, yields or has hair.
+namespace engine
+
+/// A PNG with four numbers in each pixel: red, green, blue and how much it covers.
+priv fn png_of(wide: u64, high: u64, rgba: [u8]) -> Vec<u8> {
+    let (head, raw, out): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
+    head.push_u32_be(wide.to_u32())
+    head.push_u32_be(high.to_u32())
+    for b in [8u8, 6u8, 0u8, 0u8, 0u8] { head.push(b) }
+    for y in 0..high { raw.push(0u8); raw.push_bytes(rgba[4 * wide * y..4 * wide * (y + 1)]) }
+    for b in PNG { out.push(b) }
+    png_chunk(mut out, "IHDR", head)
+    png_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(raw, 6u8))
+    png_chunk(mut out, "IEND", [])
+    out
+}
+
+/// Red, green, blue and white.
+const FOUR: [[u8; 4]; 4] = [[200u8, 30u8, 20u8, 255u8], [30u8, 160u8, 40u8, 255u8], [20u8, 40u8, 200u8, 255u8], [235u8, 235u8, 235u8, 255u8]]
+
+/// A picture of 32 by 32 pixels: left top, right top, left bottom and right bottom.
+priv fn quarters(c: [[u8; 4]; 4]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0u64..32 { for x in 0u64..32 { for k in c[2 * (y / 16) + x / 16] { out.push(k) } } }
+    png_of(32, 32, out)
+}
+
+priv const EVERY: str = r##"{"nodes":"*","material":"own"}"##
+/// The first picture of a file, going on beyond its edges by starting again. The next two turn it over, and stop
+/// with it. Then it is the turn of the second picture.
+priv const FIRST: str = r##"{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}"##
+
+/// A card in a file, seen from the front. `uv`: its left top corner and its right bottom one, in pictures from the
+/// left top corner of one. `look`: its material.
+priv struct Leaf {
+    name: str
+    at: [f32; 3]
+    size: [f32; 2] = [0.4, 0.4]
+    uv: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
+    look: str = FIRST
+    /// Colour of its points, if the file has one.
+    paint: Vec<f32> = []
+    /// With a thickness it is a mat with the picture on one side. All the rest has the colour of its left top corner.
+    thick: f32 = 0.0
+}
+
+/// A GLB with cards and pictures. With `held` they hang on a joint, which goes 50 cm to the right in a second.
+priv fn album(leaves: [Leaf], pictures: [Vec<u8>], held: bool = false) -> Vec<u8> {
+    let b = Bag {}
+    let (nodes, meshes, looks, images, textures): (Vec<str>, Vec<str>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [], [])
+    for i in 0..leaves.len() {
+        let l = leaves[i]
+        let (x, y, w, h) = (l.at[0], l.at[1], 0.5 * l.size[0], 0.5 * l.size[1])
+        let (points, normals, uvs, faces): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<u32>) = ([x - w, y + h, l.at[2], x + w, y + h, l.at[2], x + w, y - h, l.at[2], x - w, y - h, l.at[2]], [], [l.uv[0], l.uv[1], l.uv[2], l.uv[1], l.uv[2], l.uv[3], l.uv[0], l.uv[3]], [])
+        for _ in 0u64..4 { for v in [0.0f32, 0.0, 1.0] { normals.push(v) } }
+        if l.thick > 0.0 {
+            let m = bloodshot.Mesh3D {}
+            m.push_box(bloodshot.v3(x - w, y - h, l.at[2] - l.thick), bloodshot.v3(x + w, y + h, l.at[2]), 1.0)
+            for f in 0..m.positions.len() / 4 {
+                // The side with the picture is there already.
+                if m.normals[4 * f].z > 0.5 { continue }
+                for j in [0u64, 3, 2, 1] {
+                    let (p, v) = (m.positions[4 * f + j], m.normals[4 * f + j])
+                    for q in [p.x, p.y, p.z] { points.push(q) }
+                    for q in [v.x, v.y, v.z] { normals.push(q) }
+                    uvs.push(0.0)
+                    uvs.push(0.0)
+                }
+            }
+        }
+        for t in 0..points.len().to_u32() / 12 { for k in [0u32, 3u32, 2u32, 0u32, 2u32, 1u32] { faces.push(4 * t + k) } }
+        let n = points.len() / 3
+        let list = "\"POSITION\":${b.put("VEC3", 3, points)},\"NORMAL\":${b.put("VEC3", 3, normals)},\"TEXCOORD_0\":${b.put("VEC2", 2, uvs)}"
+        if l.paint.len() > 0 { list = "$list,\"COLOR_0\":${b.put("VEC3", 3, Vec.from_fn(3 * n, |k| l.paint[k % 3]))}" }
+        if held {
+            let joints = b.view(n, 5123, "VEC4", 8 * n)
+            for _ in 0..4 * n { b.bin.push_u16_le(0u16) }
+            list = "$list,\"JOINTS_0\":$joints,\"WEIGHTS_0\":${b.put("VEC4", 4, Vec.from_fn(4 * n, |k| if k % 4 == 0 { 1.0f32 } else { 0.0 }))}"
+        }
+        let order = b.view(faces.len(), 5125, "SCALAR", 4 * faces.len())
+        for k in faces { b.bin.push_u32_le(k) }
+        meshes.push("{\"primitives\":[{\"attributes\":{$list},\"indices\":$order,\"material\":$i}]}")
+        nodes.push("{\"name\":\"${l.name}\",\"mesh\":$i${if held { ",\"skin\":0" } else { "" }}}")
+        looks.push(l.look.clone())
+    }
+    for i in 0..pictures.len() {
+        images.push("{\"name\":\"p$i\",\"mimeType\":\"${if pictures[i][0] == 255u8 { "image/jpeg" } else { "image/png" }}\",\"bufferView\":${b.views.len()}}")
+        b.views.push("{\"buffer\":0,\"byteOffset\":${b.bin.len()},\"byteLength\":${pictures[i].len()}}")
+        b.bin.push_bytes(pictures[i])
+        while b.bin.len() % 4 != 0 { b.bin.push(0u8) }
+        for s in 0u64..3 { textures.push("{\"source\":$i,\"sampler\":$s}") }
+    }
+    let roots = std.text.join(Vec.from_fn(nodes.len(), |i| "$i"), ",")
+    let more = ""
+    if held {
+        let (bind, t) = (b.put("MAT4", 16, Vec.from_fn(16, |k| if k % 5 == 0 { 1.0f32 } else { 0.0 })), b.put("SCALAR", 1, [0.0f32, 1.0]))
+        let way = b.put("VEC3", 3, [0.0f32, 0.0, 0.0, 0.5, 0.0, 0.0])
+        more = ",\"skins\":[{\"joints\":[${nodes.len()}],\"inverseBindMatrices\":$bind}],\"animations\":[{\"name\":\"slide\",\"channels\":[{\"sampler\":0,\"target\":{\"node\":${nodes.len()},\"path\":\"translation\"}}],\"samplers\":[{\"input\":$t,\"output\":$way}]}]"
+        roots = "$roots,${nodes.len()}"
+        nodes.push("{\"name\":\"hand\"}")
+    }
+    glb_file("{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[$roots]}],\"nodes\":[${std.text.join(nodes, ",")}],\"meshes\":[${std.text.join(meshes, ",")}],\"materials\":[${std.text.join(looks, ",")}],\"textures\":[${std.text.join(textures, ",")}],\"samplers\":[{},{\"wrapS\":33648,\"wrapT\":33648},{\"wrapS\":33071,\"wrapT\":33071}],\"images\":[${std.text.join(images, ",")}],\"accessors\":[${std.text.join(b.accessors, ",")}],\"bufferViews\":[${std.text.join(b.views, ",")}],\"buffers\":[{\"byteLength\":${b.bin.len()}}]$more}", b.bin)
+}
+
+/// A scene with that file, in which a centimetre of the plane z = 0 is a pixel.
+priv fn hung(path: str, materials: str, bind: str, more: str = "") -> str {
+    r##"{"format":"blood.scene/1","name":"album","source":{"glb":"PATH"},"materials":[MATERIALS],"bind":[BIND],
+"cameras":[{"id":"front","eye":[0,0,3],"target":[0,0,0],"fov_deg":22.61986}],"roblox":{"max_error_mm":0,"texture_px":256}MORE,
+"render":{"width":160,"height":120,"samples":16,"bounces":3,"ambient":"#ffffff","ambient_power":1}}"##
+        .replace("PATH", path).replace("MATERIALS", materials).replace("BIND", bind).replace("MORE", more)
+}
+
+/// A scene from a text, and all that was said about it.
+priv fn seen_through(text: str) -> (SceneDoc, World, Report) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(text, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: r.findings[0].message.clone() } }
+    d.check(mut r)
+    let w = World.load(d, ".", 256, mut r)?
+    w.check_sight(d, mut r)
+    (d, w, r)
+}
+
+/// Mean light of a piece of the plane z = 0 in such a frame: its middle and its size in metres.
+priv fn light_at(rgb: [u8], x: f64, y: f64, wide: f64, high: f64) -> bloodshot.V3 {
+    let sum = bloodshot.v3(0.0, 0.0, 0.0)
+    let n = 0.0f32
+    for j in (60.0 - 100.0 * (y + 0.5 * high) + 0.5).to_u64()..(60.0 - 100.0 * (y - 0.5 * high) + 0.5).to_u64() {
+        for i in (80.0 + 100.0 * (x - 0.5 * wide) + 0.5).to_u64()..(80.0 + 100.0 * (x + 0.5 * wide) + 0.5).to_u64() {
+            let k = 3 * (160 * j + i)
+            sum = sum.add(bloodshot.V3.srgb(rgb[k], rgb[k + 1], rgb[k + 2]))
+            n += 1.0
+        }
+    }
+    sum.mul(1.0 / n)
+}
+
+/// What one sees on a card that has `across` by `down` fields, as letters.
+priv fn letters(rgb: [u8], l: Leaf, across: u64, down: u64) -> str {
+    let out = ""
+    let (w, h) = (l.size[0].to_f64() / across.to_f64(), l.size[1].to_f64() / down.to_f64())
+    for j in 0..down {
+        if j > 0 { out.push(" ") }
+        for i in 0..across {
+            let c = light_at(rgb, l.at[0].to_f64() + (i.to_f64() + 0.5) * w - 0.5 * l.size[0].to_f64(), l.at[1].to_f64() - (j.to_f64() + 0.5) * h + 0.5 * l.size[1].to_f64(), 0.5 * w, 0.5 * h)
+            out.push(if c.x > 2.0 * c.y && c.x > 2.0 * c.z { "R" } else if c.y > 2.0 * c.x && c.y > 2.0 * c.z { "G" } else if c.z > 2.0 * c.x && c.z > 2.0 * c.y { "B" } else if c.x > 0.5 && c.z > 0.5 { "W" } else { "." })
+        }
+    }
+    out
+}
+
+test "engine: a picture lies on a card the right way round, and goes on beyond its edge as the file says" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("album")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "album.glb")
+        let row: Vec<(Leaf, u64, u64, str)> = [
+            (Leaf { name: "once", at: [-0.5, 0.25, 0.0] }, 2u64, 2u64, "RG BW")
+            (Leaf { name: "mirror", at: [0.0, 0.25, 0.0], uv: [-1.0, 0.0, 1.0, 1.0], look: FIRST.replace("0}", "1}") }, 4u64, 2u64, "GRRG WBBW")
+            (Leaf { name: "again", at: [0.5, 0.25, 0.0], uv: [0.0, 0.0, 1.0, 2.0] }, 2u64, 4u64, "RG BW RG BW")
+            (Leaf { name: "edge", at: [-0.5, -0.25, 0.0], uv: [-1.0, 0.0, 1.0, 1.0], look: FIRST.replace("0}", "2}") }, 4u64, 2u64, "RRRG BBBW")
+            (Leaf { name: "moved", at: [0.0, -0.25, 0.0], look: FIRST.replace("0}", "0,\"extensions\":{\"KHR_texture_transform\":{\"offset\":[0.5,0],\"scale\":[0.5,1]}}}") }, 1u64, 2u64, "G W")
+            (Leaf { name: "turned", at: [0.5, -0.25, 0.0], look: FIRST.replace("0}", "0,\"extensions\":{\"KHR_texture_transform\":{\"offset\":[0,1],\"rotation\":1.5707963267948966}}}") }, 2u64, 2u64, "BR WG")
+        ]
+        std.sys.Fs.write(path, album(Vec.from_fn(row.len(), |i| row[i].0.clone()), [quarters(FOUR)]))?
+        for look in [r##"{"id":"own","recipe":"plain"}"##, r##"{"id":"own","recipe":"linen_natural","relief":0.7}"##] {
+            let (d, w, r) = seen_through(hung(path, look, EVERY))?
+            assert codes(r) == "" && w.pictures.len() == 1
+            let rgb = w.shoot(d, Trial { scene: "" }, "album")?
+            for x in row { assert letters(rgb, x.0, x.1, x.2) == x.3 }
+            // The card ends with the picture, so its other edge doesn't shine through at this one.
+            let (rim, near) = (light_at(rgb, -0.695, 0.35, 0.01, 0.1), light_at(rgb, -0.65, 0.35, 0.02, 0.1))
+            assert std.f32.abs(rim.y - near.y) < 0.02
+        }
+    }
+}
+
+test "engine: a picture of one colour looks like that paint, and its look stays" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("album_paint")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "album.glb")
+        let (one, white) = ([180u8, 96u8, 60u8, 255u8], [255u8, 255u8, 255u8, 255u8])
+        let c = bloodshot.V3.srgb(one[0], one[1], one[2])
+        let bare = r##"{"pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]}}"##
+        let looks = ["flat", "cloth", "sheet"]
+        let leaves: Vec<Leaf> = []
+        for i in 0..looks.len() {
+            let y = 0.4 - 0.4 * i.to_f32()
+            leaves.push(Leaf { name: "${looks[i]}_picture", at: [-0.5, y, 0.0], size: [0.44, 0.36] })
+            leaves.push(Leaf { name: "${looks[i]}_paint", at: [0.0, y, 0.0], size: [0.44, 0.36], uv: [0.0, 0.0, 0.44, 0.36], look: bare.clone(), paint: [c.x, c.y, c.z] })
+            // White under the same colour of the points, and a colour that the file multiplies both by.
+            leaves.push(Leaf { name: "${looks[i]}_both", at: [0.5, y, 0.0], size: [0.44, 0.36], look: r##"{"pbrMetallicRoughness":{"baseColorTexture":{"index":3},"baseColorFactor":[0.5,1,1,1]}}"##, paint: [2.0 * c.x, c.y, c.z] })
+        }
+        std.sys.Fs.write(path, album(leaves, [quarters([one, one, one, one]), quarters([white, white, white, white])]))?
+        let materials = r##"{"id":"flat","recipe":"plain"},{"id":"cloth","recipe":"linen_natural","relief":0.7},{"id":"sheet","recipe":"linen_natural","translucency":0.4}"##
+        let bind = std.text.join(Vec.from_fn(3, |i| "{\"nodes\":\"${looks[i]}_*\",\"material\":\"${looks[i]}\"}"), ",")
+        // A lamp so far away that it lights all of them alike.
+        let lamp = r##","lights":[{"id":"lamp","at":[0,160,120],"power":300000,"kind":{"kind":"area","size":[9,9],"target":[0,0,0]}}]"##
+        let (d, w, r) = seen_through(hung(path, materials, bind, lamp))?
+        assert codes(r) == ""
+        let rgb = w.shoot(d, Trial { scene: "", samples: 48 }, "album_paint")?
+        for i in 0u64..3 {
+            let y = 0.4 - 0.4 * i.to_f64()
+            let (a, b, both) = (light_at(rgb, -0.5, y, 0.4, 0.32), light_at(rgb, 0.0, y, 0.4, 0.32), light_at(rgb, 0.5, y, 0.4, 0.32))
+            for c in [a, both] { assert std.f32.abs(c.x / b.x - 1.0) < 0.01 && std.f32.abs(c.y / b.y - 1.0) < 0.01 && std.f32.abs(c.z / b.z - 1.0) < 0.012 }
+        }
+        // Close by, where a pixel is half a millimetre, one sees the threads under the picture as on the paint.
+        let near = hung(path, materials, bind, lamp).replace("\"eye\":[0,0,3],\"target\":[0,0,0]", "\"eye\":[X,0,0.15],\"target\":[X,0,0]")
+        let steps: Vec<f64> = []
+        for x in ["0", "-0.5", "0.5"] {
+            let (d, w, _) = seen_through(near.replace("X", x))?
+            let rgb = w.shoot(d, Trial { scene: "", samples: 32 }, "album_near")?
+            let (sum, off) = (0.0f64, 0.0f64)
+            for j in 1u64..119 { for i in 1u64..159 {
+                let k = 3 * (160 * j + i)
+                let c = bloodshot.V3.srgb(rgb[k], rgb[k + 1], rgb[k + 2]).x.to_f64()
+                sum += c
+                off += std.f64.abs(c - bloodshot.V3.srgb(rgb[k + 480], rgb[k + 481], rgb[k + 482]).x.to_f64())
+            } }
+            steps.push(off / sum)
+        }
+        assert steps[0] > 0.005
+        for x in steps { assert std.f64.abs(x / steps[0] - 1.0) < 0.05 }
+    }
+}
+
+test "engine: through a hole in a picture one sees the wall, and light falls on it" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("album_holes")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "album.glb")
+        // Blue, and its left half covers a quarter of what is behind.
+        let (thin, full) = ([20u8, 40u8, 200u8, 64u8], [20u8, 40u8, 200u8, 255u8])
+        let file = quarters([thin, full, thin, full])
+        // From the lamp the left half of the card hides the wall from -0.25 to 0, its right half from 0 to 0.25.
+        let wall = r##","objects":[{"id":"wall","shape":{"kind":"box","size":[3,3,0.02]},"at":[0,0,-0.51],"material":"wall"}],"lights":[{"id":"lamp","at":[1.5,0,2],"power":150,"kind":{"kind":"point","radius":0.01}}]"##
+        // How the file says it, the material, and how much of the light of the wall comes through the left half.
+        let (most, clear) = (0.0f32, 0.0f32)
+        for (how, material, open) in [("\"alphaMode\":\"MASK\",", "", 1.0f32), ("", "", 0.0f32), ("\"alphaMode\":\"MASK\",\"alphaCutoff\":0.2,", "", 0.0f32), ("\"alphaMode\":\"BLEND\",", "", 0.75f32)
+            ("\"alphaMode\":\"MASK\",", ",\"recipe\":\"linen_natural\"", 1.0f32)] {
+            std.sys.Fs.write(path, album([Leaf { name: "card", at: [0.3, 0.0, 0.0], look: FIRST.replace("{\"pbr", "{$how\"pbr") }], [file.clone()]))?
+            let text = hung(path, r##"{"id":"own"MORE},{"id":"wall","color":"#d0c020"}"##.replace("MORE", material), EVERY, wall).replace("\"ambient_power\":1", "\"ambient_power\":0.1")
+            let (d, w, r) = seen_through(text)?
+            assert codes(r) == ""
+            let rgb = w.shoot(d, Trial { scene: "", samples: 24 }, "album_holes")?
+            // On the wall beside the card: lit, behind the left half, behind the right one. Then the card itself.
+            let (lit, left, right) = (light_at(rgb, -0.4, 0.0, 0.1, 0.1), light_at(rgb, -0.1, 0.0, 0.1, 0.1), light_at(rgb, 0.05, 0.0, 0.06, 0.1))
+            let (hole, card) = (light_at(rgb, 0.27, 0.0, 0.04, 0.1), light_at(rgb, 0.4, 0.0, 0.1, 0.1))
+            if most == 0.0 { most = left.x; clear = hole.z; assert lit.x > 0.2 && left.x > lit.x && hole.x > 4.0 * hole.z && card.z > 4.0 * card.x }
+            assert std.f32.abs((left.x - right.x) / (most - right.x) - open) < 0.1
+            assert std.f32.abs((card.z - hole.z) / (card.z - clear) - open) < 0.1
+        }
+    }
+}
+
+test "engine: a picture that cannot be read stops the scene, and one that is not used is named" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("album_bad")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "album.glb")
+        let good = quarters(FOUR)
+        let cut = good.clone()
+        cut[60] = cut[60] ^ 1u8
+        let photo: Vec<u8> = [255u8, 216u8, 255u8, 224u8, 0u8, 16u8, 'J', 'F', 'I', 'F', 0u8, 1u8]
+        let leaves = [Leaf { name: "left", at: [-0.3, 0.0, 0.0], paint: [0.5f32, 0.1, 0.1] }, Leaf { name: "right", at: [0.3, 0.0, 0.0], paint: [0.5f32, 0.1, 0.1] }]
+        // What is wrong with the file, and how many of its two cards still hang, with how many pictures.
+        for (had, has, picture, said, parts, prints) in [
+            ("", "", good.clone(), "", 2u64, 2u64), ("", "", cut, "bad_image source.glb", 0u64, 0u64), ("", "", photo, "dropped_image source.glb", 2u64, 0u64)
+            ("\"mimeType\":\"image/png\",\"bufferView\":10", "\"uri\":\"a.png\"", good.clone(), "bad_image source.glb", 0u64, 0u64)
+            ("{\"index\":0}", "{\"index\":9}", good.clone(), "bad_image source.glb", 0u64, 0u64)
+            ("{\"index\":0}", "{\"index\":0,\"texCoord\":1}", good.clone(), "dropped_image source.glb", 2u64, 0u64)
+            ("\"baseColorTexture\":{\"index\":0}}", "\"baseColorTexture\":{\"index\":0}},\"normalTexture\":{\"index\":0}", good.clone(), "dropped_image source.glb", 2u64, 2u64)
+            ("\"asset\"", "\"extensionsRequired\":[\"EXT_texture_webp\"],\"asset\"", good.clone(), "", 2u64, 2u64)
+        ] {
+            let file = album(leaves, [picture.clone()])
+            std.sys.Fs.write(path, if had.len() > 0 { respelled(file, had, has)? } else { file })?
+            let (_, w, r) = seen_through(hung(path, r##"{"id":"own"}"##, EVERY))?
+            r.findings.retain(|f| f.code != "unused_bind")
+            assert codes(r) == said && w.parts.len() == parts && r.ok == (parts == 2)
+            let n = 0u64
+            for p in w.parts {
+                if p.print.is_some() { n += 1 }
+                // With or without its picture, a card has the colour of its points.
+                assert std.f32.abs(p.color[0].x - 0.5) < 0.001
+            }
+            assert n == prints
+            if had.len() == 0 && said == "dropped_image source.glb" { assert r.findings[0].message.ends_with("picture p0 is not shown on left, right: this is a JPEG; save the picture as PNG") }
+        }
+    }
+}
+
+test "engine: the package has the mean colour of a picture and no picture" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks, Settings } {
+        let dir = folder("album_pack")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let (path, scene, out) = (std.path.join(dir, "album.glb"), std.path.join(dir, "album.json"), std.path.join(dir, "package"))
+        // The hole, a quarter of the second picture, has no say in its colour.
+        let holed = FOUR
+        holed[3] = [0u8, 0u8, 0u8, 0u8]
+        let leaves = [
+            Leaf { name: "whole", at: [-0.5, 0.0, 0.0], paint: [0.5f32, 1.0, 0.25] }
+            Leaf { name: "holed", at: [0.0, 0.0, 0.0], look: r##"{"alphaMode":"MASK","pbrMetallicRoughness":{"baseColorTexture":{"index":3}}}"## }
+            Leaf { name: "twice", at: [0.5, 0.0, 0.0], uv: [0.0, 0.0, 2.0, 2.0] }
+        ]
+        std.sys.Fs.write(path, album(leaves, [quarters(FOUR), quarters(holed)]))?
+        std.sys.Fs.write(scene, std.bytes.of_str(hung("album.glb", r##"{"id":"own"}"##, EVERY)))?
+        let (mean, three) = (bloodshot.v3(0.0, 0.0, 0.0), bloodshot.v3(0.0, 0.0, 0.0))
+        for i in 0u64..4 {
+            let c = bloodshot.V3.srgb(FOUR[i][0], FOUR[i][1], FOUR[i][2])
+            mean = mean.add(c.mul(0.25))
+            if i < 3 { three = three.add(c.mul(1.0 / 3.0)) }
+        }
+        let (_, w, _) = seen_through(hung(path, r##"{"id":"own"}"##, EVERY))?
+        assert w.unprint() == 3 && w.unprint() == 0
+        for (i, want) in [(0u64, bloodshot.v3(0.5 * mean.x, mean.y, 0.25 * mean.z)), (1, three), (2, mean)] {
+            assert w.parts[i].print.is_none()
+            for c in w.parts[i].color { assert c.sub(want).length() < 0.005 }
+        }
+        let r = Report.new("export")
+        assert run(Args { command: "export", scene: scene.clone(), out: out.clone() }, mut r)?
+        assert codes(r) == "left_out pictures" && r.findings[0].message.contains("3 parts")
+        for f in std.sys.Fs.list(std.path.join(out, "maps"))? { assert f.name == "own_roughness.png" }
+        let r = Report.new("audit")
+        assert run(Args { command: "audit", scene: scene.clone(), out: out.clone() }, mut r)?
+        assert codes(r) == ""
+    }
+}
+
+test "engine: a picture goes along with a model that moves" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("album_moves")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "album.glb")
+        let leaf = Leaf { name: "card", at: [0.0, 0.0, 0.0], look: FIRST.replace("0}", "1,\"extensions\":{\"KHR_texture_transform\":{\"scale\":[2,1]}}}") }
+        // By its skeleton, and whole, as the scene says; the second one has threads, for which a part is laid anew.
+        for (held, more, moves, look) in [(true, ",\"play\":[{\"clip\":\"slide\",\"loop\":false}]", "", "plain"), (false, "", r##"{"id":"m","keys":[{"t":0,"at":[0,0,0]},{"t":1,"at":[0.5,0,0]}]}"##, "linen_natural")] {
+            std.sys.Fs.write(path, album([leaf.clone()], [quarters(FOUR)], held))?
+            let text = hung(path, "{\"id\":\"own\",\"recipe\":\"$look\"}", EVERY, ",\"moves\":[$moves]").replace("\"source\":{\"glb\":\"$path\"}", "\"models\":[{\"id\":\"m\",\"glb\":\"$path\"$more}]")
+            let (d, w, r) = seen_through(text)?
+            assert codes(r) == "" && w.parts[0].print.is_some()
+            for (t, x) in [(0.0f64, 0.0f32), (1.0, 0.5)] {
+                w.pose(t)
+                let place = leaf.clone()
+                place.at = [x, 0.0, 0.0]
+                assert letters(w.shoot(d, Trial { scene: "" }, "album_moves")?, place, 4, 2) == "RGGR BWWB"
+            }
+        }
+    }
+}
+
+test "engine: a picture stays where it is on a mat that a weight presses in, and hair has its colours" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("album_mat")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let (path, rest) = (std.path.join(dir, "album.glb"), std.path.join(dir, "album.rest.glb"))
+        std.sys.Fs.write(path, album([Leaf { name: "mat", at: [0.0, 0.0, 0.0], size: [0.3, 0.3], thick: 0.01 }], [quarters(FOUR)]))?
+        // In the file the mat stands like a card. Here it lies with the picture up, its upper edge away from us.
+        let scene = hung(path, r##"{"id":"own"FUR},{"id":"wood"}"##, r##"{"nodes":"m/mat","material":"own"}"##, r##","objects":[{"id":"floor","shape":{"kind":"box","size":[1,0.02,1]},"at":[0,-0.02,0],"material":"wood"},{"id":"weight","shape":{"kind":"box","size":[0.04,0.03,0.04]},"at":[0.03,0.025,0.02],"material":"wood"}],
+"bodies":[{"node":"m/mat","kind":"soft","depth_mm":10,"half_kpa":20},{"node":"weight","kind":"rigid","mass_kg":5}]"##)
+            .replace("\"source\":{\"glb\":\"$path\"}", "\"models\":[{\"id\":\"m\",\"glb\":\"$path\",\"turn\":[-90,0,0]}]")
+        let bare = scene.replace("FUR", "")
+        assert settled(bare, rest)? == ""
+        let (w, said) = worn(bare, rest)?
+        assert said == "" && w.parts[0].id == "m/mat"
+        let (m, low, seen) = (w.parts[0].mesh.clone(), 0.0f32, 0u64)
+        for i in 0..m.positions.len() {
+            let (p, uv) = (m.positions[i], m.uvs[i])
+            // Only the side with the picture has a whole picture on it.
+            if uv.u < 0.001 || uv.v > 0.999 { continue }
+            low = std.num.min(low, p.y)
+            seen += 1
+            assert std.f32.abs(p.x - 0.3 * (uv.u - 0.5)) < 0.0005 && std.f32.abs(p.z + 0.3 * (uv.v - 0.5)) < 0.0005
+        }
+        assert seen > 500 && low < -0.005
+        // Hair grows all over it, and each has the colour of the picture under its root.
+        let (d, w) = opened(scene.replace("FUR", ",\"fur\":{\"length_mm\":4,\"per_cm2\":5}"))?
+        let r = Report.new("render")
+        w.grow(d, 1.0, mut r)
+        let (hair, paint, _) = w.hides[0].body(w)?
+        let (step, seen) = (hair.positions.len() / w.hides[0].pelt.count(), 0u64)
+        for i in 0..w.hides[0].pelt.count() {
+            let p = hair.positions[step * i]
+            if p.y < -0.0002 || std.f32.abs(p.x) < 0.01 || std.f32.abs(p.z) < 0.01 || std.f32.abs(p.x) > 0.14 || std.f32.abs(p.z) > 0.14 { continue }
+            let k = (if p.x < 0.0 { 0u64 } else { 1u64 }) + if p.z < 0.0 { 0u64 } else { 2u64 }
+            let want = bloodshot.V3.srgb(FOUR[k][0], FOUR[k][1], FOUR[k][2])
+            for j in [step * i, step * i + step - 1] { assert paint[j].tint.sub(want).length() < 0.01 }
+            seen += 1
+        }
+        assert seen > 3000
+    }
+}
+
+test "engine: the scene's picture wins over the file's, upright and whole in any size, still or held" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("album_scene")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let (path, own) = (std.path.join(dir, "album.glb"), std.path.join(dir, "own.png"))
+        std.sys.Fs.write(own, quarters([FOUR[1], FOUR[0], FOUR[3], FOUR[2]]))?
+        let bare = r##"{"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]}}"##
+        // The file has a picture on one of them, and only red paint on the other.
+        let leaves = [Leaf { name: "with", at: [-0.6, 0.0, 0.0], size: [0.8, 0.8] }, Leaf { name: "without", at: [0.6, 0.0, 0.0], size: [0.8, 0.8], look: bare, paint: [1.0, 0.1, 0.1] }]
+        let half = [Leaf { name: "with", at: [-0.3, 0.0, 0.0] }, Leaf { name: "without", at: [0.3, 0.0, 0.0] }]
+        for held in [false, true] {
+            std.sys.Fs.write(path, album(leaves, [quarters(FOUR)], held))?
+            for more in ["", ",\"glow\":0.5"] {
+                let text = hung(path, "{\"id\":\"own\",\"recipe\":\"plain\",\"image\":\"$own\"$more}", EVERY)
+                    .replace("\"source\":{\"glb\":\"$path\"}", "\"models\":[{\"id\":\"m\",\"glb\":\"$path\",\"scale\":0.5}]")
+                let (d, w, r) = seen_through(text)?
+                assert codes(r) == ""
+                let rgb = w.shoot(d, Trial { scene: "" }, "album_scene")?
+                for l in half { assert letters(rgb, l, 2, 2) == "GR WB" }
+            }
+        }
+    }
+}

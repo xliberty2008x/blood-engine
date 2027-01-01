@@ -251,6 +251,7 @@ needs { std.sys.Fs } fails { std.sys.IoError } {
 /// What Roblox cannot show of this look.
 priv fn Look.lost_in_roblox(l: Look) -> Vec<str> {
     let lost: Vec<str> = []
+    if l.picture.len() + l.sheen.len() > 0 { lost.push("picture of its own") }
     if l.finish.clearcoat > 0.0 { lost.push("clear coat") }
     if l.finish.fuzz_weight > 0.0 { lost.push("cloth fuzz") }
     if l.clear() > 0.0 { lost.push("refraction") }

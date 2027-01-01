@@ -180,8 +180,27 @@ pub struct MaterialDoc {
     /// Share of the light that thin cloth or paper passes on, scattered, to its other side. It
     /// means the whole sheet, whether the mesh is one surface or has two sides.
     pub translucency: f64 = 0.0
+    /// A finished picture, PNG or JPEG, relative to the scene file. It is laid once over the surface as the
+    /// shape unrolls. On a lathe and a cylinder its width goes round and its height from the bottom to the top.
+    /// The colour of the surface, if it has one, tints it. Only for `plain`.
+    pub image: Option<str>
+    /// A second picture of the same surface: green says how rough it is and blue how much of it is metal.
+    /// Both multiply `roughness` and `metallic`, which are 1 when they are not given.
+    pub image_surface: Option<str>
+    /// A clear coat over everything: lacquer on wood, the glaze of a pot.
+    pub lacquer: Option<LacquerDoc>
     /// Hair or pile that grows out of the surface.
     pub fur: Option<FurDoc>
+}
+
+/// A clear layer on top of a surface. What lies below is seen through it, and it has a shine of its own.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct LacquerDoc {
+    /// Share of the surface that it covers.
+    pub cover: f64 = 1.0
+    /// 0.03 is polished to a mirror, 0.2 is satin.
+    pub roughness: f64 = 0.05
 }
 
 /// Hair of a surface: fur, plush, the pile of a rug. Each hair grows at a place of its own on the

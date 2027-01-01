@@ -13,7 +13,7 @@ const BODY: str = "body"
 pub struct PieceFile {
     pub format: str
     pub name: str = ""
-    /// Paths to `.glb` files are relative to this file. The model with the id `body` is the character.
+    /// Paths to `.glb` files and pictures are relative to this file. The model with the id `body` is the character.
     pub models: Vec<ModelDoc> = []
     pub moves: Vec<MoveDoc> = []
     pub materials: Vec<MaterialDoc> = []
@@ -142,16 +142,27 @@ priv fn UseDoc.open(u: UseDoc, dir: str, at: str, mut r: Report) -> Option<Piece
         bad => { r.error("json", "$at.file: ${bad.path() ?? ""}", bad.format_in(text)); return .None }
     }
     if p.format != PIECE_FORMAT { r.error("format", "$at.file: format", "expected $PIECE_FORMAT, found ${p.format}") }
-    // A file that is not there is named when the models are read.
-    for m in p.models {
-        let glb: Vec<u8> = try { std.sys.Fs.read(beside(std.path.parent(path) ?? ".", m.glb))? } catch { std.sys.IoError { .. } => [] }
-        bytes.push_u64_le(glb.len())
-        for b in digest_of(glb) { bytes.push(b) }
+    // A file that is not there is named when the scene is loaded.
+    let files: Vec<str> = []
+    for m in p.models { files.push(m.glb.clone()) }
+    for m in p.materials {
+        if m.image is .Some(f) { files.push(f.clone()) }
+        if m.image_surface is .Some(f) { files.push(f.clone()) }
+    }
+    for f in files {
+        let data: Vec<u8> = try { std.sys.Fs.read(beside(std.path.parent(path) ?? ".", f))? } catch { std.sys.IoError { .. } => [] }
+        bytes.push_u64_le(data.len())
+        for b in digest_of(data) { bytes.push(b) }
     }
     let mark = 0u64
     for b in digest_of(bytes)[0..6] { mark = mark * 256 + b.to_u64() }
     r.note("${u.id}.fingerprint", mark.to_f64())
     .Some(p)
+}
+
+/// A picture lies beside the piece, not beside the scene.
+priv fn UseDoc.picture(u: UseDoc, file: Option<str>) -> Option<str> {
+    if file is .Some(f) { .Some(beside(std.path.parent(u.file) ?? ".", f)) } else { .None }
 }
 
 /// A material of the piece, or none.
@@ -189,7 +200,8 @@ priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut 
     let file = "$at.file"
     for i in 0..p.materials.len() {
         origins.push(Origin { row: "materials[${d.materials.len()}]", from: "$file: materials[$i]" })
-        d.materials.push(MaterialDoc { id: "${u.id}/${p.materials[i].id}", ..p.materials[i].clone() })
+        let m = p.materials[i]
+        d.materials.push(MaterialDoc { id: "${u.id}/${m.id}", image: u.picture(m.image), image_surface: u.picture(m.image_surface), ..m.clone() })
     }
     for i in 0..p.models.len() {
         let m = p.models[i]

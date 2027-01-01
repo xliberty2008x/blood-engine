@@ -3,15 +3,15 @@
 namespace engine
 
 /// Bytes, views and accessors of a small GLB.
-priv struct Bag { bin: Vec<u8> = [], views: Vec<str> = [], accessors: Vec<str> = [] }
+struct Bag { bin: Vec<u8> = [], views: Vec<str> = [], accessors: Vec<str> = [] }
 
-priv fn Bag.view(mut b: Bag, count: u64, component: u64, shape: str, bytes: u64) -> u64 {
+fn Bag.view(mut b: Bag, count: u64, component: u64, shape: str, bytes: u64) -> u64 {
     b.accessors.push("{\"bufferView\":${b.views.len()},\"componentType\":$component,\"count\":$count,\"type\":\"$shape\"}")
     b.views.push("{\"buffer\":0,\"byteOffset\":${b.bin.len()},\"byteLength\":$bytes}")
     b.accessors.len() - 1
 }
 
-priv fn Bag.put(mut b: Bag, shape: str, lanes: u64, values: [f32]) -> u64 {
+fn Bag.put(mut b: Bag, shape: str, lanes: u64, values: [f32]) -> u64 {
     let id = b.view(values.len() / lanes, 5126, shape, values.len() * 4)
     for v in values { b.bin.push_u32_le(v.to_bits()) }
     id

@@ -133,6 +133,10 @@ test "piece: a place brings its wood, its lamp and its air, and a scene may keep
         for s in w.groves[0].stands { assert s.place.origin.y == 2.0 && s.place.origin.x > 88.0 && s.place.origin.x < 112.0 }
         assert d.lights[0].id == "park/lamp" && d.lights[0].at[0] == 100.0 && d.lights[0].at[1] == 5.0
         let (own, _, _) = staged(dir.path(), scene_with(r##","use":[{"id":"park","file":"pieces/park.json"}]"##).replace("\"exposure\":1.5", "\"exposure\":1.5,\"ambient_power\":2"))?
+        // A picture is looked for beside the piece.
+        std.sys.write_text(std.path.join(dir.path(), "pieces/print.json"), r##"{"format":"blood.piece/1","materials":[{"id":"a","image":"a.png"}]}"##)?
+        let (e, _, _) = staged(dir.path(), scene_with(r##","use":[{"id":"p","file":"pieces/print.json"}]"##))?
+        assert (e.materials[0].image ?? "") == "pieces/a.png"
         assert own.render.ambient == "#000000" && own.render.ambient_power == 2.0 && own.render.exposure == 1.5 && own.render.haze.is_none()
     }
 }

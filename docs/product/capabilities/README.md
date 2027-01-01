@@ -25,6 +25,8 @@
 | Кадр із прорахованим світлом: матеріали, вікна й лампи, просвічування тканини, прибирання зерна | `engine/frame_tests.blood`, [кадр верстака](../../../examples/workbench/bench.jpg) | Рахує Bloodshot на процесорі, не наживо |
 | Персонаж, кімната чи парк з окремого файлу: сцена лише каже `use`, і всюди це той самий персонаж | `engine/piece_tests.blood`, [приклад](../../../examples/pieces/run.sh) | Самого персонажа хтось має скласти один раз. Сніг ще пласка підлога |
 | Прості форми й кілька моделей GLB, кожна на своєму місці | `engine/models_tests.blood`, `engine/shape_tests.blood` | |
+| Малюнки з GLB: обкладинка, плакат, візерунок разом із рельєфом матеріалу, з дірками, у русі, у вм’ятині й під шерстю | `engine/print_tests.blood`, `rigglb/picture_tests.blood` | Лише колір і лише PNG. У пакет Roblox не йдуть, там середній колір |
+| Готова картинка й лак зі сцени: поля `image`, `image_surface`, `lacquer` у матеріалі `plain` | `engine/frame_tests.blood`, `engine/print_tests.blood` | PNG або JPEG, лягає один раз. Шерсть її кольору не бере. У пакет Roblox не йде |
 | Рух речей, ламп і камер, кліпи зі скелета, переходи між ними, форми шкіри | `engine/motion_tests.blood`, `engine/puppet_tests.blood` | Кліп готовий, його не створює рушій |
 | Лапи не ковзають | `engine/feet_tests.blood` | Лише рівна підлога |
 | Відео `film` | `engine/film_tests.blood` | Без звуку |

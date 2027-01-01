@@ -47,7 +47,7 @@ priv fn bloodshot.Mesh3D.backing(m: bloodshot.Mesh3D, from: bloodshot.V3, dir: b
 
 /// What one surface returns and passes when two of them, with light bouncing between, must return
 /// and pass as much as a single one of this colour and share.
-priv fn halves(color: f32, share: f32) -> (f32, f32) {
+fn halves(color: f32, share: f32) -> (f32, f32) {
     let through = color * share
     let back = color * (1.0 - share) / (1.0 + through)
     (back, std.f32.sqrt(through * (1.0 - back * back)))
