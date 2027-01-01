@@ -1,7 +1,7 @@
 {
  "format": "blood.piece/1",
  "name": "stool",
- "version": 1,
+ "version": 2,
  "about": "Круглий табурет",
  "params": {
   "height": {
@@ -90,6 +90,13 @@
     "=radius * -0.325"
    ],
    "material": "wood"
+  }
+ ],
+ "bodies": [
+  {
+   "node": "*",
+   "kind": "rigid",
+   "mass_kg": "=radius * radius * 99 + height * 2.9"
   }
  ]
 }

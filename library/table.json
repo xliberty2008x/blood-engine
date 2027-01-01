@@ -1,7 +1,7 @@
 {
  "format": "blood.piece/1",
  "name": "table",
- "version": 1,
+ "version": 2,
  "about": "Дерев'яний стіл на чотирьох ніжках",
  "params": {
   "width": {
@@ -126,6 +126,13 @@
     "=-1 * (depth / 2 - 0.08)"
    ],
    "material": "wood"
+  }
+ ],
+ "bodies": [
+  {
+   "node": "*",
+   "kind": "rigid",
+   "mass_kg": "=width * depth * 28 + height * 10"
   }
  ]
 }

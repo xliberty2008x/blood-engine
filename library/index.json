@@ -10,18 +10,18 @@
   "about": "Одна сосна зі снігом на гілках"
  },
  "stool": {
-  "version": 1,
-  "fingerprint": 50021933569033,
+  "version": 2,
+  "fingerprint": 6362494854538,
   "about": "Круглий табурет"
  },
  "table": {
-  "version": 1,
-  "fingerprint": 183475144965828,
+  "version": 2,
+  "fingerprint": 36210613795984,
   "about": "Дерев'яний стіл на чотирьох ніжках"
  },
  "vase": {
-  "version": 1,
-  "fingerprint": 14340839202293,
+  "version": 2,
+  "fingerprint": 236850456552773,
   "about": "Керамічна ваза"
  }
 }
