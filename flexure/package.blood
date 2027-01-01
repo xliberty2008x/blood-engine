@@ -1,0 +1,5 @@
+Package {
+    name: "flexure"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["flexure_bend"] }
+}

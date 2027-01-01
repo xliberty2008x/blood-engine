@@ -18,6 +18,7 @@
 - 2026-12-31 · feat · [Заломлення променя та перетин з площиною](refract/README.md). [Задача №47](https://github.com/xliberty2008x/blood-engine/issues/47).
 - 2026-12-31 · feat · [Світло на волокні та два поздовжні відблиски](fibre/README.md). [Задача №25](https://github.com/xliberty2008x/blood-engine/issues/25).
 - 2026-12-31 · feat · [Рівновага мокрого волокна й напрямної](capillary/README.md). [Задача №25](https://github.com/xliberty2008x/blood-engine/issues/25).
+- 2026-12-31 · feat · [Згин за дугою з перенесенням нормалей](flexure/README.md). [Задача №37](https://github.com/xliberty2008x/blood-engine/issues/37).
 
 - 2026-12-30 · feat · Команда `film` малює [відео зі сцени](docs/agents/engine.md#рух), а з `--frames` лишає й окремі кадри. Кожен такий самий, як намальований окремо. `check --to` проглядає фільм без малювання. [Задача №53](https://github.com/xliberty2008x/blood-engine/issues/53).
 - 2026-12-31 · feat · [Відображення в лаку](live/README.md#відображення-в-лаку): лампа, сусідні кулі й стіл, формулою, без карт і шуму. Краї лампи на гладкому лаку тепер збігаються з еталоном. [Задача №49](https://github.com/xliberty2008x/blood-engine/issues/49).
