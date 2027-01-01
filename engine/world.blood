@@ -94,6 +94,13 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
         check_range(mut r, "$at.glow", m.glow, 0.0, 10000.0)
         check_range(mut r, "$at.translucency", m.translucency, 0.0, 1.0)
         if m.fur is .Some(f) { f.check("$at.fur", mut r) }
+        if m.lacquer is .Some(c) {
+            check_range(mut r, "$at.lacquer.cover", c.cover, 0.0, 1.0)
+            check_range(mut r, "$at.lacquer.roughness", c.roughness, 0.0, 1.0)
+        }
+        if m.recipe != "plain" && (m.image.is_some() || m.image_surface.is_some()) {
+            r.error("bad_value", "$at.image", "a recipe draws its own surface; a picture goes with plain")
+        }
         let solid = if materials.find(m.recipe) is .Some(spec) { spec.transmission > 0.0 || spec.metallic > 0.5 } else { false }
         if m.translucency > 0.0 && (solid || (m.metallic ?? 0.0) > 0.5) {
             r.error("bad_value", "$at.translucency", "${m.id} is glass or metal; translucency is for cloth, paper and shades")
@@ -262,7 +269,12 @@ pub fn World.load(d: SceneDoc, dir: str, px_limit: u64, mut r: Report) -> World
 needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     let w = World {}
     for i in 0..d.materials.len() {
-        if Look.new(d.materials[i], px_limit, (i + 1).to_u32()) is .Some(l) { w.looks.push(l) }
+        if Look.new(d.materials[i], px_limit, (i + 1).to_u32()) is .Some(l) {
+            let m = d.materials[i]
+            if m.image is .Some(f) { l.picture = read_picture(dir, f, "materials[$i].image", mut r) }
+            if m.image_surface is .Some(f) { l.sheen = read_picture(dir, f, "materials[$i].image_surface", mut r) }
+            w.looks.push(l)
+        }
     }
     let files: Vec<GlbFile> = []
     let bodies: Vec<Body> = []
@@ -331,6 +343,15 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     w.plant(d, mut r)
     if r.ok { w.pose(0.0) }
     w
+}
+
+/// The bytes of a picture that the tracer can open. Anything else is one finding and no bytes.
+priv fn read_picture(dir: str, file: str, at: str, mut r: Report) -> Vec<u8> needs { std.sys.Fs } {
+    let path = if file.starts_with("/") { file.clone() } else { std.path.join(dir, file) }
+    let data = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => { r.error("io", at, "$path: $kind"); return [] } }
+    let trial = bloodshot.Geometry3D {}
+    try { let _ = trial.encoded_image(data)? } catch { bloodshot.Error { detail, .. } => { r.error("bad_image", at, "$path: $detail"); return [] } }
+    data
 }
 
 /// Add a part. A GLB may repeat a node name, and the package must still tell the parts apart.
