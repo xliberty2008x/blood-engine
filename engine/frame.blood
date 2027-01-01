@@ -108,7 +108,7 @@ pub struct Stage {
 
 /// Hair on a part that stands still. It lies as it did until something that moves comes to it, and once more
 /// when that has gone.
-priv struct Combed { before: bloodshot.Geometry3DMark, draws: u64, room: (contact.V, contact.V), stirred: bool }
+priv struct Combed { before: bloodshot.Geometry3DMark, draws: u64, room: (contact.V, contact.V), stirred: bool, share: f64 }
 
 /// With hair in sight a picture is traced at twice its size with a quarter of the rays for each pixel, up to so
 /// many pixels. The rays are as many, and what takes the noise away can tell one hair from the next.
@@ -149,7 +149,9 @@ pub fn Stage.new(w: World, d: SceneDoc, opt: FrameOptions) -> Stage fails { bloo
     }
     for g in w.groves { s.plant(g, w)? }
     s.scene.rig.card = s.scene.geometry.add(bloodshot.Mesh3D.panel())
-    s.comb_still(w)?
+    s.still = s.scene.geometry.mark()
+    s.draws = s.scene.rig.draws.len()
+    if d.cameras.len() > 0 { s.comb_still(w, d.cameras[0])? }
     s
 }
 
@@ -202,16 +204,20 @@ priv fn Stage.add(mut s: Stage, w: World, p: Part) fails { bloodshot.Error } {
 }
 
 /// Lay the hair of a part where the part is now. Returns the room in which a thing may make it lie differently.
-priv fn Stage.comb(mut s: Stage, w: World, h: Hide) -> (contact.V, contact.V) fails { bloodshot.Error } {
-    let (mesh, paint, room) = h.body(w)?
+priv fn Stage.comb(mut s: Stage, w: World, h: Hide, share: f64) -> (contact.V, contact.V) fails { bloodshot.Error } {
+    let (mesh, paint, room) = h.body(w, share)?
     s.scene.rig.draws.push(Draw { mesh: s.scene.geometry.painted_mesh(move mesh, paint)?, look: h.look.clone() })
     room
 }
 
-/// Lay the hair of everything that stands still, from the first that may lie differently now.
-priv fn Stage.comb_still(mut s: Stage, w: World) fails { bloodshot.Error } {
+/// Lay the hair of everything that stands still, from the first that may lie differently now or that the
+/// camera `c` needs more or less of.
+priv fn Stage.comb_still(mut s: Stage, w: World, c: CameraDoc) fails { bloodshot.Error } {
+    let high = s.canvas.height_px.to_u64()
+    let shares: Vec<f64> = []
+    for h in w.hides { if w.parts[h.part].mover is .Nothing { shares.push(h.share(w, c, high)) } }
     let same = 0u64
-    while same < s.combed.len() && !s.combed[same].stirred && !w.stirs(s.combed[same].room) { same += 1 }
+    while same < s.combed.len() && !s.combed[same].stirred && s.combed[same].share == shares[same] && !w.stirs(s.combed[same].room) { same += 1 }
     if same < s.combed.len() {
         let _ = s.scene.geometry.rewind(s.combed[same].before)
         s.scene.rig.draws.truncate(s.combed[same].draws)
@@ -222,8 +228,8 @@ priv fn Stage.comb_still(mut s: Stage, w: World) fails { bloodshot.Error } {
         if !(w.parts[h.part].mover is .Nothing) { continue }
         if k >= same {
             let (before, draws) = (s.scene.geometry.mark(), s.scene.rig.draws.len())
-            let room = s.comb(w, h)?
-            s.combed.push(Combed { before, draws, room, stirred: w.stirs(room) })
+            let room = s.comb(w, h, shares[k])?
+            s.combed.push(Combed { before, draws, room, stirred: w.stirs(room), share: shares[k] })
         }
         k += 1
     }
@@ -237,9 +243,9 @@ pub fn Stage.shoot(mut s: Stage, w: World, d: SceneDoc, c: CameraDoc, path: str)
 needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
     let _ = s.scene.geometry.rewind(s.still)
     s.scene.rig.draws.truncate(s.draws)
-    s.comb_still(w)?
+    s.comb_still(w, c)?
     for p in w.parts { if !(p.mover is .Nothing) && w.shows(p) { s.add(w, p)? } }
-    for h in w.hides { if !(w.parts[h.part].mover is .Nothing) { let _ = s.comb(w, h)? } }
+    for h in w.hides { if !(w.parts[h.part].mover is .Nothing) { let _ = s.comb(w, h, h.share(w, c, s.canvas.height_px.to_u64()))? } }
     s.scene.rig.lights = d.lights.clone()
     s.scene.rig.camera = c.lens()
     bloodshot.render_still(s.scene, s.scene.spec, 0, path)?

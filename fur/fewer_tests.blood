@@ -1,0 +1,71 @@
+namespace fur
+
+/// What the hairs cover at their roots, all widths together, and the widest of them.
+priv fn covered(x: [f32], knots: u64) -> (f64, f64) {
+    let (sum, widest) = (0.0f64, 0.0f64)
+    for i in 0..x.len() / (4 * knots) { let w = 2.0 * x[4 * knots * i + 3].to_f64(); sum += w; widest = std.f64.max(widest, w) }
+    (sum, widest)
+}
+
+test "fur: fewer hairs cover as much, grow where they grew and lie as they lay" {
+    let b = ball(0.05)
+    let coat = Coat { length: 0.02, density: 600000.0, lie: contact.vec(0.0, -1.0, 0.0), curl: 0.0004, lock: 0.01, gather: 0.6, layers: [Layer { share: 4.0, length: 0.6, thick: 0.00005 }, Layer {}] }
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, coat)?
+    let all = p.strands(b.points, b.normals, 0, p.count())?
+    let (full, _) = covered(all, p.knots)
+    assert std.f64.abs(p.thick() * p.count().to_f64() / full - 1.0) < 0.00001
+    for share in [0.9f64, 0.5, 0.1, 0.02] {
+        let f = p.fewer(share)?
+        let n = f.pelt.count()
+        // Those on their way out are there too, a quarter more at most.
+        assert n.to_f64() >= share * p.count().to_f64() - 1.0 && n.to_f64() <= 1.26 * share * p.count().to_f64() + 1.0 && n == f.hairs.len()
+        let x = f.pelt.strands(b.points, b.normals, 0, n)?
+        let (sum, widest) = covered(x, p.knots)
+        assert std.f64.abs(sum / full - 1.0) < 0.03
+        assert widest <= covered(all, p.knots).1 / share * 1.000001
+        for i in 0..n {
+            let was = 4 * p.knots * f.hairs[i].to_u64()
+            // Only what keeps a wide hair out of the skin may move it, by no more than it is wide.
+            for j in 0..p.knots { for k in 0u64..3 { assert std.f32.abs(x[4 * (p.knots * i + j) + k] - all[was + 4 * j + k]).to_f64() <= widest } }
+            for k in 0u64..3 { assert x[4 * p.knots * i + k] == all[was + k] }
+        }
+    }
+    let f = p.fewer(1.0)?
+    assert f.pelt.strands(b.points, b.normals, 0, p.count())? == all
+    assert (try { let _ = p.fewer(0.0)?; "" } catch { Problem { code, at, .. } => "$code $at" }) == "positive share"
+}
+
+test "fur: on the way into the distance no hair comes back, and none goes at once" {
+    // A camera that goes 2 % farther between two frames draws 2 % fewer hairs.
+    let share = 1.0f64
+    while share > 0.02 {
+        let next = share * 0.98
+        let most = 0.0f64
+        for i in 0u64..5000 {
+            let (a, b) = (widened(i, share), widened(i, next))
+            assert a > 0.0 || b == 0.0
+            most = std.f64.max(most, std.f64.abs(b * next - a * share))
+        }
+        // By a twentieth of a hair at most. Nearer to 1 they go sooner, for at 1 all of them have to be whole.
+        if share <= 0.5 { assert most < 0.05 } else if share < 0.8 { assert most < 0.2 }
+        share = next
+    }
+    // Any patch loses as many as the whole: of 50 neighbours half are left.
+    for from in [0u64, 777, 123456] {
+        let sum = 0.0f64
+        for i in from..from + 50 { sum += widened(i, 0.5) }
+        assert std.f64.abs(sum / 50.0 - 1.0) < 0.08
+    }
+}
+
+test "fur: fewer hairs along a curve go the way they went" {
+    let points = [0.0f32, 0.0, 0.0, 0.0, 0.05, 0.0, 0.02, 0.1, 0.0]
+    let sides = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    let p = Pelt.along(3, Curves { points: [0u32, 1, 2], first: [0u32], radius: [0.01f32, 0.01, 0.005], count: [2000.0f32, 0.0, 0.0] }, Coat {})?
+    let f = p.fewer(0.2)?
+    let (all, x) = (p.strands(points, sides, 0, 2000)?, f.pelt.strands(points, sides, 0, f.pelt.count())?)
+    assert std.f64.abs(covered(x, p.knots).0 / covered(all, p.knots).0 - 1.0) < 0.03
+    for i in 0..f.pelt.count() { for j in 0..p.knots { for k in 0u64..3 {
+        assert x[4 * (p.knots * i + j) + k] == all[4 * (p.knots * f.hairs[i].to_u64() + j) + k]
+    } } }
+}

@@ -193,6 +193,9 @@ pub struct FurDoc {
     pub tip: Option<str>
     /// 0.1 shines like silk and 0.6 is as dull as wool.
     pub roughness: f64 = 0.35
+    /// No hair is drawn thinner than this share of a pixel: from far away fewer hairs are drawn, each as much
+    /// wider, and the outline stays fluffy. 0 draws every hair at any distance.
+    pub min_px: f64 = 0.0
     /// There is only the hair. The surface shows where it grows, and is not drawn itself: a tail that
     /// is all plume, a card on which a mane was painted.
     pub only: bool = false

@@ -1,0 +1,52 @@
+/// Fewer and wider hairs for a surface that is far away. Hundreds of hairs in one pixel look like felt once
+/// the noise is taken away, and cost as much as they do close by.
+namespace fur
+
+/// Some of the hairs of a pelt, and which number each of them has there.
+pub struct Fewer { pub pelt: Pelt, pub hairs: Vec<u32> }
+
+/// Hairs about to go get thinner first, over this part of the way to the nearer end of the scale.
+const FADES: f64 = 0.25
+/// The golden section: after any number of hairs their ranks lie evenly between 0 and 1.
+const GOLDEN: f64 = 0.6180339887498949
+
+/// How wide hair `i` is drawn when `share` of the hairs are, compared with its own width. Its rank never
+/// changes, so a hair that is there for a share is there for every larger one. All widths together stay as
+/// they were, and they change little when the share does.
+fn widened(i: u64, share: f64) -> f64 {
+    if share >= 1.0 { return 1.0 }
+    let turn = (i + 1).to_f64() * GOLDEN
+    let rank = turn - std.f64.floor(turn)
+    let band = FADES * std.f64.min(share, 1.0 - share)
+    std.num.clamp(0.5 + 0.5 * (share - rank) / band, 0.0, 1.0) / share
+}
+
+/// About this share of the hairs, each as much wider. They grow where they grew and lie as they lay, and the
+/// locks stay the same. With 1 or more all hairs are there as they are.
+pub fn Pelt.fewer(p: Pelt, share: f64) -> Fewer fails { Problem } {
+    above(share, "share")?
+    let out = Fewer { pelt: Pelt { faces: p.faces.clone(), points: p.points, locks: p.locks.clone(), curves: p.curves.clone(), waves: p.waves, knots: p.knots }, hairs: [] }
+    for i in 0..p.count() {
+        let k = widened(i, share)
+        if !(k > 0.0) { continue }
+        out.hairs.push(i.to_u32())
+        if p.reeds.len() > 0 {
+            let r = p.reeds[i]
+            r.thick = (r.thick.to_f64() * k).to_f32()
+            out.pelt.reeds.push(r)
+        } else {
+            let r = p.roots[i]
+            r.thick = (r.thick.to_f64() * k).to_f32()
+            out.pelt.roots.push(r)
+        }
+    }
+    out
+}
+
+/// Mean thickness of the hairs at their roots, in metres, and 0 without any.
+pub fn Pelt.thick(p: Pelt) -> f64 {
+    let sum = 0.0f64
+    for r in p.roots { sum += r.thick.to_f64() }
+    for r in p.reeds { sum += r.thick.to_f64() }
+    if p.count() > 0 { sum / p.count().to_f64() } else { 0.0 }
+}
