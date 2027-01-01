@@ -15,6 +15,7 @@
 - 2026-12-31 · feat · [Побудова очниці та пасом за профілем](examples/animal/README.md) з експортом OBJ і MTL. [Задача №155](https://github.com/xliberty2008x/blood-engine/issues/155).
 - 2026-12-31 · feat · [Парні повіки на еліпсоїді](blink/README.md) і [приклад з анімованим GLB](examples/blink/README.md). [Задача №162](https://github.com/xliberty2008x/blood-engine/issues/162).
 
+- 2026-12-31 · fix · [Імпорт GLB](rigglb/README.md) зберігає нормалі цільових форм на сітці, підвішеній до суглоба, навіть за нерівномірного масштабу й віддзеркалення. [Задача №168](https://github.com/xliberty2008x/blood-engine/issues/168).
 - 2026-12-31 · fix · Кулі, що торкаються точно, розходяться після ковзного удару за кілька подій, а не зустрічаються в ту саму мить без кінця. Задача [#18](https://github.com/xliberty2008x/blood-engine/issues/18)
 - 2026-12-31 · feat · [Зісковзування наклейки](balls/cue.md#зісковзування-наклейки): за конусом тертя куля йде вбік і слабше. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
 - 2026-12-31 · feat · [Удар одним викликом](balls/web.md) для WebAssembly і C: масиви того, хто викликає, без окремого формату. [Задача №30](https://github.com/xliberty2008x/blood-engine/issues/30).

@@ -4,7 +4,7 @@ namespace rigglb
 /// A mesh that hangs on a joint, such as an eye, follows that joint alone.
 enum Seat { Skin, Joint { index: u64, m: [f32;12] } }
 
-priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, seat: Seat, at: str, mut model: Model) fails { Problem } {
+priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, seat: Seat, at: str, mut lengths: Vec<f32>, mut model: Model) fails { Problem } {
     let a=p.attributes
     if p.mode!=4 { fail issue("topology",at,"triangulate the mesh") }
     if a.more_joints is .Some(_) || a.more_weights is .Some(_) {
@@ -20,7 +20,7 @@ priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, seat: Seat
     if base+count>4294967296u64 { fail issue("index",at,"combined indices must fit in u32") }
     paint(doc,b,a,count,at,mut model)?
     if seat is .Joint { index, m } {
-        hang(b,points,normals,index,m,at,mut model)?
+        hang(b,points,normals,index,m,at,p.targets.len()>0,mut lengths,mut model)?
         return faces(doc,b,p,count,base,mirrored(m),at,mut model)?
     }
     let .Some(ids)=a.joints else { fail issue("attribute",at,"missing JOINTS_0") }
@@ -139,11 +139,20 @@ priv fn minor(m: [f32;12], r: u64, c: u64) -> f32 {
 
 priv fn mirrored(m: [f32;12]) -> bool { m[0]*minor(m,0,0)+m[1]*minor(m,0,1)+m[2]*minor(m,0,2)<0.0f32 }
 
+/// Cofactors with the sign of the determinant. This is the inverse transpose times a
+/// positive constant, which cancels when we divide by the transformed rest normal's length.
+fn normal_matrix(m: [f32;12]) -> [f32;9] {
+    let matrix=[0.0f32;9]
+    let side=if mirrored(m) {-1.0f32} else {1.0f32}
+    for r in 0u64..3 { for c in 0u64..3 { matrix[3*r+c]=side*minor(m,r,c) } }
+    matrix
+}
+
 /// Points of a hanging mesh, with the full weight on its joint. Normals take the cofactors of the
 /// matrix, so an uneven scale keeps them square to the surface.
-priv fn hang(b: [u8], points: Span, normals: Span, joint: u64, m: [f32;12], at: str, mut model: Model) fails { Problem } {
+priv fn hang(b: [u8], points: Span, normals: Span, joint: u64, m: [f32;12], at: str, morph: bool, mut lengths: Vec<f32>, mut model: Model) fails { Problem } {
     if joint.to_f32().to_u64()!=joint { fail issue("joint",at,"joint index loses precision in f32") }
-    let side=if mirrored(m) {-1.0f32} else {1.0f32}
+    let map=normal_matrix(m)
     for i in 0u64..points.count {
         for r in 0u64..3 {
             let x=m[4*r+3]
@@ -154,11 +163,13 @@ priv fn hang(b: [u8], points: Span, normals: Span, joint: u64, m: [f32;12], at: 
         let n=[0.0f32;3]
         let norm=0.0f32
         for r in 0u64..3 {
-            for c in 0u64..3 { n[r]+=side*minor(m,r,c)*normals.number(b,i,c) }
+            for c in 0u64..3 { n[r]+=map[3*r+c]*normals.number(b,i,c) }
             norm+=n[r]*n[r]
         }
         if !(norm>0.0f32 && std.f32.is_finite(norm)) { fail issue("normal","$at.NORMAL[$i]","expected a finite nonzero normal") }
-        for r in 0u64..3 { model.vertices.push(n[r]/std.f32.sqrt(norm)) }
+        let size=std.f32.sqrt(norm)
+        if morph { lengths.push(size) }
+        for r in 0u64..3 { model.vertices.push(n[r]/size) }
         for w in [1.0f32,0.0,0.0,0.0, joint.to_f32(),0.0,0.0,0.0] { model.vertices.push(w) }
     }
 }
@@ -250,11 +261,12 @@ fn geometry(doc: Document, bin: [u8], skin: u64, mut order: Order, mut model: Mo
         if id>=doc.meshes.len() { fail issue("mesh","nodes[$i].mesh","invalid mesh index") }
         let mesh=doc.meshes[id]
         if mesh.primitives.len()==0 { fail issue("mesh","meshes[$id]","no primitives") }
+        let lengths: Vec<f32>=[]
         let first=(model.surfaces.len(),model.vertices.len()/14,model.indices.len())
         for j in 0u64..mesh.primitives.len() {
             let p=mesh.primitives[j]
             let (vertex,index)=(model.vertices.len()/14,model.indices.len())
-            primitive(doc,bin,p,order,seat,"meshes[$id].primitives[$j]",mut model)?
+            primitive(doc,bin,p,order,seat,"meshes[$id].primitives[$j]",mut lengths,mut model)?
             let material=if p.material is .Some(k) {
                 if k>=doc.materials.len() { fail issue("material","meshes[$id].primitives[$j]","invalid material index") }
                 doc.materials[k].name.clone()
@@ -266,7 +278,7 @@ fn geometry(doc: Document, bin: [u8], skin: u64, mut order: Order, mut model: Mo
             })
         }
         order.shapes[i]=(model.shapes.len(),mesh.primitives[0].targets.len())
-        shapes(doc,bin,i,seat,first,mut model)?
+        shapes(doc,bin,i,seat,first,lengths,mut model)?
     }
     if model.indices.len()==0 { fail issue("mesh","skins[$skin]","no triangles reference the selected skin") }
 }
