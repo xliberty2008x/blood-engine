@@ -10,35 +10,50 @@ struct Hide {
     root: Vec<f32>
     tip: Vec<f32>
     look: bloodshot.Material3D
-    /// Thinnest that a hair may be drawn, in pixels, and how thick the hairs are, in metres.
+    /// Hairs are drawn at least so many pixels wide, but for that none gets thicker than `most` metres.
     min_px: f64 = 0.0
-    thick: f64 = 0.0
-    /// No hair is drawn thicker than this, however far it is.
     most: f64 = 0.0
 }
 
 /// A hair drawn thicker than this share of the length of the coat would look like a scale.
 const STOUT: f64 = 0.05
-/// Share of the hairs that is drawn however far away they are.
-const FEWEST: f64 = 0.001
-/// So many hairs of a part are always drawn, or all when it has no more: a share of a few could be none.
-const LEAST: f64 = 64.0
+/// A hair may be drawn so much of a pixel beside its true line.
+const OFF_LINE: f32 = 0.1
 
-/// What part of the hairs a camera needs, each drawn as much wider. Only the picture decides it, not the
-/// pictures before, and the nearest corner of the part counts: what is close keeps all its hairs.
-fn Hide.share(h: Hide, w: World, c: CameraDoc, high: u64) -> f64 {
-    if !(h.min_px > 0.0) { return 1.0 }
-    let b = Bounds.of(w.parts[h.part].mesh.positions)
-    let eye = vec3(c.eye) ?? bloodshot.v3(0.0, 0.0, 0.0)
-    let away = eye.sub(eye.max(b.lo).min(b.hi)).length().to_f64()
-    let pixel = 2.0 * away * std.f64.tan(c.fov_deg * std.f64.PI / 360.0) / high.to_f64()
-    let wide = std.f64.min(h.min_px * pixel, h.most)
-    if !(wide > h.thick) { return 1.0 }
-    std.f64.min(1.0, std.f64.max(h.thick / wide, std.f64.max(FEWEST, LEAST / h.pelt.count().to_f64())))
+/// Hairs of a whole scene at most. While it is not drawn one takes about 80 bytes.
+const HAIRS: u64 = 12000000
+/// Hairs of one picture at most, which take one or two kilobytes each. When it needs more, all are drawn wider.
+const DRAWN: u64 = 3000000
+
+/// From where a camera looks at hair, in a picture so many pixels wide and high.
+fn CameraDoc.view(c: CameraDoc, wide: u64, high: u64) -> fur.View {
+    let (lens, half) = (c.lens(), std.f64.tan(c.fov_deg * std.f64.PI / 360.0))
+    let (forward, _, up) = axes(lens)
+    fur.View { eye: solid(lens.eye), ahead: solid(forward).unit(), up: solid(up).unit(), wide: half * wide.to_f64() / high.to_f64(), high: half, pixel: 2.0 * half / high.to_f64() }
 }
 
-/// Hairs of a whole scene at most. One takes about three kilobytes while a frame is drawn.
-const HAIRS: u64 = 3000000
+/// The hairs of these hides that a picture needs, each where its part is now, drawn at least `least` pixels wide.
+/// When they are more than `room`, all are drawn wider, and when that does not help it fails. Returns the width that it took as well.
+fn World.seen(w: World, of: [u64], view: fur.View, least: f64, room: u64) -> (Vec<fur.Fewer>, f64) fails { bloodshot.Error } {
+    let (out, width): (Vec<fur.Fewer>, f64) = ([], least)
+    loop {
+        let all = 0u64
+        for k in of {
+            let h = w.hides[k]
+            let f = h.pelt.seen(numbers(w.parts[h.part].mesh.positions), fur.View { least: std.f64.max(h.min_px, width), most: h.most, ..view }) catch {
+                fur.Problem { message, .. } => fail bloodshot.err(bloodshot.ErrorKind.Verify, message)
+            }
+            all += f.hairs.len()
+            out.push(f)
+        }
+        if all <= room { break }
+        // Each has become as thick as the length of its coat lets it, and still they are too many.
+        if width > 1000.0 { fail bloodshot.err(bloodshot.ErrorKind.Verify, "$all hairs are in sight and the picture holds $room, but hair this short cannot be drawn wider; make it less dense, or draw a share of it with --hair") }
+        width = std.f64.max(0.05, 1.05 * width * all.to_f64() / room.to_f64())
+        out = []
+    }
+    (out, width)
+}
 
 /// A white coat in the shade is about as light as it gets after so many bounces.
 const ENOUGH: u64 = 16
@@ -73,6 +88,7 @@ fn FurDoc.check(f: FurDoc, at: str, mut r: Report) {
     check_range(mut r, "$at.gather", f.gather, 0.0, 1.0)
     check_range(mut r, "$at.roughness", f.roughness, 0.0, 1.0)
     check_range(mut r, "$at.min_px", f.min_px, 0.0, 1.0)
+    check_range(mut r, "$at.shade", f.shade, 0.0, 1.0)
     check_color(mut r, "$at.root", f.root)
     check_color(mut r, "$at.tip", f.tip)
     if f.layers.len() == 0 { r.error("bad_value", "$at.layers", "expected at least one kind of hair") }
@@ -89,7 +105,7 @@ fn FurDoc.check(f: FurDoc, at: str, mut r: Report) {
 }
 
 /// Points or directions as three numbers each.
-priv fn numbers(x: [bloodshot.V3]) -> Vec<f32> {
+fn numbers(x: [bloodshot.V3]) -> Vec<f32> {
     let out: Vec<f32> = Vec.with_capacity(3 * x.len())
     for p in x { out.push(p.x); out.push(p.y); out.push(p.z) }
     out
@@ -107,6 +123,10 @@ pub fn World.grow(mut w: World, d: SceneDoc, share: f64, mut r: Report) {
         let pelt = try { p.pelt(f.coat(share))? } catch {
             fur.Problem { code, message, .. } => { r.error(code, at, "${p.id}: $message"); continue }
         }
+        // Nobody sees the underside of a rug.
+        if p.mover is .Nothing && !p.is_curves() && w.under(i) is .Some(ground) {
+            let _ = pelt.uncovered(ground, numbers(p.mesh.positions), numbers(p.mesh.normals)) catch { _ => 0u64 }
+        }
         all += pelt.count()
         r.note("${p.id}.hairs", pelt.count().to_f64())
         if all > HAIRS { r.error("too_dense", at, "the scene has more than $HAIRS hairs; make the hair less dense and wider, or draw a share of it with --hair"); return }
@@ -117,10 +137,26 @@ pub fn World.grow(mut w: World, d: SceneDoc, share: f64, mut r: Report) {
         let ink = if p.hair.root.len() > 0 { none.clone() } else { w.ink(p, pelt) }
         let root = dyed(f.root, pelt, if p.hair.root.len() > 0 { p.hair.root } else { own }, ink)
         let tip = dyed(f.tip, pelt, if p.hair.tip.len() > 0 { p.hair.tip } else if p.hair.root.len() > 0 { p.hair.root } else { own }, if p.hair.tip.len() > 0 { none } else { ink })
-        let look = bloodshot.Material3D { fiber: true, roughness: f.roughness.to_f32() }
-        w.hides.push(Hide { part: i, thick: pelt.thick(), pelt, root, tip, look, min_px: f.min_px, most: STOUT * f.length_mm * 0.001 })
+        // The paint on the hairs is their whole colour. The material multiplies it, by 0.5 when nothing is said.
+        let shade = f.shade.to_f32()
+        let look = bloodshot.Material3D { fiber: true, albedo: bloodshot.v3(shade, shade, shade), roughness: f.roughness.to_f32() }
+        w.hides.push(Hide { part: i, pelt, root, tip, look, min_px: f.min_px, most: STOUT * f.length_mm * 0.001 })
     }
     if w.hides.len() > 0 && d.render.bounces is .Some(n) && n < ENOUGH { r.warn("few_bounces", "render.bounces", "after $n bounces light has not come through a pale coat yet, and it looks dark in the shade; leave bounces out") }
+}
+
+/// Everything that stands still around a part and lets no light through, if there is something.
+priv fn World.under(w: World, i: u64) -> Option<fur.Ground> {
+    let b = Bounds.of(w.parts[i].mesh.positions)
+    let far = contact.vec(0.01, 0.01, 0.01)
+    let things: Vec<f32> = []
+    for k in 0..w.parts.len() {
+        let p = w.parts[k]
+        let l = w.looks[p.look]
+        if k == i || !(p.mover is .Nothing) || !w.shows(p) || p.holed() || l.translucency > 0.0 || l.clear() > 0.0 { continue }
+        for x in p.corners((solid(b.lo).sub(far), solid(b.hi).add(far))) { things.push(x) }
+    }
+    fur.Ground.build(things)
 }
 
 /// Whether the part is only curves for hair to grow along, with no surface of its own.
@@ -234,36 +270,86 @@ fn World.stirs(w: World, room: (contact.V, contact.V)) -> bool {
     false
 }
 
-/// The hair of a part where the part is now, and the room in which a thing may make it lie differently. With
-/// a `share` below 1 fewer hairs cover as much.
-fn Hide.body(h: Hide, w: World, share: f64 = 1.0) -> (bloodshot.Mesh3D, Vec<bloodshot.Paint3D>, (contact.V, contact.V)) fails { bloodshot.Error } {
-    let some: Option<fur.Fewer> = if share < 1.0 {
-        try { Option.Some(h.pelt.fewer(share)?) } catch { fur.Problem { message, .. } => fail bloodshot.err(bloodshot.ErrorKind.Verify, message) }
-    } else { .None }
-    let (n, (strands, room)) = match some {
-        .Some(f) => (f.pelt.count(), h.strands(f.pelt, w)?)
-        .None => (h.pelt.count(), h.strands(h.pelt, w)?)
+/// So many hairs get their bodies at a time, so that what is only on the way to the tracer stays small.
+const AT_ONCE: u64 = 16384
+/// The three sides of a hair keep so far apart in the picture of its colours, in texels. The tracer sees from them
+/// which way the hair goes.
+const APART: f32 = 0.01
+
+/// Take away most of the hairs that nobody sees behind `cover`, and draw the rest as much wider. Returns the
+/// numbers of those that are left, and how far each may be drawn beside its true line.
+priv fn Hide.sift(h: Hide, f: fur.Fewer, cover: Cover, mut strands: Vec<f32>) -> (Vec<u32>, Vec<f32>) {
+    let (hairs, fine, step): (Vec<u32>, Vec<f32>, u64) = ([], [], 4 * h.pelt.knots)
+    for i in 0..f.hairs.len() {
+        let (from, to, wider) = (step * i, step * hairs.len(), 1.0f64)
+        // The tip is the first to be seen.
+        let j = h.pelt.knots
+        while j > 0 && cover.hides(contact.vec(strands[from + 4 * j - 4].to_f64(), strands[from + 4 * j - 3].to_f64(), strands[from + 4 * j - 2].to_f64())) { j -= 1 }
+        if j == 0 { wider = f.hidden(i) }
+        if !(wider > 0.0) { continue }
+        for k in 0..step { strands[to + k] = if k % 4 == 3 { (strands[from + k].to_f64() * wider).to_f32() } else { strands[from + k] } }
+        hairs.push(f.hairs[i])
+        if i < f.pixel.len() { fine.push(OFF_LINE * f.pixel[i]) }
     }
-    let t = fur.tubes(strands, h.pelt.knots)
-    let points = t.points.len() / 3
-    let mesh = bloodshot.Mesh3D {}
-    mesh.positions = Vec.with_capacity(points)
-    mesh.normals = Vec.with_capacity(points)
-    mesh.uvs = Vec.with_capacity(points)
-    let paint: Vec<bloodshot.Paint3D> = Vec.with_capacity(points)
-    let around = points / (n * h.pelt.knots)
-    for i in 0..points {
-        let at = bloodshot.v3(t.points[3 * i], t.points[3 * i + 1], t.points[3 * i + 2])
-        mesh.positions.push(at)
-        mesh.normals.push(bloodshot.v3(t.normals[3 * i], t.normals[3 * i + 1], t.normals[3 * i + 2]))
-        mesh.uvs.push(bloodshot.UV3D { u: t.uvs[2 * i], v: t.uvs[2 * i + 1] })
-        let hair = i / (h.pelt.knots * around)
-        let k = 3 * if some is .Some(f) { f.hairs[hair].to_u64() } else { hair }
-        let far = t.uvs[2 * i + 1]
-        let a = bloodshot.v3(h.root[k], h.root[k + 1], h.root[k + 2])
-        let b = bloodshot.v3(h.tip[k], h.tip[k + 1], h.tip[k + 2])
-        paint.push(bloodshot.Paint3D { tint: a.mul(1.0 - far).add(b.mul(far)), source: at })
+    strands.truncate(step * hairs.len())
+    (hairs, fine)
+}
+
+/// These hairs of a part where the part is now, without most of those that are hidden behind `cover`. Returns also
+/// the room in which a thing may make them lie differently, and how many they are.
+fn Hide.body(h: Hide, w: World, f: fur.Fewer, cover: Cover) -> (bloodshot.Mesh3D, (contact.V, contact.V), u64) fails { bloodshot.Error } {
+    let (strands, room) = h.strands(f.pelt, w)?
+    let (hairs, fine) = h.sift(f, cover, mut strands)
+    let n = hairs.len()
+    let (mesh, side, lots) = (bloodshot.Mesh3D {}, h.dyed(), (n + AT_ONCE - 1) / AT_ONCE)
+    for k in 0..lots {
+        let t = fur.tubes(strands, h.pelt.knots, hairs, fine, k * AT_ONCE, (k + 1) * AT_ONCE)
+        let (points, before) = (t.hair.len(), mesh.positions.len().to_u32())
+        if k == 0 {
+            // The others need about as much.
+            let all = points * lots * 21 / 20
+            mesh.positions.reserve(all)
+            mesh.normals.reserve(all)
+            mesh.uvs.reserve(all)
+            mesh.indices.reserve(t.faces.len() * lots * 21 / 20)
+        }
+        for i in 0..points {
+            mesh.positions.push(bloodshot.v3(t.points[3 * i], t.points[3 * i + 1], t.points[3 * i + 2]))
+            mesh.normals.push(bloodshot.v3(t.normals[3 * i], t.normals[3 * i + 1], t.normals[3 * i + 2]))
+            let (x, y) = texel(t.hair[i].to_u64(), side)
+            mesh.uvs.push(bloodshot.UV3D { u: x.to_f32() + 0.5 + APART * (t.uvs[2 * i] - 1.0 / 3.0), v: y.to_f32() + 0.5 + t.uvs[2 * i + 1] })
+        }
+        for q in t.faces { mesh.indices.push(before + q) }
     }
-    mesh.indices = move t.faces
-    (mesh, paint, room)
+    (mesh, room, n)
+}
+
+/// The picture of the colours has so many texels each way.
+fn Hide.dyed(h: Hide) -> u64 { 8 * std.f64.ceil(std.f64.sqrt(((h.pelt.count() + 31) / 32).to_f64())).to_u64() }
+
+/// The column of hair `i` in that picture and the row of its root, counted from below. Its tip is above it. Hairs
+/// that grow side by side are together there, for from far away the tracer mixes a few neighbours.
+priv fn texel(i: u64, side: u64) -> (u64, u64) {
+    let (block, k, across) = (i / 32, i % 32, side / 8)
+    (8 * (block % across) + k % 8, 8 * (block / across) + 2 * (k / 8))
+}
+
+/// What the hair looks like to the tracer. Its colours are a picture, two texels for each hair, the root and above
+/// it the tip: in the vertices they would take as much room as the hairs themselves, and go over in each frame.
+fn Hide.dye(h: Hide, mut g: bloodshot.Geometry3D) -> bloodshot.Material3D fails { bloodshot.Error } {
+    let side = h.dyed()
+    let rgba: Vec<u8> = Vec.filled(4 * side * side, 255u8)
+    for i in 0..h.pelt.count() {
+        let (x, y) = texel(i, side)
+        for k in 0u64..3 {
+            // Rows go down from the top.
+            let foot = 4 * (side * (side - 1 - y) + x) + k
+            rgba[foot] = srgb8(h.root[3 * i + k])
+            rgba[foot - 4 * side] = srgb8(h.tip[3 * i + k])
+        }
+    }
+    let look = h.look.clone()
+    look.albedo_map = g.image(side.to_u32(), side.to_u32(), rgba)?
+    look.uv_scale = 1.0 / side.to_f32()
+    look
 }

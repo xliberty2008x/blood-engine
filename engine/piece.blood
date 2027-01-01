@@ -20,6 +20,7 @@ pub struct PieceFile {
     pub bind: Vec<BindDoc> = []
     pub objects: Vec<ObjectDoc> = []
     pub woods: Vec<WoodsDoc> = []
+    pub bodies: Vec<BodyDoc> = []
     pub snow: Vec<SnowDoc> = []
     pub flurry: Vec<FlurryDoc> = []
     pub lights: Vec<LightDoc> = []
@@ -289,6 +290,22 @@ priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut 
         for c in w.area { area.push(if c.len() == 2 { [c[0] + f.at[0], c[1] + f.at[2]] } else { c.clone() }) }
         let stem: Vec<f64> = if w.stem.len() == 2 { [w.stem[0] + f.at[0], w.stem[1] + f.at[2]] } else { w.stem.clone() }
         d.woods.push(WoodsDoc { id: p.named(u.id, w.id), area, stem, y: w.y + f.at[1], bark: u.look(w.bark), needles: u.look(w.needles), snow: u.look(w.snow), ..w.clone() })
+    }
+    // What the scene says about the weight of a thing comes first.
+    for i in 0..p.bodies.len() {
+        let b = p.bodies[i]
+        origins.push(Origin { row: "bodies[${d.bodies.len()}]", from: "$file: bodies[$i]" })
+        // A name without a model is looked for in every model and among the objects. All that one row names stays
+        // one thing, so it stays one row.
+        let (model, node) = joint_of(b.node)
+        let whole = !b.node.contains("/")
+        let all: Vec<str> = if whole { ["${u.id}/${b.node}"] } else { [] }
+        for m in p.models {
+            if if whole { m.id != BODY } else { glob(model, m.id) } { all.push("${p.named(u.id, m.id)}/${if whole { b.node.clone() } else { node.clone() }}") }
+        }
+        if all.len() == 0 { all.push("${u.id}/${b.node}") }
+        let mass: Option<f64> = if b.mass_kg is .Some(x) { .Some(x * u.scale * u.scale * u.scale) } else { .None }
+        d.bodies.push(BodyDoc { node: std.text.join(all, "\n"), mass_kg: mass, depth_mm: b.depth_mm * u.scale, spread_mm: b.spread_mm * u.scale, ..b.clone() })
     }
     for i in 0..p.snow.len() {
         let s = p.snow[i]

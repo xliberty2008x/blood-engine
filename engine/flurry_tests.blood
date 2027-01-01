@@ -58,11 +58,17 @@ test "flurry: a moment of a scene looks the same whatever was asked before" {
     }
 }
 
-test "flurry: flakes do not stir the hair that they fall on" {
+test "flurry: flakes neither stir the hair that they fall on nor hide it" {
     provide { std.sys.Host } {
         let (w, _) = falling(r##""flurry":[{"id":"fall","material":"white","at":[0,-1,0],"size":[1,2,1]}]"##)?
         assert w.hides.len() == 1
         assert !w.stirs((solid(bloodshot.v3(-0.5, -0.5, -0.5)), solid(bloodshot.v3(0.5, 0.5, 0.5))))
+        // Big enough and so many that they would cover some pixel.
+        let (big, _) = falling(r##""flurry":[{"id":"fall","material":"white","at":[0,-0.5,0],"size":[1,2,1],"count":2000,"size_mm":60}]"##)?
+        let c = CameraDoc { id: "c", eye: [0.0, 0.4, 2.0], target: [0.0, 0.2, 0.0], focus_m: .None }
+        let cover = Cover.new(c.view(64, 64), 64, 64)
+        big.cover(mut cover, true)
+        for x in cover.near { assert x == 0.0 }
     }
 }
 

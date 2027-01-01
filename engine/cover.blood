@@ -1,0 +1,88 @@
+/// Places that nobody sees because something stands before them. Hair there only casts shadows and throws light, so
+/// few hairs are enough: on the far side of an animal, on a rug under a bed.
+namespace engine
+
+/// How near the nearest thing is in each pixel of a picture, among those that let no light through.
+struct Cover {
+    view: fur.View
+    right: contact.V
+    wide: u64
+    high: u64
+    /// One divided by the distance along the way to the middle of the picture, and 0 where there is nothing.
+    near: Vec<f32>
+}
+
+/// Nothing closer to the eye than this hides anything.
+const CLOSE: f64 = 0.001
+/// A place has to be so far behind a thing. Hair grows on the very surface.
+const BEHIND: f64 = 0.0005
+
+/// A picture in which nothing stands yet.
+fn Cover.new(view: fur.View, wide: u64, high: u64) -> Cover {
+    Cover { view, right: view.ahead.cross(view.up), wide, high, near: Vec.filled(wide * high, 0.0f32) }
+}
+
+/// Put a surface into the picture. Both of its sides hide what is behind them.
+fn Cover.add(mut c: Cover, m: bloodshot.Mesh3D) {
+    let (middle, zoom) = ((0.5 * c.wide.to_f64(), 0.5 * c.high.to_f64()), 1.0 / c.view.pixel)
+    let at: Vec<(f64, f64, f64)> = Vec.with_capacity(m.positions.len())
+    for p in m.positions {
+        let way = solid(p).sub(c.view.eye)
+        let deep = way.dot(c.view.ahead)
+        at.push(if deep > CLOSE { (middle.0 + zoom * way.dot(c.right) / deep, middle.1 - zoom * way.dot(c.view.up) / deep, 1.0 / deep) } else { (0.0, 0.0, 0.0) })
+    }
+    for t in 0..m.indices.len() / 3 {
+        let (p, q, r) = (at[m.indices[3 * t].to_u64()], at[m.indices[3 * t + 1].to_u64()], at[m.indices[3 * t + 2].to_u64()])
+        // A face that reaches behind the eye is left out.
+        if p.2 == 0.0 || q.2 == 0.0 || r.2 == 0.0 { continue }
+        let (left, over) = (std.f64.min(p.0, std.f64.min(q.0, r.0)), std.f64.min(p.1, std.f64.min(q.1, r.1)))
+        let (end, under) = (std.f64.max(p.0, std.f64.max(q.0, r.0)), std.f64.max(p.1, std.f64.max(q.1, r.1)))
+        let (x0, x1) = pixels(left, end, c.wide)
+        let (y0, y1) = pixels(over, under, c.high)
+        if x0 >= x1 || y0 >= y1 { continue }
+        let whole = (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+        if whole == 0.0 { continue }
+        for y in y0..y1 {
+            let v = y.to_f64() + 0.5
+            for x in x0..x1 {
+                let u = x.to_f64() + 0.5
+                let b = ((u - p.0) * (r.1 - p.1) - (v - p.1) * (r.0 - p.0)) / whole
+                let a = ((q.0 - p.0) * (v - p.1) - (q.1 - p.1) * (u - p.0)) / whole
+                if !(a >= 0.0 && b >= 0.0 && a + b <= 1.0) { continue }
+                let close = (p.2 + b * (q.2 - p.2) + a * (r.2 - p.2)).to_f32()
+                let k = y * c.wide + x
+                if close > c.near[k] { c.near[k] = close }
+            }
+        }
+    }
+}
+
+/// The pixels whose middles lie between two places, in a row of so many.
+priv fn pixels(from: f64, to: f64, count: u64) -> (u64, u64) {
+    let (lo, hi, most) = (std.f64.ceil(from - 0.5), std.f64.floor(to - 0.5) + 1.0, count.to_f64())
+    if !(hi > 0.0 && lo < most) { return (0, 0) }
+    (std.f64.max(0.0, lo).to_u64(), std.f64.min(most, hi).to_u64())
+}
+
+/// Is something before this place, and also before everything less than a pixel around it?
+fn Cover.hides(c: Cover, at: contact.V) -> bool {
+    let way = at.sub(c.view.eye)
+    let deep = way.dot(c.view.ahead)
+    if !(deep > CLOSE + BEHIND) { return false }
+    let x = 0.5 * c.wide.to_f64() + way.dot(c.right) / (deep * c.view.pixel)
+    let y = 0.5 * c.high.to_f64() - way.dot(c.view.up) / (deep * c.view.pixel)
+    if !(x >= 1.0 && y >= 1.0 && x < c.wide.to_f64() - 1.0 && y < c.high.to_f64() - 1.0) { return false }
+    let (i, j, limit) = (x.to_u64(), y.to_u64(), (1.0 / (deep - BEHIND)).to_f32())
+    for v in j - 1..j + 2 { for u in i - 1..i + 2 { if !(c.near[v * c.wide + u] > limit) { return false } } }
+    true
+}
+
+/// Put everything into the picture that lets no light through: what stands still, or what moves. Flakes in the air
+/// are left out: what is behind them now is seen a moment later, and its hair would flicker.
+fn World.cover(w: World, mut c: Cover, moving: bool) {
+    for p in w.parts {
+        let l = w.looks[p.look]
+        if moving == (p.mover is .Nothing) || p.mover is .Flurry || !w.shows(p) || p.holed() || l.translucency > 0.0 || l.clear() > 0.0 { continue }
+        c.add(p.mesh)
+    }
+}

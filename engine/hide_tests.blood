@@ -69,10 +69,10 @@ test "engine: hair breaks the outline of a ball, is as long as asked, and withou
         // way out: farther than the ball, and not as far as the hairs reach.
         assert (hi - lo) * mm > 1.0
         assert mean * mm > 51.5 && mean * mm < 56.0
-        let (mesh, _, _) = w.hides[0].body(w)?
-        let (sum, knots) = (0.0f64, w.hides[0].pelt.knots)
+        let (mesh, _) = w.hides[0].whole(w)?
+        let (sum, step) = (0.0f64, w.hides[0].step())
         for i in 0..w.hides[0].pelt.count() {
-            for j in 1..knots { sum += mesh.positions[3 * (knots * i + j)].sub(mesh.positions[3 * (knots * i + j - 1)]).length().to_f64() }
+            for j in 1..w.hides[0].pelt.knots { sum += mesh.positions[step * i + 3 * j].sub(mesh.positions[step * i + 3 * (j - 1)]).length().to_f64() }
         }
         assert std.f64.abs(sum / w.hides[0].pelt.count().to_f64() - 0.006) < 0.0002
         // The same picture once more.
@@ -94,9 +94,9 @@ test "engine: a share of the hairs is drawn wider, and covers as much" {
         let (a, b) = (all.hides[0].pelt.count().to_f64(), few.hides[0].pelt.count().to_f64())
         assert std.f64.abs(b / a - 0.25) < 0.001
         for (w, thick) in [(all, 0.00008f32), (few, 0.00032f32)] {
-            let (mesh, _, _) = w.hides[0].body(w)?
-            // Three points around the root, 120 degrees apart.
-            assert std.f32.abs(mesh.positions[0].sub(mesh.positions[1]).length() - thick * 0.8660254) < 0.0000004
+            let (mesh, _) = w.hides[0].whole(w)?
+            // Three points around the root, 120 degrees apart. What the tip lacks is given to the whole hair.
+            assert std.f32.abs(mesh.positions[0].sub(mesh.positions[1]).length() - 1.0127 * thick * 0.8660254) < 0.001 * thick
         }
     }
 }
@@ -121,35 +121,48 @@ test "engine: a model brings its own hair, and that goes where the skeleton take
         let (_, w, r) = haired_puppet(dir, r##","play":[{"clip":"turn","loop":false}]"##, same, "")?
         for f in r.findings { if f.level == .Error { assert f.message == "" } }
         assert r.ok && w.hides.len() == 1
-        let (part, n, knots) = (w.hides[0].part, w.hides[0].pelt.count(), w.hides[0].pelt.knots)
+        let (part, n, step) = (w.hides[0].part, w.hides[0].pelt.count(), w.hides[0].step())
         assert w.parts[part].id == "p/body/fur"
         // A box of 8 x 14 x 10 cm has 664 square centimetres.
         assert std.f64.abs(n.to_f64() - 6640.0) < 3.0
-        let (was, paint, _) = w.hides[0].body(w)?
-        let last = 3 * (knots - 1)
+        let (was, _) = w.hides[0].whole(w)?
+        let last = step - 1
+        // Each point finds its own hair in the picture of the colours, in a row from the bottom and a column.
+        let g = bloodshot.Geometry3D {}
+        let look = w.hides[0].dye(mut g)?
+        let side = g.maps[0].to_u64()
+        assert look.fiber && look.albedo_map.index == 1 && look.uv_scale == 1.0 / side.to_f32() && side * side >= 2 * n && side * side < 2 * n + 16 * side
         for i in 0..n {
-            let at = 3 * knots * i
+            let at = step * i
             assert std.f32.abs(was.positions[at + last].sub(was.positions[at]).length() - 0.01) < 0.0002
-            assert std.f32.abs(paint[at].tint.x - 0.2) < 0.000001 && std.f32.abs(paint[at + last].tint.x - 0.8) < 0.000001
+            for (k, red) in [(at, 0.2f32), (at + last, 0.8)] {
+                assert std.f32.abs(w.hides[0].told(side, was.uvs[k]).x - red) < 0.000001
+                let texel = g.maps[2 + side * (side - 1 - was.uvs[k].v.to_u64()) + was.uvs[k].u.to_u64()]
+                assert (texel & 255u32).to_u8() == srgb8(red)
+            }
         }
         // Half a second later it has turned to its left and leans over. Each hair is as long as it was, and
         // grows out of the same place of the body.
         w.pose(0.5)
-        let (now, _, _) = w.hides[0].body(w)?
+        let (now, _) = w.hides[0].whole(w)?
         let a = w.parts[part].home.positions.clone()
         let b = w.parts[part].mesh.positions.clone()
         assert a[0].sub(b[0]).length() > 0.02
         for i in 0..n {
-            let at = 3 * knots * i
+            let at = step * i
             assert std.f32.abs(now.positions[at + last].sub(now.positions[at]).length() - was.positions[at + last].sub(was.positions[at]).length()) < 0.000002
             for k in [0u64, 7, 12] { assert std.f32.abs(now.positions[at].sub(b[k]).length() - was.positions[at].sub(a[k]).length()) < 0.000002 }
         }
         // Twice as large: twice as long and as many as before. The scene's colours win over the file's.
         let (_, large, r) = haired_puppet(dir, ",\"scale\":2", same.replace("\"length_mm\"", "\"root\":\"#ffffff\",\"length_mm\""), "")?
         assert r.ok && std.f64.abs(large.hides[0].pelt.count().to_f64() - 6640.0) < 3.0
-        let (body, paint, _) = large.hides[0].body(large)?
+        let (body, _) = large.hides[0].whole(large)?
         assert std.f32.abs(body.positions[last].sub(body.positions[0]).length() - 0.02) < 0.0004
-        assert paint[0].tint.x == WHITEST && std.f32.abs(paint[last].tint.x - 0.8) < 0.000001
+        assert large.hides[0].root[0] == WHITEST && std.f32.abs(large.hides[0].tip[0] - 0.8) < 0.000001
+        // Nothing takes light away from these colours unless the scene asks for it.
+        assert large.hides[0].look.albedo.x == 1.0
+        let (_, dim, r) = haired_puppet(dir, "", same.replace("\"length_mm\"", "\"shade\":0.5,\"length_mm\""), "")?
+        assert r.ok && dim.hides[0].look.albedo.x == 0.5 && dim.hides[0].look.albedo.y == 0.5 && dim.hides[0].look.albedo.z == 0.5
     }
 }
 
@@ -161,24 +174,26 @@ test "engine: hair goes along the curves of a model, and turns with the joint th
         let (d, w, r) = haired_puppet(dir, r##","play":[{"clip":"wave","loop":false}]"##, even, "", "p/body/whiskers")?
         let .Some(d) = d else { assert false; return }
         assert r.ok && !r.has("no_fur") && w.hides.len() == 1
-        let (n, knots) = (w.hides[0].pelt.count(), w.hides[0].pelt.knots)
+        let (n, knots, step) = (w.hides[0].pelt.count(), w.hides[0].pelt.knots, w.hides[0].step())
+        let side = w.hides[0].dyed()
         assert w.parts[w.hides[0].part].id == "p/body/whiskers" && n == 100 && knots == 4
         // The hand at (0, 0.15, 0.05) turns from ahead to downward: `far` along the curve and `aside` from it.
         for (t, along, out) in [(0.0f64, bloodshot.v3(0.0, 0.0, 1.0), bloodshot.v3(0.0, 1.0, 0.0)), (1.0, bloodshot.v3(0.0, -1.0, 0.0), bloodshot.v3(0.0, 0.0, 1.0))] {
             w.pose(t)
-            let (mesh, paint, _) = w.hides[0].body(w)?
+            let (mesh, _) = w.hides[0].whole(w)?
             let (widest, sides) = (0.0f32, 0u64)
             for i in 0..n { for j in 0..knots {
-                let k = 3 * (knots * i + j)
-                let at = mesh.positions[k].add(mesh.positions[k + 1]).add(mesh.positions[k + 2]).mul(1.0 / 3.0).sub(bloodshot.v3(if i < 50 { -0.01 } else { 0.01 }, 0.15, 0.05))
+                let k = step * i + 3 * j
+                let middle = if j + 1 == knots { mesh.positions[k] } else { mesh.positions[k].add(mesh.positions[k + 1]).add(mesh.positions[k + 2]).mul(1.0 / 3.0) }
+                let at = middle.sub(bloodshot.v3(if i < 50 { -0.01 } else { 0.01 }, 0.15, 0.05))
                 let far = at.dot(along)
                 assert std.f32.abs(far - 0.02f32 * j.to_f32()) < 0.00001
                 let aside = at.sub(along.mul(far))
                 assert aside.length() <= 0.002f32 + far / 15.0f32 + 0.00001
                 widest = std.f32.max(widest, aside.length())
                 if j == 0 && aside.dot(out) > 0.0 { sides += 1 }
-                if j == 0 { assert std.f32.abs(paint[k].tint.x - 0.1) < 0.000001 }
-                if j + 1 == knots { assert std.f32.abs(paint[k].tint.x - 0.9) < 0.000001 }
+                if j == 0 { assert std.f32.abs(w.hides[0].told(side, mesh.uvs[k]).x - 0.1) < 0.000001 }
+                if j + 1 == knots { assert std.f32.abs(w.hides[0].told(side, mesh.uvs[k]).x - 0.9) < 0.000001 }
             } }
             assert widest > 0.004 && sides > 30 && sides < 70
         }
@@ -193,7 +208,7 @@ test "engine: hair goes along the curves of a model, and turns with the joint th
         // Twice as large, and with a material that has no hair.
         let (_, large, r) = haired_puppet(dir, ",\"scale\":2", even, "", "p/body/whiskers")?
         assert r.ok && large.hides[0].pelt.count() == 100
-        let (mesh, _, _) = large.hides[0].body(large)?
+        let (mesh, _) = large.hides[0].whole(large)?
         assert std.f32.abs(mesh.positions[3 * (knots - 1)].z - mesh.positions[0].z - 0.12) < 0.0002
         let (_, bald, r) = haired_puppet(dir, "", even, "")?
         assert r.ok && r.has("no_fur") && bald.hides.len() == 1
@@ -204,13 +219,17 @@ test "engine: hair alone leaves no surface behind, and the package says what it 
     provide { bloodshot.FilmHost } {
         let dir = folder("hair_only")
         defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
         let two = r##"BALL,{"id":"cube","shape":{"kind":"box","size":[0.05,0.05,0.05]},"at":[0.2,0,0],"material":"plain"}"##.replace("BALL", BALL)
         for (only, balls) in [("", 1u64), (",\"only\":true", 0u64)] {
             let (d, w, r) = haired(scene_of("{\"length_mm\":4,\"per_cm2\":1ONLY}".replace("ONLY", only), two), dir, 1.0)?
             let .Some(d) = d else { assert false; return }
             assert r.ok && w.hides.len() == 1
-            // The cube, the wall and the hair, and the ball if it is not only hair.
-            assert Stage.new(w, d, FrameOptions { samples: 1 })?.scene.rig.draws.len() == 3 + balls
+            // The cube and the wall, and the ball if it is not only hair. The hair is laid for each picture.
+            let stage = Stage.new(w, d, FrameOptions { samples: 1 })?
+            assert stage.scene.rig.draws.len() == 2 + balls
+            stage.shoot(w, d, d.cameras[0], std.path.join(dir, "one.png"))?
+            assert stage.scene.rig.draws.len() == 3 + balls
             w.export(d, dir, mut r)?
             assert r.has("roblox_lossy") && r.ok
             let package = std.json.decode<PackageDoc>(std.sys.Fs.read_text(std.path.join(dir, "package.json"))?)?
@@ -242,6 +261,29 @@ test "engine: wrong hair is named with its place" {
     }
 }
 
+/// So many points has a hair of which nothing is left out: three around each of its own, and two at the tip.
+fn Hide.step(h: Hide) -> u64 { 3 * h.pelt.knots - 1 }
+
+/// All hairs with all their points.
+fn Hide.whole(h: Hide, w: World) -> (bloodshot.Mesh3D, (contact.V, contact.V)) fails { bloodshot.Error } {
+    let (mesh, room, _) = h.body(w, h.some(1.0)?, nothing())?
+    (mesh, room)
+}
+/// A picture in which nothing hides anything.
+fn nothing() -> Cover { Cover.new(CameraDoc { id: "any", eye: [0.0, 0.0, 1.0], target: [0.0, 0.0, 0.0], focus_m: .None }.view(16, 16), 16, 16) }
+priv fn Hide.some(h: Hide, share: f64) -> fur.Fewer fails { bloodshot.Error } {
+    h.pelt.fewer(share) catch { fur.Problem { message, .. } => fail bloodshot.err(bloodshot.ErrorKind.Verify, message) }
+}
+
+/// The colour that a point of the mesh finds in the picture of the colours.
+fn Hide.told(h: Hide, side: u64, uv: bloodshot.UV3D) -> bloodshot.V3 {
+    let (x, y) = (uv.u.to_u64(), (uv.v - 0.5).to_u64() / 2)
+    // Blocks of eight by eight texels with 32 hairs in each.
+    let i = 3 * (32 * (y / 4 * (side / 8) + x / 8) + 8 * (y % 4) + x % 8)
+    let far = uv.v - 0.5 - (2 * y).to_f32()
+    bloodshot.v3(h.root[i], h.root[i + 1], h.root[i + 2]).mul(1.0 - far).add(bloodshot.v3(h.tip[i], h.tip[i + 1], h.tip[i + 2]).mul(far))
+}
+
 /// The height of its lowest point.
 priv fn tips_low(m: bloodshot.Mesh3D) -> f32 {
     let y = m.positions[0].y
@@ -262,8 +304,8 @@ test "engine: hair lies on the floor and makes way for what comes by" {
         let .Some(d) = d else { assert false; return }
         assert r.ok && w.hides.len() == 1
         let (_, alone, _) = haired(scene_of(coat, BALL), dir, 1.0)?
-        let (free, _, _) = alone.hides[0].body(alone)?
-        let (laid, _, _) = w.hides[0].body(w)?
+        let (free, _) = alone.hides[0].whole(alone)?
+        let (laid, _) = w.hides[0].whole(w)?
         // Where the ball touches the floor the roots stay, and half of their thickness is below it.
         assert tips_low(free) < -0.06 && tips_low(laid) > -0.0501
         let stage = Stage.new(w, d, FrameOptions { samples: 1 })?
@@ -271,7 +313,7 @@ test "engine: hair lies on the floor and makes way for what comes by" {
         let path = std.path.join(dir, "one.png")
         for t in [0.0f64, 1.0, 2.0] {
             w.pose(t)
-            let (now, _, _) = w.hides[0].body(w)?
+            let (now, _) = w.hides[0].whole(w)?
             for i in 0..now.positions.len() {
                 let p = now.positions[i]
                 // No hair is in the box by more than half of its thickness.
@@ -286,6 +328,12 @@ test "engine: hair lies on the floor and makes way for what comes by" {
         }
         assert shots[0] == shots[2] && shots[0] != shots[1]
     }
+}
+
+/// The hairs of the first part that a square picture needs.
+priv fn World.drawn(w: World, c: CameraDoc, high: u64) -> fur.Fewer fails { bloodshot.Error } {
+    let (f, _) = w.seen([0u64], c.view(high, high), 0.0, std.u64.MAX)?
+    f[0].clone()
 }
 
 /// The camera of the scene, `z` metres away.
@@ -304,19 +352,43 @@ test "engine: far away fewer and wider hairs are drawn, close by all of them, an
         let (d, w, r) = haired(scene_of(coat, BALL), dir, 1.0)?
         assert r.ok
         let .Some(d) = d else { assert false; return }
-        let h = w.hides[0]
-        // 0.4 of a pixel at the nearest point of the ball, 9 degrees and 200 pixels high.
-        let wide = 0.4 * 2.0 * 0.85 * std.f64.tan(4.5 * std.f64.PI / 180.0) / 200.0
-        assert std.f64.abs(h.share(w, seen(d, 0.9), 200) - 0.00006 / wide) < 0.0001
-        // Close by every hair is there. Very far away none is thicker than a twentieth of its length.
-        assert h.share(w, seen(d, 0.15), 200) == 1.0 && h.share(w, seen(d, 0.0), 200) == 1.0
-        assert std.f64.abs(h.share(w, seen(d, 900.0), 200) - 0.06) < 0.0001
+        let all = w.hides[0].pelt.count().to_f64()
+        // 0.4 of a pixel, 9 degrees and 200 pixels high, at the near side of the ball and at the far side.
+        let pixel = 2.0 * std.f64.tan(4.5 * std.f64.PI / 180.0) / 200.0
+        let few = w.drawn(seen(d, 0.9), 200)?
+        // Those on their way out are there too, a quarter more at most.
+        assert few.hairs.len().to_f64() / all > 0.00006 / (0.4 * 0.95 * pixel) && few.hairs.len().to_f64() / all < 1.25 * 0.00006 / (0.4 * 0.85 * pixel)
+        for i in 0..few.hairs.len() {
+            assert few.pixel[i].to_f64() >= 0.85 * pixel && few.pixel[i].to_f64() <= 0.95 * pixel
+            assert few.pelt.roots[i].thick.to_f64() <= 0.40001 * few.pixel[i].to_f64()
+        }
+        // Close by every hair in the picture is there, as it is, and beside the picture a part of them.
+        let (near, v) = (w.drawn(seen(d, 0.1), 200)?, seen(d, 0.1).view(200, 200))
+        let inside: Vec<u64> = []
+        for p in [w.hides[0].pelt.clone(), near.pelt.clone()] {
+            let n = 0u64
+            for r in p.roots {
+                let way = p.root(r, numbers(w.parts[w.hides[0].part].mesh.positions)).sub(v.eye)
+                let deep = way.dot(v.ahead)
+                if std.f64.abs(way.dot(v.up)) < v.high * deep && std.f64.abs(way.dot(v.ahead.cross(v.up))) < v.wide * deep { n += 1; assert r.thick == 0.00006 }
+            }
+            inside.push(n)
+        }
+        assert inside[0] > 50 && inside[0] == inside[1] && near.hairs.len().to_f64() < 0.3 * all
+        // Very far away none is thicker than a twentieth of its length.
+        let dot = w.drawn(seen(d, 900.0), 200)?
+        assert std.f64.abs(dot.hairs.len().to_f64() / all / 0.06 - 1.25) < 0.02
+        for r in dot.pelt.roots { assert r.thick < 0.0010001 }
         // As many pixels again for the same view: half as wide.
-        assert std.f64.abs(h.share(w, seen(d, 0.9), 400) / h.share(w, seen(d, 0.9), 200) - 2.0) < 0.0001
-        // They keep their colours and places.
-        let (all, _, _) = h.body(w)?
-        let (few, _, _) = h.body(w, 0.25)?
-        assert few.positions.len() > all.positions.len() / 5 && few.positions.len() < all.positions.len() / 3
+        assert std.f64.abs(w.drawn(seen(d, 0.9), 400)?.hairs.len().to_f64() / few.hairs.len().to_f64() - 2.0) < 0.05
+        // When there is no room for so many, all are drawn wider.
+        let (some, width) = w.seen([0u64], seen(d, 0.9).view(200, 200), 0.0, few.hairs.len() / 3)?
+        assert width > 1.0 && some[0].hairs.len() <= few.hairs.len() / 3 && some[0].hairs.len() > few.hairs.len() / 5
+        // No hair gets so wide that it looks like a scale. What is still too much is refused and not drawn.
+        let refused = false
+        let none: Vec<fur.Fewer> = []
+        let _ = w.seen([0u64], seen(d, 0.9).view(200, 200), 0.0, 20) catch { _ => { refused = true; (none, 0.0f64) } }
+        assert refused
         // A camera that comes closer finds the hair that it would find alone.
         let stage = Stage.new(w, d, FrameOptions { samples: 1 })?
         let path = std.path.join(dir, "far.png")
@@ -342,11 +414,79 @@ test "engine: a few hairs far away are all drawn, and a small tuft never goes ba
             let .Some(d) = d else { assert false; return }
             let c = seen(d, 6.0)
             c.fov_deg = 40.0
-            let (mesh, _, _) = w.hides[0].body(w, w.hides[0].share(w, c, 128))?
-            let hairs = mesh.positions.len() / (3 * w.hides[0].pelt.knots)
-            assert hairs >= least && hairs <= w.hides[0].pelt.count()
+            let few = w.drawn(c, 128)?
+            assert few.hairs.len() >= least && few.hairs.len() <= w.hides[0].pelt.count()
+            let (mesh, _, hairs) = w.hides[0].body(w, few, nothing())?
+            assert hairs == few.hairs.len() && mesh.positions.len() >= 5 * hairs
             d.cameras[0] = c
             assert w.shoot(d, Trial { scene: "", samples: 1 }, "tuft")?.len() > 0
         }
+    }
+}
+
+test "engine: between two frames the hair that moved is let go, and each picture is the one drawn alone" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("let_go")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let small = r##"{"id":"runs","shape":{"kind":"sphere","radius":0.02},"material":"plush"},{"id":"stays","shape":{"kind":"sphere","radius":0.01},"at":[0,-0.05,0],"material":"plush"}"##
+        let moves = r##""moves":[{"id":"runs","keys":[{"t":0,"at":[-0.03,0,0]},{"t":1,"at":[0.03,0,0]}]},{"id":"front","keys":[{"t":0.5,"at":[0,0,0.9]},{"t":1,"at":[0,0.02,0.8]}]}],"lights""##
+        let (d, w, r) = haired(scene_of(r##"{"length_mm":10,"per_cm2":40,"min_px":0,"layers":[{"width_um":100}]}"##, small).replace("\"lights\"", moves), dir, 1.0)?
+        let .Some(d) = d else { assert false; return }
+        assert r.ok && w.hides.len() == 2
+        let (film, alone) = (std.path.join(dir, "film.png"), std.path.join(dir, "alone.png"))
+        let stage = Stage.new(w, d, FrameOptions { samples: 2 })?
+        let laid: Vec<u64> = []
+        let first: Vec<u8> = []
+        for t in [0.0f64, 0.5, 1.0] {
+            w.pose(t)
+            let now = w.motion.freeze(d, t)
+            if t > 0.0 {
+                let before = stage.scene.geometry.vertices.len()
+                stage.let_go(w, now.cameras[0], 0)?
+                laid.push(before - stage.scene.geometry.vertices.len())
+            }
+            stage.shoot(w, now, now.cameras[0], film)?
+            w.render(now, now.cameras[0], FrameOptions { samples: 2 }, alone)?
+            let picture = std.sys.Fs.read(film)?
+            assert picture == std.sys.Fs.read(alone)? && picture != first
+            first = picture
+        }
+        // The hair of the one that stays is kept until the camera moves.
+        assert laid[0] > 0 && laid[1] > laid[0]
+        // Too little to be worth it: the picture is the same, only later forgotten.
+        stage.let_go(w, d.cameras[0], stage.scene.geometry.vertices.len())?
+        stage.shoot(w, w.motion.freeze(d, 1.0), w.motion.freeze(d, 1.0).cameras[0], film)?
+        assert std.sys.Fs.read(film)? == first
+        // Every hair was in sight, and there was room for all of them.
+        let told = Report.new("film")
+        stage.tell("front", mut told)
+        assert told.measures.len() == 1 && told.measures[0].name == "front.hairs" && told.findings.len() == 0
+        assert told.measures[0].value == (w.hides[0].pelt.count() + w.hides[1].pelt.count()).to_f64()
+        stage.forced = 0.2
+        stage.tell("front", mut told)
+        assert told.measures.len() == 1 && told.has("coarse_hair")
+    }
+}
+
+test "engine: no hair grows where a thing lies on the floor" {
+    provide { bloodshot.FilmHost } {
+        let coat = r##"{"length_mm":5,"per_cm2":20,"layers":[{"width_um":100}]}"##
+        let rug = r##"{"id":"rug","shape":{"kind":"box","size":[0.3,0.01,0.2]},"material":"plush"}"##
+        let floor = r##",{"id":"floor","shape":{"kind":"box","size":[WIDE,0.02,DEEP]},"at":[0,AT,0],"material":"plain"}"##
+        let counts: Vec<f64> = []
+        for (wide, deep, at) in [("1", "1", ""), ("1", "1", "-0.015"), ("0.2", "0.1", "-0.015"), ("1", "1", "-0.025")] {
+            let under = if at.len() > 0 { floor.replace("WIDE", wide).replace("DEEP", deep).replace("AT", at) } else { "" }
+            let (_, w, r) = haired(scene_of(coat, "$rug$under"), ".", 1.0)?
+            assert r.ok
+            counts.push(w.hides[0].pelt.count().to_f64())
+        }
+        // The underside is 600 of 1300 square centimetres, and nothing of it can be seen.
+        assert std.f64.abs(counts[0] - counts[1] - 600.0 * 20.0) < 2.0
+        // On a small table it is hidden in the middle, but not near the edge.
+        let gone = (counts[0] - counts[2]) / 20.0
+        assert gone > 80.0 && gone < 200.0
+        // A centimetre over the floor something can be seen of it.
+        assert counts[3] == counts[0]
     }
 }
