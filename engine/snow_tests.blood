@@ -226,6 +226,80 @@ test "snow: a ball sinks until the snow carries it, and a rest is good only for 
     }
 }
 
+priv const DEEP: str = r##""snow":[{"id":"ground","material":"white","depth":0.1,"size":[2.4,2.4],"cell_mm":20,"far":10,"swell":0,"crumbs":0}]"##
+
+test "snow: a plank on a buried stump stays on its edge and leans into the snow" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (w, r) = sunk("$DEEP,${r##""objects":[{"id":"stump","shape":{"kind":"box","size":[0.2,0.3,0.2]},"at":[0,0.15,0],"material":"wood"},
+{"id":"plank","shape":{"kind":"box","size":[0.8,0.03,0.12]},"at":[0.25,0.32,0],"material":"wood"}],
+"bodies":[{"node":"stump","kind":"fixed"},{"node":"plank","kind":"rigid","mass_kg":30}]"##}")?
+        assert r.ok
+        let m = w.parts[w.at_name("plank")].mesh
+        let b = Bounds.of(m.positions)
+        // One end is in the snow, the other one higher than the stump.
+        assert b.lo.y < 0.08 && b.lo.y > -0.005 && b.hi.y > 0.3
+        // Nothing of its underside is in the stump: over the edge of it the plank is as high as the stump.
+        for t in 0..m.indices.len() / 3 {
+            let (p, q, o) = (m.positions[m.indices[3 * t].to_u64()], m.positions[m.indices[3 * t + 1].to_u64()], m.positions[m.indices[3 * t + 2].to_u64()])
+            let n = q.sub(p).cross(o.sub(p)).unit()
+            if n.y > -0.8 { continue }
+            let y = p.y - (n.x * (0.1 - p.x) - n.z * p.z) / n.y
+            assert y > 0.297 && y < 0.305
+        }
+    }
+}
+
+test "snow: a stone under the snow bears what sinks down to it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (w, r) = sunk("$DEEP,${r##""objects":[{"id":"stone","shape":{"kind":"box","size":[0.4,0.08,0.4]},"at":[0,0.04,0],"material":"wood"},
+{"id":"block","shape":{"kind":"box","size":[0.1,0.3,0.1]},"at":[0,0.25,0],"material":"wood"}],
+"bodies":[{"node":"block","kind":"rigid","mass_kg":20}]"##}")?
+        assert r.ok
+        assert std.f32.abs(Bounds.of(w.parts[w.at_name("block")].mesh.positions).lo.y - 0.08) < 0.001
+    }
+}
+
+test "snow: a plank from a block to the snow rests on the block where that has sunk to" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (w, _) = sunk("$DEEP,${r##""objects":[{"id":"block","shape":{"kind":"box","size":[0.1,0.2,0.1]},"at":[0,0.1,0],"material":"wood"},
+{"id":"plank","shape":{"kind":"box","size":[0.8,0.02,0.1]},"at":[0.25,0.21,0],"material":"wood"}],
+"bodies":[{"node":"block","kind":"rigid","mass_kg":20},{"node":"plank","kind":"rigid","mass_kg":1}]"##}")?
+        let block = Bounds.of(w.parts[w.at_name("block")].mesh.positions)
+        let plank = Bounds.of(w.parts[w.at_name("plank")].mesh.positions)
+        assert block.hi.y < 0.25
+        assert plank.lo.y < 0.1 && plank.lo.y > 0.03 && plank.hi.y > block.hi.y && plank.hi.y < block.hi.y + 0.12
+    }
+}
+
+test "snow: what lies on a shelf stays on it while something stands in the snow below" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (w, r) = sunk("$DEEP,${r##""objects":[{"id":"rack__base","shape":{"kind":"box","size":[0.5,0.02,0.3]},"at":[0,0.3,0],"material":"wood"},
+{"id":"rack__top","shape":{"kind":"box","size":[0.5,0.02,0.3]},"at":[0,0.42,0],"material":"wood"},
+{"id":"rack__l","shape":{"kind":"box","size":[0.02,0.44,0.3]},"at":[-0.25,0.22,0],"material":"wood"},
+{"id":"rack__r","shape":{"kind":"box","size":[0.02,0.44,0.3]},"at":[0.25,0.22,0],"material":"wood"},
+{"id":"jar","shape":{"kind":"box","size":[0.06,0.06,0.06]},"at":[0,0.34,0],"material":"wood"},
+{"id":"ball","shape":{"kind":"box","size":[0.08,0.08,0.08]},"at":[0.02,0.04,0],"material":"wood"}],
+"bodies":[{"node":"rack__*","kind":"fixed"},{"node":"jar","kind":"rigid","mass_kg":1},{"node":"ball","kind":"rigid","mass_kg":1}]"##}")?
+        assert r.ok
+        assert std.f32.abs(Bounds.of(w.parts[w.at_name("jar")].mesh.positions).lo.y - 0.31) < 0.002
+        let ball = Bounds.of(w.parts[w.at_name("ball")].mesh.positions).lo.y
+        assert ball > 0.06 && ball < 0.09
+    }
+}
+
+test "snow: a dent in something soft is as high as the thing itself" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (w, r) = sunk("$DEEP,${r##""objects":[{"id":"pad","shape":{"kind":"box","size":[0.3,0.1,0.3]},"at":[0,0.05,0],"material":"wood"},
+{"id":"load","shape":{"kind":"box","size":[0.1,0.1,0.1]},"at":[0,0.15,0],"material":"wood"}],
+"bodies":[{"node":"pad","kind":"soft","mass_kg":2,"depth_mm":40,"half_kpa":2},{"node":"load","kind":"rigid","mass_kg":3}]"##}")?
+        assert r.ok
+        let pad = Bounds.of(w.parts[w.at_name("pad")].mesh.positions)
+        assert pad.size().y < 0.11
+        let load = Bounds.of(w.parts[w.at_name("load")].mesh.positions).lo.y
+        assert load < pad.hi.y - 0.005 && load > pad.lo.y + 0.05
+    }
+}
+
 priv fn World.at_name(w: World, id: str) -> u64 {
     for i in 0..w.parts.len() { if w.parts[i].id == id { return i } }
     w.parts.len()

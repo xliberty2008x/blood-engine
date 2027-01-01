@@ -292,10 +292,17 @@ priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut 
     for i in 0..p.bodies.len() {
         let b = p.bodies[i]
         origins.push(Origin { row: "bodies[${d.bodies.len()}]", from: "$file: bodies[$i]" })
+        // A name without a model is looked for in every model and among the objects. All that one row names stays
+        // one thing, so it stays one row.
         let (model, node) = joint_of(b.node)
-        let all = if b.node.contains("/") { "${p.named(u.id, model)}/$node" } else { "${u.id}/${b.node}" }
+        let whole = !b.node.contains("/")
+        let all: Vec<str> = if whole { ["${u.id}/${b.node}"] } else { [] }
+        for m in p.models {
+            if if whole { m.id != BODY } else { glob(model, m.id) } { all.push("${p.named(u.id, m.id)}/${if whole { b.node.clone() } else { node.clone() }}") }
+        }
+        if all.len() == 0 { all.push("${u.id}/${b.node}") }
         let mass: Option<f64> = if b.mass_kg is .Some(x) { .Some(x * u.scale * u.scale * u.scale) } else { .None }
-        d.bodies.push(BodyDoc { node: all, mass_kg: mass, depth_mm: b.depth_mm * u.scale, spread_mm: b.spread_mm * u.scale, ..b.clone() })
+        d.bodies.push(BodyDoc { node: std.text.join(all, "\n"), mass_kg: mass, depth_mm: b.depth_mm * u.scale, spread_mm: b.spread_mm * u.scale, ..b.clone() })
     }
     for i in 0..p.snow.len() {
         let s = p.snow[i]

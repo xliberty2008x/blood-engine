@@ -165,12 +165,12 @@ priv fn SnowDoc.lay(s: SnowDoc, part: u64) -> Snow fails { sand.Problem } {
 /// Press a shape into the middle: under each of its triangles the snow reaches no higher than it does.
 priv fn Snow.press(s: Snow, mut low: [f32], at: [bloodshot.V3], faces: [u32]) {
     let top = s.doc.y + s.doc.depth + 2.0 * s.doc.swell + s.doc.crumb_mm * 0.001
-    underside(mut low, s.wide, s.long, s.from, s.step, at, faces, top.to_f32(), FLOOR - s.doc.y.to_f32(), FLOOR - BELOW)
+    underside(mut low, s.wide, s.long, s.from, s.step, at, faces, top.to_f32(), FLOOR - s.doc.y.to_f32(), FLOOR - BELOW, [])
 }
 
 /// The lowest point of a shape over each corner of a grid. What lies higher than `top` counts for nothing. Heights
-/// are kept `lift` higher, and none below `floor`.
-fn underside(mut low: [f32], wide: u64, long: u64, from: (f64, f64), step: f64, at: [bloodshot.V3], faces: [u32], top: f32, lift: f32, floor: f32) {
+/// are kept `lift` higher, and none below `floor`. With `past` nothing counts that is lower than it at its corner.
+fn underside(mut low: [f32], wide: u64, long: u64, from: (f64, f64), step: f64, at: [bloodshot.V3], faces: [u32], top: f32, lift: f32, floor: f32, past: [f32]) {
     let (w, l) = (wide.to_i64(), long.to_i64())
     let k = 1.0 / step
     for t in 0..faces.len() / 3 {
@@ -192,6 +192,7 @@ fn underside(mut low: [f32], wide: u64, long: u64, from: (f64, f64), step: f64, 
             if u < -0.000001 || v < -0.000001 || u + v > 1.000001 { continue }
             let y = (a.y.to_f64() + u * (b.y - a.y).to_f64() + v * (c.y - a.y).to_f64()).to_f32() + lift
             let n = (j * w + i).to_u64()
+            if past.len() > 0 && y < past[n] { continue }
             low[n] = std.num.min(low[n], std.num.max(y, floor))
         } }
     }

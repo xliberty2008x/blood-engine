@@ -1,7 +1,8 @@
 /// How deep things sink into snow. First they come to rest on it as if it bore everything, which decides how
 /// they lie. Then the snow gives way under them: each column of it is pressed together and stays so, and a
 /// thing goes down and leans over until the columns under it carry its weight and no side of it carries too
-/// much. The walls of the hole hold it, so it does not fall over on its way down.
+/// much. The walls of the hole hold it, so it does not fall over on its way down. What is firm bears as well: a
+/// thing may end up with one side in the snow and the other on a stump.
 namespace engine
 
 /// Columns under one thing at most, and their least width in metres.
@@ -13,9 +14,26 @@ const WEIGHT: f64 = 9.80665
 /// Two things closer than this touch each other.
 const TOUCH: f64 = 0.005
 
-/// A column: how far it is from the middle of the thing, and how deep the thing is in it.
+/// So far what is firm gives way if a single column of it carries the whole thing, in metres.
+const GIVE: f64 = 0.001
+/// A surface so far above the underside of a thing may still be what bears it. What is higher is beside it.
+const SLACK: f64 = 0.01
+/// Deeper in something than nothing.
+const NOWHERE: f64 = -1.0e9
+/// No thing leans farther than this at once.
+const LEAN: f64 = 0.1
+
+/// A column: how far it is from the middle of the thing, how deep the thing is in the snow there, and how deep
+/// in something firm. Less than 0 is the way down to it.
 @derive(Copy)
-priv struct Column { x: f64, z: f64, deep: f64 }
+priv struct Column { x: f64, z: f64, deep: f64, firm: f64 }
+
+/// What can bear a thing besides the snow: its corners, the faces that look up, and how deep a thing may have
+/// dented it already.
+priv struct Prop { at: Vec<bloodshot.V3>, faces: Vec<u32>, give: f64 = 0.0 }
+
+/// A grid of columns.
+priv struct Grid { from: (f64, f64), step: f64, wide: u64, long: u64 }
 
 /// The pressure of snow that is pressed down by `d`, how fast it grows, and the work that took, per area.
 fn SnowDoc.bears(s: SnowDoc, d: f64) -> (f64, f64, f64) {
@@ -29,7 +47,11 @@ fn SnowDoc.bears(s: SnowDoc, d: f64) -> (f64, f64, f64) {
 /// Down by q.0, and by q.1 and q.2 more for each metre along x and z.
 priv fn SnowDoc.work(s: SnowDoc, all: [Column], area: f64, load: f64, q: (f64, f64, f64)) -> f64 {
     let sum = -load * q.0
-    for c in all { sum += area * s.bears(c.deep + q.0 + q.1 * c.x + q.2 * c.z).2 }
+    for c in all {
+        let d = q.0 + q.1 * c.x + q.2 * c.z
+        let e = std.num.max(0.0, c.firm + d)
+        sum += area * s.bears(c.deep + d).2 + 0.5 * load / GIVE * e * e
+    }
     sum
 }
 
@@ -37,7 +59,7 @@ priv fn SnowDoc.work(s: SnowDoc, all: [Column], area: f64, load: f64, q: (f64, f
 priv fn SnowDoc.carry(s: SnowDoc, all: [Column], area: f64, load: f64, wide: f64) -> (f64, f64, f64) {
     // It begins where it touches.
     let first = -1.0e30f64
-    for c in all { first = std.num.max(first, c.deep) }
+    for c in all { first = std.num.max(first, std.num.max(c.deep, c.firm)) }
     let q = (std.num.max(0.0, 0.01 * s.depth - first), 0.0f64, 0.0f64)
     let least = s.work(all, area, load, q)
     for _ in 0..60 {
@@ -46,8 +68,10 @@ priv fn SnowDoc.carry(s: SnowDoc, all: [Column], area: f64, load: f64, wide: f64
         let soft = 0.001 * load / s.depth
         let (ff, fa, fb, aa, ab, bb) = (soft, 0.0f64, 0.0f64, soft * wide * wide, 0.0f64, soft * wide * wide)
         for c in all {
-            let (p, rate, _) = s.bears(c.deep + q.0 + q.1 * c.x + q.2 * c.z)
+            let d = q.0 + q.1 * c.x + q.2 * c.z
+            let (p, rate, _) = s.bears(c.deep + d)
             let (p, k) = (p * area, rate * area)
+            if c.firm + d > 0.0 { k += load / GIVE; p += load / GIVE * (c.firm + d) }
             f -= p; a -= p * c.x; b -= p * c.z
             ff += k; fa += k * c.x; fb += k * c.z
             aa += k * c.x * c.x; ab += k * c.x * c.z; bb += k * c.z * c.z
@@ -104,81 +128,201 @@ priv fn World.heart(w: World, l: Lump) -> contact.V {
     if area > 0.0 { from.add(skin.mul(1.0 / area)) } else { from }
 }
 
+/// A part where it lies, with the faces of it that look up. `outside` tells for each face on which side of it the
+/// outside is; where that is not known, either side will do.
+priv fn World.stand(w: World, k: u64, place: contact.Place, outside: [f32], give: f64) -> Prop {
+    let m = w.parts[k].mesh
+    let at = w.there(k, place)
+    let faces: Vec<u32> = []
+    for t in 0..m.indices.len() / 3 {
+        let (a, b, c) = (at[m.indices[3 * t].to_u64()], at[m.indices[3 * t + 1].to_u64()], at[m.indices[3 * t + 2].to_u64()])
+        let way = if t < outside.len() { outside[t] } else { 0.0f32 }
+        if way != 0.0 && b.sub(a).cross(c.sub(a)).y * way <= 0.0 { continue }
+        for i in 0u64..3 { faces.push(m.indices[3 * t + i]) }
+    }
+    Prop { at, faces, give }
+}
+priv fn World.there(w: World, k: u64, place: contact.Place) -> Vec<bloodshot.V3> {
+    let m = w.parts[k].mesh
+    Vec.from_fn(m.positions.len(), |i| { let v = place.put(solid(m.positions[i])); bloodshot.v3(v.x.to_f32(), v.y.to_f32(), v.z.to_f32()) })
+}
+
+/// A thing of the group as something that bears others.
+priv fn World.stands(w: World, d: SceneDoc, l: Lump, place: contact.Place) -> Vec<Prop> {
+    let out: Vec<Prop> = []
+    for k in l.parts {
+        if !w.solid_part(k) { continue }
+        let m = w.parts[k].mesh
+        let flat: Vec<f32> = []
+        for v in m.positions { for q in [v.x, v.y, v.z] { flat.push(q) } }
+        let outside: Vec<f32> = contact.sides(flat, m.indices) catch { _ => [] }
+        out.push(w.stand(k, place, outside, d.bodies[l.row].depth_mm * 0.001))
+    }
+    out
+}
+
+/// Columns under a box, as many outside on one side as on the other, so that a straight sole stays straight.
+priv fn grid_under(b: (contact.V, contact.V)) -> Grid {
+    let (x, z) = (b.1.x - b.0.x, b.1.z - b.0.z)
+    let step = std.num.max(COLUMN, std.f64.sqrt(x * z / COLUMNS))
+    let (wide, long) = (std.f64.ceil(x / step).to_u64() + 2, std.f64.ceil(z / step).to_u64() + 2)
+    Grid { step, wide, long, from: (0.5 * (b.0.x + b.1.x - step * (wide - 1).to_f64()), 0.5 * (b.0.z + b.1.z - step * (long - 1).to_f64())) }
+}
+
+/// The underside of a thing over each column.
+priv fn World.sole(w: World, g: Grid, l: Lump, place: contact.Place) -> Vec<f32> {
+    let low: Vec<f32> = Vec.filled(g.wide * g.long, UNTOUCHED)
+    for k in l.parts { if w.solid_part(k) { underside(mut low, g.wide, g.long, g.from, g.step, w.there(k, place), w.parts[k].mesh.indices, 1.0e9, 0.0, -1.0e9, []) } }
+    low
+}
+
+/// How deep an underside is in what stands below it, for each column.
+priv fn Grid.meets(g: Grid, low: [f32], props: [Prop]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(low.len(), NOWHERE)
+    for s in props {
+        // The highest surface is the lowest one upside down.
+        let past: Vec<f32> = Vec.from_fn(low.len(), |n| if low[n] >= UNTOUCHED { UNTOUCHED } else { -low[n] - std.num.max(s.give, SLACK).to_f32() })
+        let top: Vec<f32> = Vec.filled(low.len(), UNTOUCHED)
+        underside(mut top, g.wide, g.long, g.from, g.step, Vec.from_fn(s.at.len(), |i| bloodshot.v3(s.at[i].x, -s.at[i].y, s.at[i].z)), s.faces, 1.0e9, 0.0, -1.0e9, past)
+        for n in 0..low.len() {
+            if low[n] >= UNTOUCHED || top[n] >= UNTOUCHED { continue }
+            let firm = -top[n].to_f64() - low[n].to_f64()
+            // Something soft already has the shape of what lies in it.
+            out[n] = std.num.max(out[n], if s.give > 0.0 { std.num.min(firm, 0.0) } else { firm })
+        }
+    }
+    out
+}
+
 /// Let the things of a group that lie on snow sink into it, with all that they carry. `masses` are in kg, and 0
-/// for what stays.
-fn World.sink(w: World, d: SceneDoc, lumps: [Lump], group: [u64], masses: [f64], mut laid: [Settled]) {
+/// for what stays. `known` tells where the outside of the still parts is.
+fn World.sink(w: World, d: SceneDoc, lumps: [Lump], group: [u64], masses: [f64], known: [Vec<f32>], mut laid: [Settled]) {
     for s in d.snow {
         let level = s.level()
         let boxes: Vec<(contact.V, contact.V)> = Vec.from_fn(group.len(), |k| w.box(lumps[group[k]], laid[k].place))
         let lies: Vec<bool> = Vec.from_fn(group.len(), |k| masses[k] > 0.0 && s.under(boxes[k]).is_some() && std.f64.abs(boxes[k].0.y - level) < TOUCH)
+        if !lies.contains(true) { continue }
         // What does not reach the snow itself goes down with what carries it.
         let team: Vec<u64> = Vec.from_fn(group.len(), |k| k)
-        for _ in 0..group.len() {
-            for k in 0..group.len() {
-                if masses[k] == 0.0 || lies[k] { continue }
-                for j in 0..group.len() {
-                    if j == k || masses[j] == 0.0 || boxes[j].0.y >= boxes[k].0.y || !meet(boxes[k], (boxes[j].0.sub(contact.vec(TOUCH, TOUCH, TOUCH)), boxes[j].1.add(contact.vec(TOUCH, TOUCH, TOUCH)))) { continue }
-                    let to = std.num.min(team[j], team[k])
-                    team[j] = to
-                    team[k] = to
-                }
+        for k in 0..group.len() {
+            if masses[k] == 0.0 || lies[k] { continue }
+            let g = grid_under(boxes[k])
+            let low: Vec<f32> = []
+            for j in 0..group.len() {
+                if j == k || masses[j] == 0.0 || boxes[j].0.y >= boxes[k].0.y || !meet(boxes[k], (boxes[j].0.sub(contact.vec(TOUCH, TOUCH, TOUCH)), boxes[j].1.add(contact.vec(TOUCH, TOUCH, TOUCH)))) { continue }
+                if low.len() == 0 { low = w.sole(g, lumps[group[k]], laid[k].place) }
+                let carried = false
+                for e in g.meets(low, w.stands(d, lumps[group[j]], laid[j].place)) { if e > -TOUCH { carried = true; break } }
+                if !carried { continue }
+                let (to, from) = (std.num.min(team[j], team[k]), std.num.max(team[j], team[k]))
+                for i in 0..group.len() { if team[i] == from { team[i] = to } }
             }
         }
+        // Whatever reaches less high goes first, so that what leans on it finds it where it ends up.
+        let order: Vec<(f64, u64)> = []
         for g in 0..group.len() {
-            let (mass, mid, held) = (0.0f64, contact.vec(0.0, 0.0, 0.0), false)
-            for k in 0..group.len() {
-                if team[k] != g || masses[k] == 0.0 { continue }
-                mass += masses[k]
-                mid = mid.add(laid[k].place.put(w.heart(lumps[group[k]])).mul(masses[k]))
-                if lies[k] { held = true }
-            }
-            if !held || !(mass > 0.0) { continue }
+            let high: Option<f64> = .None
+            for k in 0..group.len() { if team[k] == g && lies[k] { high = .Some(std.num.max(high ?? -1.0e30, boxes[k].1.y)) } }
+            if high is .Some(y) { order.push((y, g)) }
+        }
+        order.sort()
+        // What stays where it is.
+        let firm = w.props(d, lumps, group, masses, known, boxes, laid)
+        for (_, g) in order {
+            let mass = 0.0f64
+            for k in 0..group.len() { if team[k] == g { mass += masses[k] } }
             // It leans around its foot. Its weight goes aside a little then, and the walls of the hole bear that.
-            mid = contact.vec(mid.x / mass, level, mid.z / mass)
-            let deepest = 0.0f64
+            let mid = w.middle(lumps, group, team, g, masses, laid, level)
+            let (deepest, high) = (0.0f64, false)
             // A lean turns the soles a little, so it is looked at again from there.
-            for _ in 0..3 {
-                let (all, area, wide) = w.columns(s, lumps, group, team, g, masses, laid, mid)
+            for _ in 0..12 {
+                let (all, area, wide, rest) = w.columns(s, lumps, group, team, g, masses, laid, firm)
                 if all.len() == 0 { break }
+                // On something higher than the snow there is no hole that holds it.
+                if rest > mid.y || high { high = true; mid = w.middle(lumps, group, team, g, masses, laid, std.num.max(rest, level)) }
+                for i in 0..all.len() { all[i] = Column { x: all[i].x - mid.x, z: all[i].z - mid.z, ..all[i] } }
                 let q = s.carry(all, area, mass * WEIGHT, wide)
+                let share = std.num.min(1.0, LEAN / std.num.max(LEAN, std.f64.sqrt(q.1 * q.1 + q.2 * q.2)))
+                q = (q.0 * share, q.1 * share, q.2 * share)
                 deepest = 0.0
                 for c in all { deepest = std.num.max(deepest, c.deep + q.0 + q.1 * c.x + q.2 * c.z) }
                 for k in 0..group.len() { if team[k] == g && masses[k] > 0.0 { laid[k].place = leant(laid[k].place, mid, q) } }
                 mid = mid.add(contact.vec(0.0, -q.0, 0.0))
+                if std.f64.abs(q.0) + wide * (std.f64.abs(q.1) + std.f64.abs(q.2)) < 0.00002 { break }
             }
-            for k in 0..group.len() { if team[k] == g && lies[k] { laid[k].deep = deepest } }
+            for k in 0..group.len() {
+                if team[k] != g || masses[k] == 0.0 { continue }
+                if lies[k] { laid[k].deep = deepest }
+                for t in w.stands(d, lumps[group[k]], laid[k].place) { firm.push(t.clone()) }
+            }
         }
     }
 }
 
-/// The columns of snow under a team, the area of each, and how wide the whole is.
-priv fn World.columns(w: World, s: SnowDoc, lumps: [Lump], group: [u64], team: [u64], g: u64, masses: [f64], laid: [Settled], mid: contact.V) -> (Vec<Column>, f64, f64) {
-    let (x0, z0, x1, z1) = (1.0e30f64, 1.0e30f64, -1.0e30f64, -1.0e30f64)
+/// What can bear the things of a group and stays where it is.
+priv fn World.props(w: World, d: SceneDoc, lumps: [Lump], group: [u64], masses: [f64], known: [Vec<f32>], boxes: [(contact.V, contact.V)], laid: [Settled]) -> Vec<Prop> {
+    let out: Vec<Prop> = []
+    let room = (contact.vec(1.0e30, 1.0e30, 1.0e30), contact.vec(-1.0e30, -1.0e30, -1.0e30))
     for k in 0..group.len() {
-        if team[k] != g || masses[k] == 0.0 { continue }
-        let (lo, hi) = w.box(lumps[group[k]], laid[k].place)
-        x0 = std.num.min(x0, lo.x); z0 = std.num.min(z0, lo.z); x1 = std.num.max(x1, hi.x); z1 = std.num.max(z1, hi.z)
+        if masses[k] == 0.0 { for t in w.stands(d, lumps[group[k]], laid[k].place) { out.push(t.clone()) }; continue }
+        let (lo, hi) = boxes[k]
+        // What leans over reaches farther aside.
+        let more = 0.1 * hi.sub(lo).long() + 0.01
+        room.0 = contact.vec(std.num.min(room.0.x, lo.x - more), std.num.min(room.0.y, lo.y - 10.0), std.num.min(room.0.z, lo.z - more))
+        room.1 = contact.vec(std.num.max(room.1.x, hi.x + more), std.num.max(room.1.y, hi.y), std.num.max(room.1.z, hi.z + more))
     }
-    let step = std.num.max(COLUMN, std.f64.sqrt((x1 - x0) * (z1 - z0) / COLUMNS))
-    let (wide, long) = (std.f64.ceil((x1 - x0) / step).to_u64() + 2, std.f64.ceil((z1 - z0) / step).to_u64() + 2)
-    // As much outside on one side as on the other, so that a straight sole stays straight.
-    let from = (0.5 * (x0 + x1 - step * (wide - 1).to_f64()), 0.5 * (z0 + z1 - step * (long - 1).to_f64()))
-    let low: Vec<f32> = Vec.filled(wide * long, UNTOUCHED)
+    let loose: Vec<bool> = Vec.filled(w.parts.len(), false)
+    for l in lumps { for k in l.parts { loose[k] = true } }
+    for k in 0..w.parts.len() {
+        if loose[k] || !(w.parts[k].mover is .Nothing) || !w.solid_part(k) { continue }
+        let b = Bounds.of(w.parts[k].mesh.positions)
+        if meet(room, (solid(b.lo), solid(b.hi))) { let outside: Vec<f32> = if k < known.len() { known[k].clone() } else { [] }; out.push(w.stand(k, contact.Place {}, outside, 0.0)) }
+    }
+    out
+}
+
+/// The middle of the weight of a team, at the height `y`.
+priv fn World.middle(w: World, lumps: [Lump], group: [u64], team: [u64], g: u64, masses: [f64], laid: [Settled], y: f64) -> contact.V {
+    let (mass, mid) = (0.0f64, contact.vec(0.0, 0.0, 0.0))
     for k in 0..group.len() {
         if team[k] != g || masses[k] == 0.0 { continue }
-        for p in lumps[group[k]].parts {
-            if !w.solid_part(p) { continue }
-            let m = w.parts[p].mesh
-            let at: Vec<bloodshot.V3> = Vec.from_fn(m.positions.len(), |i| { let v = laid[k].place.put(solid(m.positions[i])); bloodshot.v3(v.x.to_f32(), v.y.to_f32(), v.z.to_f32()) })
-            underside(mut low, wide, long, from, step, at, m.indices, (s.level() + 0.001).to_f32(), 0.0, -1.0e9)
+        mass += masses[k]
+        mid = mid.add(laid[k].place.put(w.heart(lumps[group[k]])).mul(masses[k]))
+    }
+    contact.vec(mid.x / mass, y, mid.z / mass)
+}
+
+/// The columns under a team, the area of each, how wide the whole is, and how high the highest firm thing is
+/// that it touches.
+priv fn World.columns(w: World, s: SnowDoc, lumps: [Lump], group: [u64], team: [u64], g: u64, masses: [f64], laid: [Settled], props: [Prop]) -> (Vec<Column>, f64, f64, f64) {
+    let (lo, hi) = (contact.vec(1.0e30, 0.0, 1.0e30), contact.vec(-1.0e30, 0.0, -1.0e30))
+    for k in 0..group.len() {
+        if team[k] != g || masses[k] == 0.0 { continue }
+        let b = w.box(lumps[group[k]], laid[k].place)
+        lo = contact.vec(std.num.min(lo.x, b.0.x), 0.0, std.num.min(lo.z, b.0.z))
+        hi = contact.vec(std.num.max(hi.x, b.1.x), 0.0, std.num.max(hi.z, b.1.z))
+    }
+    let grid = grid_under((lo, hi))
+    let low: Vec<f32> = Vec.filled(grid.wide * grid.long, UNTOUCHED)
+    let firm: Vec<f64> = Vec.filled(low.len(), NOWHERE)
+    let rest = NOWHERE
+    for k in 0..group.len() {
+        if team[k] != g || masses[k] == 0.0 { continue }
+        let sole = w.sole(grid, lumps[group[k]], laid[k].place)
+        let held = grid.meets(sole, props)
+        for n in 0..low.len() {
+            low[n] = std.num.min(low[n], sole[n])
+            firm[n] = std.num.max(firm[n], held[n])
+            if held[n] > -TOUCH { rest = std.num.max(rest, sole[n].to_f64() + held[n]) }
         }
     }
     let all: Vec<Column> = []
     for n in 0..low.len() {
         if low[n] >= UNTOUCHED { continue }
-        let (x, z) = (from.0 + step * (n % wide).to_f64(), from.1 + step * (n / wide).to_f64())
-        if s.under((contact.vec(x - 0.01, 0.0, z - 0.01), contact.vec(x + 0.01, 0.0, z + 0.01))).is_none() { continue }
-        all.push(Column { x: x - mid.x, z: z - mid.z, deep: s.y + s.rise(x, z, 1.0) - low[n].to_f64() })
+        let (x, z) = (grid.from.0 + grid.step * (n % grid.wide).to_f64(), grid.from.1 + grid.step * (n / grid.wide).to_f64())
+        let snowy = s.under((contact.vec(x - 0.01, 0.0, z - 0.01), contact.vec(x + 0.01, 0.0, z + 0.01))).is_some()
+        if !snowy && firm[n] == NOWHERE { continue }
+        all.push(Column { x, z, deep: if snowy { s.y + s.rise(x, z, 1.0) - low[n].to_f64() } else { NOWHERE }, firm: firm[n] })
     }
-    (all, step * step, 0.5 * std.num.max(0.01, std.num.max(x1 - x0, z1 - z0)))
+    (all, grid.step * grid.step, 0.5 * std.num.max(0.01, std.num.max(hi.x - lo.x, hi.z - lo.z)), rest)
 }

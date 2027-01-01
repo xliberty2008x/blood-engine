@@ -69,10 +69,19 @@ fn SceneDoc.check_bodies(d: SceneDoc, mut r: Report) {
     }
 }
 
+/// Does a row speak of a part? A name that a file repeats has a number behind it. A row of a piece may hold
+/// several names, each on a line of its own: one for every model of it.
+fn BodyDoc.names(b: BodyDoc, id: str) -> bool {
+    let cut = id.find("#") ?? id.len()
+    for n in b.node.split("\n") { if glob(n, id) || glob(n, id[0..cut]) { return true } }
+    false
+}
+/// What to call it.
+priv fn BodyDoc.title(b: BodyDoc) -> str { b.node[0..b.node.find("\n") ?? b.node.len()].clone() }
+
 /// The first row that describes a part.
 fn SceneDoc.body_of(d: SceneDoc, id: str) -> Option<u64> {
-    let cut = id.find("#") ?? id.len()
-    for i in 0..d.bodies.len() { if glob(d.bodies[i].node, id) || glob(d.bodies[i].node, id[0..cut]) { return .Some(i) } }
+    for i in 0..d.bodies.len() { if d.bodies[i].names(id) { return .Some(i) } }
     .None
 }
 
@@ -85,30 +94,25 @@ fn World.lumps(w: World, d: SceneDoc, mut r: Report) -> Vec<Lump> {
     for k in 0..w.parts.len() {
         let p = w.parts[k]
         let cut = p.id.find("#") ?? p.id.len()
-        let row: Option<u64> = .None
-        for i in 0..d.bodies.len() { if glob(d.bodies[i].node, p.id) || glob(d.bodies[i].node, p.id[0..cut]) { row = .Some(i); break } }
-        let .Some(i) = row else { continue }
+        let .Some(i) = d.body_of(p.id) else { continue }
         used[i] = true
         if d.bodies[i].kind == "fixed" { continue }
         if !(p.mover is .Nothing) { r.warn("moves_already", "bodies[$i]", "${p.id} goes where `moves` or its skeleton takes it, so it has no body"); continue }
         // One thing has one name up to `__`, but a copy of it that the file repeats is another thing.
-        let name = d.bodies[i].node.clone()
+        let name = d.bodies[i].title()
         if d.bodies[i].each { let stem = p.id.find("__") ?? cut; name = "${p.id[0..stem]}${p.id[cut..p.id.len()]}" }
         if known.get_cloned("$i $name") is .Some(l) { out[l].parts.push(k); continue }
         known.insert("$i $name", out.len())
         out.push(Lump { id: name, row: i, parts: [k] })
     }
     out.retain(|l| -> bool { let any = false; for k in l.parts { if w.solid_part(k) { any = true } }; any })
-    for i in 0..d.bodies.len() { if !used[i] { r.warn("unused_body", "bodies[$i]", "no part matches ${d.bodies[i].node}") } }
+    for i in 0..d.bodies.len() { if !used[i] { r.warn("unused_body", "bodies[$i]", "no part matches ${d.bodies[i].title()}") } }
     out
 }
 
 /// Which row describes a still part, if one does.
 priv fn World.rough(w: World, d: SceneDoc, k: u64) -> f64 {
-    let id = w.parts[k].id
-    let cut = id.find("#") ?? id.len()
-    for b in d.bodies { if glob(b.node, id) || glob(b.node, id[0..cut]) { return b.friction } }
-    0.5
+    if d.body_of(w.parts[k].id) is .Some(i) { d.bodies[i].friction } else { 0.5 }
 }
 
 /// Does a part have a surface that something can touch?
@@ -266,21 +270,37 @@ priv fn World.imprint(w: World, d: SceneDoc, lumps: [Lump], group: [u64], side: 
     hex_lower(hash.finish())
 }
 
+/// How much higher each thing of a group begins: what stands in the snow begins on it, and so does what is over
+/// that. What lies on a shelf beside it stays there.
+priv fn World.lifts(w: World, d: SceneDoc, lumps: [Lump], group: [u64]) -> Vec<f64> {
+    let boxes: Vec<(contact.V, contact.V)> = Vec.from_fn(group.len(), |k| w.box(lumps[group[k]], contact.Place {}))
+    let lifts: Vec<f64> = Vec.filled(group.len(), 0.0f64)
+    for k in 0..group.len() {
+        let b = boxes[k]
+        if !d.bodies[lumps[group[k]].row].moves() { continue }
+        for s in d.snow { if s.under(b).is_some() && b.0.y < s.level() && b.0.y > s.y - 0.1 { lifts[k] = std.num.max(lifts[k], s.level() + 0.001 - b.0.y) } }
+    }
+    for _ in 0..group.len() {
+        let more = false
+        for k in 0..group.len() { for j in 0..group.len() {
+            if lifts[k] >= lifts[j] || boxes[k].0.y < boxes[j].0.y || !d.bodies[lumps[group[k]].row].moves() { continue }
+            if meet(boxes[k], (boxes[j].0, boxes[j].1.add(contact.vec(0.0, lifts[j], 0.0)))) { lifts[k] = lifts[j]; more = true }
+        } }
+        if !more { break }
+    }
+    lifts
+}
+
 /// Let the things of a group fall and come to rest.
 priv fn World.tumble(w: World, d: SceneDoc, lumps: [Lump], group: [u64], side: f64, known: [Vec<f32>]) -> Vec<Settled> {
     let room = w.beside_group(d, lumps, group, side)
     // Near the origin numbers are finer.
     let mid = contact.vec(0.5 * (room.0.x + room.1.x), room.1.y, 0.5 * (room.0.z + room.1.z))
     // What was modelled standing on the ground stands in the snow. It comes to rest on it and then sinks in.
-    let lift = 0.0f64
-    for i in group {
-        if !d.bodies[lumps[i].row].moves() { continue }
-        let b = w.box(lumps[i], contact.Place {})
-        for s in d.snow { if s.under(b).is_some() && b.0.y < s.level() && b.0.y > s.y - 0.1 { lift = std.num.max(lift, s.level() + 0.001 - b.0.y) } }
-    }
+    let lifts = w.lifts(d, lumps, group)
     let (things, masses): (Vec<bodies.Thing>, Vec<f64>) = ([], [])
-    for i in group {
-        let up = if d.bodies[lumps[i].row].moves() { lift } else { 0.0 }
+    for n in 0..group.len() {
+        let (i, up) = (group[n], lifts[n])
         let b = d.bodies[lumps[i].row]
         let (positions, indices): (Vec<f32>, Vec<u32>) = ([], [])
         for k in lumps[i].parts {
@@ -307,16 +327,17 @@ priv fn World.tumble(w: World, d: SceneDoc, lumps: [Lump], group: [u64], side: f
         // The same place in the frame of the world.
         let place = t.place
         place.at = place.at.add(mid).sub(place.turn(mid))
-        if d.bodies[lumps[group[k]].row].moves() { place.at = place.at.add(place.turn(contact.vec(0.0, lift, 0.0))) }
+        let up = contact.vec(0.0, lifts[k], 0.0)
+        place.at = place.at.add(place.turn(up))
         let jammed: Vec<str> = []
         for (a, b) in rest.jammed {
             let other = if a == k { b } else if b == k { a } else { continue }
             jammed.push(if other < names.len() { names[other].clone() } else { "" })
         }
-        let dents: Vec<Dent> = if t.skin is .Some(s) { w.dents(lumps[group[k]], s, mid) } else { [] }
+        let dents: Vec<Dent> = if t.skin is .Some(s) { w.dents(lumps[group[k]], s, mid.sub(up)) } else { [] }
         out.push(Settled { id: names[k].clone(), hash: "", with: names.clone(), side, place, drift: t.drift, deep: t.deep, jammed, dents })
     }
-    w.sink(d, lumps, group, masses, mut out)
+    w.sink(d, lumps, group, masses, known, mut out)
     out
 }
 

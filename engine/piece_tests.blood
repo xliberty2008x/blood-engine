@@ -152,6 +152,27 @@ test "piece: a place brings its wood, its lamp and its air, and a scene may keep
     }
 }
 
+test "piece: a row of bodies means every model of its file, as one thing" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("piece")?
+        defer std.test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "pieces"))?
+        let file = r##"{"format":"blood.piece/1","materials":[{"id":"a"}],"bind":[{"nodes":"*/*","material":"a"}],
+"models":[{"id":"body","glb":"puppet.glb"},{"id":"vase","glb":"puppet.glb"}],"objects":[{"id":"lid","shape":{"kind":"box","size":[1,1,1]},"material":"a"}],
+"bodies":[{"node":"NODE","kind":"rigid","mass_kg":1}]}"##
+        // The model that is the thing itself, another one and an object.
+        for c in [("*", [true, true, true]), ("*/*", [true, true, false]), ("vase/*", [false, true, false]), ("lid", [false, false, true])] {
+            std.sys.write_text(std.path.join(dir.path(), "pieces/set.json"), file.replace("NODE", c.0))?
+            let (d, _, r) = staged(dir.path(), scene_with(r##","use":[{"id":"set","file":"pieces/set.json"}]"##))?
+            assert r.ok && d.bodies.len() == 1
+            assert d.body_of("set/torso").is_some() == c.1[0]
+            assert d.body_of("set.vase/torso").is_some() == c.1[1]
+            assert d.body_of("set/lid").is_some() == (c.1[2] || c.0 == "*/*")
+            assert d.body_of("settle/torso").is_none()
+        }
+    }
+}
+
 test "piece: each mistake has its own code and names the file" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.with_prefix("piece")?
