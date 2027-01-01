@@ -1,0 +1,141 @@
+namespace posekeys
+
+priv fn z(c:f64,s:f64) -> [f64;12] {
+    [c,-s,0.0,0.0,s,c,0.0,0.0,0.0,0.0,1.0,0.0]
+}
+
+priv fn unit() -> [f64;12] { z(1.0,0.0) }
+
+priv fn many(row:[f64;12],n:u64) -> Vec<f64> {
+    let data:Vec<f64>=[]
+    for _ in 0u64..n { for v in row { data.push(v) } }
+    data
+}
+
+priv fn near(x:f32,y:f64) -> bool { std.f64.abs(x.to_f64()-y)<0.0000005 }
+
+test "спільний поворот не подвоюється в другому шарнірі" {
+    let a=build([-1i32,0],[0.0f64,0.0,0.0,100.0,0.0,0.0],many(z(0.0,1.0),2),unit(),0.01)?
+    assert a.centers[3]==1.0 && a.keys.len()==20 && a.drift==0.0
+    assert near(a.keys[5],0.70710678) && near(a.keys[6],0.70710678)
+    assert a.keys[10]==1.0 && a.keys[11]==0.0 && a.keys[12]==0.0
+    assert a.keys[15]==0.0 && a.keys[16]==1.0
+}
+
+test "дві гілки, різні центри та перенесення у світ" {
+    let world=z(0.0,1.0)
+    world[3]=4.0
+    world[7]=7.0
+    let palette=many(unit(),3)
+    palette[12+7]=3.0
+    let a=build([-1i32,0,0],[2.0f64,0.0,0.0,4.0,0.0,0.0,2.0,0.0,7.0],palette,world,0.5)?
+    assert a.keys[0]==4.0 && a.keys[1]==8.0
+    assert a.keys[10]==1.0 && a.keys[11]==1.5 && a.keys[12]==0.0
+    assert a.keys[20]==0.0 && a.keys[21]==0.0 && a.keys[22]==3.5
+    assert a.keys[16]==1.0 && a.keys[26]==1.0 && a.keys[29]==1.0
+}
+
+test "переходи через півоберт та зміну найбільшої компоненти" {
+    let data:Vec<f64>=[]
+    let h=std.f64.sqrt(0.75)
+    for r in [z(-0.5,h),z(-1.0,0.0),z(-0.5,-h),z(0.5,-h),unit()] {
+        for v in r { data.push(v) }
+    }
+    let a=build([-1i32],[0.0f64;3],data,many(unit(),5),1.0)?
+    for i in 1u64..5 {
+        let j=10*i
+        assert near(a.keys[j-5]*a.keys[j+5]+a.keys[j-4]*a.keys[j+6],h)
+    }
+    assert a.keys[15]==1.0 && a.keys[46]== -1.0
+}
+
+test "дрейф у вхідних осях і великий спільний зсув не стирають локального руху" {
+    let world=unit()
+    world[3]=1.0e22
+    let p=many(unit(),2)
+    p[0]=1.000001
+    p[7]=1.0e24
+    p[19]=1.0e24
+    let a=build([-1i32,0],[0.0f64,0.0,0.0,0.5,0.25,0.0],p,world,1.0)?
+    assert a.drift>0.000001 && a.drift<0.000003
+    assert near(a.keys[10],0.5) && near(a.keys[11],0.25) && a.keys[16]==1.0
+}
+
+test "відбиття, перекіс і нескінченність не змінюють жодного поля виходу" {
+    let w=unit()
+    let p=many(unit(),2)
+    let c=[8.0f64;6]
+    let t=[9.0f32;20]
+    let d=[7.0f64]
+    w[0]= -1.0
+    p[0]= -1.0
+    assert ffi_build([-1i32,0],[0.0f64;6],p,w,1.0,mut c,mut t,mut d)== -3
+    p[0]=1.0
+    w[0]=1.0
+    p[13]=0.0001
+    assert ffi_build([-1i32,0],[0.0f64;6],p,w,1.0,mut c,mut t,mut d)== -3
+    p[13]=0.0
+    p[23]=std.f64.from_bits(0x7ff0000000000000u64)
+    assert ffi_build([-1i32,0],[0.0f64;6],p,w,1.0,mut c,mut t,mut d)== -4
+    for v in c { assert v==8.0 }
+    for v in t { assert v==9.0 }
+    assert d[0]==7.0
+}
+
+test "структура дерева, повні кадри та розміри виходу" {
+    let c=[0.0f64;6]
+    let t=[0.0f32;20]
+    let d=[0.0f64]
+    let p=many(unit(),2)
+    assert ffi_build([-1i32,1],[0.0f64;6],p,unit(),1.0,mut c,mut t,mut d)== -2
+    assert ffi_build([-1i32,-1],[0.0f64;6],p,unit(),1.0,mut c,mut t,mut d)== -2
+    assert ffi_build([-1i32,0],[0.0f64;6],p,many(unit(),2),1.0,mut c,mut t,mut d)== -1
+    assert ffi_build([-1i32,0],[0.0f64;6],p,unit(),0.0,mut c,mut t,mut d)== -1
+    let short=[0.0f32;19]
+    assert ffi_build([-1i32,0],[0.0f64;6],p,unit(),1.0,mut c,mut short,mut d)== -1
+    assert ffi_build([-1i32,0],[0.0f64;6],p,unit(),1.0,mut c,mut t,mut d)==0
+    assert t[16]==1.0
+}
+
+test "великий перенос гаситься зі зсувом палітри або із центром до округлення" {
+    let big=9007199254740992.0f64
+    let w=unit()
+    let p=unit()
+    p[3]=big
+    w[3]= -big
+    let a=build([-1i32],[1.0f64,0.0,0.0],p,w,1.0)?
+    assert a.keys[0]==1.0
+    let pair=many(unit(),2)
+    pair[3]=1.0
+    pair[15]= -big
+    let b=build([-1i32,0],[0.0f64,0.0,0.0,big,0.0,0.0],pair,unit(),1.0)?
+    assert b.keys[10]== -1.0
+    let c=build([-1i32,0],[0.0f64,0.0,0.0,big,0.0,0.0],pair,unit(),0.125)?
+    assert c.keys[10]== -0.125
+}
+
+test "зміна одиниць перед відніманням граничних значень" {
+    let large=std.f64.from_bits(0x7fe0000000000000u64)
+    let small=std.f64.from_bits(0x0010000000000000u64)
+    let p=many(unit(),2)
+    p[3]= -large
+    p[15]=large
+    let a=build([-1i32,0],[0.0f64;6],p,unit(),small)?
+    assert a.keys[0]== -2.0 && a.keys[10]==4.0
+    let b=build([-1i32],[0.0f64,small,0.0],unit(),unit(),large)?
+    assert b.keys[1]==2.0
+}
+
+test "при півоберті малий член визначає знак двох ключів" {
+    let t=1.0f64/134217728.0
+    let palette=[1.0f64,t,t,0.0,t,0.0,-1.0,0.0,-t,1.0,0.0,0.0,
+                 1.0,-t,t,0.0,-t,0.0,1.0,0.0,-t,-1.0,0.0,0.0]
+    let k=build([-1i32],[0.0f64;3],palette,many(unit(),2),1.0)?.keys
+    assert k[3]*k[13]+k[6]*k[16]==0.0
+    assert k[4]*k[14]>0.0 && k[5]==0.0 && k[15]==0.0
+}
+
+test "спільний поворот лишає поперечну складову довгої ланки" {
+    let a=build([-1i32,0],[0.0f64,0.0,0.0,9007199254740992.0,1.0,0.0],many(unit(),2),z(0.6,0.8),1.0)?
+    assert a.keys[11]==1.0
+}
