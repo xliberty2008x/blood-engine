@@ -104,12 +104,9 @@ const UINT: u64 = 5125
 /// Why the Studio script would misread this file, if it would. The script expects one scene that
 /// holds every node once, one primitive in each mesh, and every array there, packed and complete.
 pub fn glb_fault(data: [u8]) -> Option<str> {
-    if data.len() < 28 || le32(data, 0) != GLB_MAGIC || le32(data, 8) != data.len() { return .Some("the header is wrong") }
-    let json = le32(data, 12)
-    if 28 + json > data.len() || le32(data, 16) != JSON_CHUNK || le32(data, 24 + json) != BIN_CHUNK { return .Some("the chunks are wrong") }
-    let g = try { std.json.decode<Gltf>(std.text.from_utf8_slice(data[20..20 + json])?)? } catch { _ => return .Some("a field is missing or unknown") }
-    let bin = data.len() - 28 - json
-    if le32(data, 20 + json) != bin || g.buffers.len() != 1 || g.buffers[0].bytes > bin { return .Some("the binary part is cut") }
+    let .Some((from, json, bin)) = glb_chunks(data) else { return .Some("the header or a chunk is wrong") }
+    let g = try { std.json.decode<Gltf>(std.text.from_utf8_slice(data[from..from + json])?)? } catch { _ => return .Some("a field is missing or unknown") }
+    if g.buffers.len() != 1 || g.buffers[0].bytes > bin { return .Some("the binary part is cut") }
     if g.scenes.len() != 1 || g.scene != 0 || g.scenes[0].nodes.len() != g.nodes.len() { return .Some("some nodes are outside the scene") }
     let once: Vec<bool> = Vec.filled(g.nodes.len(), false)
     for i in g.scenes[0].nodes {
@@ -140,7 +137,18 @@ priv fn Gltf.holds(g: Gltf, accessor: u64, component: u64, shape: str, width: u6
         v.buffer == 0 && v.offset + v.bytes <= g.buffers[0].bytes
 }
 
-priv fn le32(b: [u8], at: u64) -> u64 {
+/// Where the JSON of a binary glTF begins, how long it is, and how long the binary part after it is.
+/// Nothing, if the file is cut or is something else.
+fn glb_chunks(data: [u8]) -> Option<(u64, u64, u64)> {
+    if data.len() < 28 || le32(data, 0) != GLB_MAGIC || le32(data, 8) != data.len() { return .None }
+    let json = le32(data, 12)
+    if 28 + json > data.len() || le32(data, 16) != JSON_CHUNK || le32(data, 24 + json) != BIN_CHUNK { return .None }
+    let bin = data.len() - 28 - json
+    if le32(data, 20 + json) != bin { return .None }
+    .Some((20, json, bin))
+}
+
+fn le32(b: [u8], at: u64) -> u64 {
     b[at].to_u64() | (b[at + 1].to_u64() << 8u64) | (b[at + 2].to_u64() << 16u64) | (b[at + 3].to_u64() << 24u64)
 }
 
@@ -220,8 +228,13 @@ pub fn write_glb(parts: [GlbPart], materials: [GlbMaterial]) -> Vec<u8> {
     }
     g.scenes.push(GltfScene { nodes: roots })
     g.buffers.push(GltfBuffer { bytes: bin.len() })
+    glb_file(std.json.encode(g), bin)
+}
+
+/// One file of the JSON and the binary part.
+fn glb_file(text: str, bin: Vec<u8>) -> Vec<u8> {
     let json: Vec<u8> = []
-    json.push_str(std.json.encode(g))
+    json.push_str(text)
     while json.len() % 4 != 0 { json.push(' ') }
     let out = Vec.with_capacity<u8>(28 + json.len() + bin.len())
     out.push_u32_le(GLB_MAGIC.to_u32())

@@ -95,7 +95,7 @@ fn Report.record(mut r: Report, path: str, bytes: u64, digest: [u8]) {
     r.outputs.push(Output { path: path.clone(), bytes, sha256: hex_lower(digest) })
 }
 
-priv fn hex_lower(digest: [u8]) -> str {
+fn hex_lower(digest: [u8]) -> str {
     let digits = "0123456789abcdef"
     let out = std.bytes.Bytes.with_capacity(digest.len() * 2)
     for b in digest {

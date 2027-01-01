@@ -5,12 +5,13 @@ namespace engine
 
 const USAGE: str = "blood-engine <command> SCENE.json [options]
   check  SCENE.json                                validate the description
+  settle SCENE.json                                lay its cloths once and keep them in SCENE.rest.glb
   render SCENE.json --out DIR [--camera ID] [--samples 1..1024] [--noise]
   export SCENE.json --out DIR                      write the Roblox package
   audit  SCENE.json --out DIR                      read the package back and compare it with the scene
   film   SCENE.json --out DIR --to S [--from S] [--fps 1..120] [--camera ID] [--samples 1..1024] [--frames]
                                                    draw a video, and with --frames keep its pictures
-  The first four take --time S: the scene S seconds after its beginning. 50/30 is frame 50 at 30
+  All but settle and film take --time S: the scene S seconds after its beginning. 50/30 is frame 50 at 30
   frames a second. check SCENE.json --to S looks through a film without drawing it.
 "
 
@@ -66,7 +67,7 @@ fn parse_args(argv: [str]) -> Option<Args> {
 }
 
 pub fn main() -> u8 {
-    provide { bloodshot.FilmHost } {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
         let argv = std.os.args()
         let .Some(a) = parse_args(argv) else { return misuse(if argv.len() > 0 { argv[0].clone() } else { "" }) }
         let t0 = std.sys.Clock.now()
@@ -76,6 +77,7 @@ pub fn main() -> u8 {
             std.sys.IoError { path, kind } => { r.error("io", path, "$kind"); true }
         }
         if !known { return misuse(a.command) }
+        for f in r.findings { if f.level == .Error { r.ok = false } }
         r.elapsed_ms = (std.sys.Clock.now() - t0) / 1000000
         say(r)
         if r.ok { 0 } else { 1 }
@@ -93,11 +95,13 @@ priv fn misuse(command: str) -> u8 needs { std.sys.Stdio } {
     2
 }
 
-priv fn run(a: Args, mut r: Report) -> bool
-needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Host, std.sys.Clock } fails { bloodshot.Error, std.sys.IoError } {
+/// Do what the command asks for. False: there is no such command, or it misses something.
+fn run(a: Args, mut r: Report) -> bool
+needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Host, std.sys.Clock, std.tasks.Tasks } fails { bloodshot.Error, std.sys.IoError } {
     let film = a.command == "film"
     let writes = film || a.command == "render" || a.command == "export" || a.command == "audit"
-    if a.command != "check" && !writes { return false }
+    let settles = a.command == "settle"
+    if a.command != "check" && !settles && !writes { return false }
     if film != (a.to > 0.0) && a.command != "check" { return false }
     let text = try { std.sys.Fs.read_text(a.scene)? } catch {
         std.Malformed { .. } => { r.error("json", a.scene, "the file is not UTF-8"); return true }
@@ -111,6 +115,11 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     if writes && a.out.len() == 0 { return false }
     let world = World.load(doc, dir, doc.roblox.texture_px, mut r)?
     if !r.ok { return true }
+    if settles { world.settle(doc, rest_path(a.scene), mut r)?; return true }
+    world.lay(doc, rest_path(a.scene), mut r)
+    if !r.ok && a.command != "check" { return true }
+    // All the rest of a scene can be checked before its cloths are laid.
+    r.ok = true
     if a.to > 0.0 {
         let .Some(reel) = Reel.new(a.time, a.to, a.fps) else { r.error("out_of_range", "--to", "no frame between ${a.time} and ${a.to} s"); return true }
         world.scout(doc, reel, mut r)
