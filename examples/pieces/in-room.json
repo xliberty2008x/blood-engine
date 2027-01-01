@@ -1,0 +1,13 @@
+{
+  "format": "blood.scene/1",
+  "name": "cub in the room",
+  "use": [
+    { "id": "place", "file": "room.json" },
+    { "id": "cub", "file": "cub.json", "turn": [0, 25, 0] }
+  ],
+  "cameras": [
+    { "id": "near", "eye": [0.25, 0.42, 1.15], "target": [0, 0.22, 0.02], "fov_deg": 32 },
+    { "id": "wide", "eye": [0.5, 0.75, 1.7], "target": [0, 0.35, -0.4], "fov_deg": 52 }
+  ],
+  "render": { "width": 960, "height": 720, "samples": 16 }
+}

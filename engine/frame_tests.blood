@@ -310,3 +310,50 @@ test "engine: a picture is halved by its light" {
     assert p.width == 2 && p.height == 1
     assert p.rgb == [188u8, 188, 0, 137, 137, 0]
 }
+
+/// A post with a picture on it, lit from the camera's side. MATERIAL is the rest of its material.
+priv fn post_scene(material: str) -> str {
+    r##"{"format":"blood.scene/1","name":"post","materials":[{"id":"post",MATERIAL}],
+"objects":[{"id":"post","shape":{"kind":"cylinder","radius":0.3,"height":1},"at":[0,0.5,0],"material":"post"}],
+"lights":[{"id":"lamp","at":[0,0.5,3],"power":60,"kind":{"kind":"area","size":[0.4,0.4],"target":[0,0.5,0]}}],
+"cameras":[{"id":"front","eye":[0,0.5,2.4],"target":[0,0.5,0],"fov_deg":22}],
+"render":{"width":96,"height":54,"samples":32,"bounces":3}}"##.replace("MATERIAL", material)
+}
+
+/// The brightest value in a frame.
+priv fn brightest(rgb: Vec<u8>) -> u8 {
+    let top = 0u8
+    for x in rgb { top = std.num.max(top, x) }
+    top
+}
+
+/// Eight by eight pixels: green above, red below.
+priv const TWO_COLOURS: str = "89504e470d0a1a0a0000000d49484452000000080000000808020000004b6d29dc000000154944415478da63103921821531505102873835250088a13c018452926e0000000049454e44ae426082"
+
+test "engine: a picture lies over a post with its top at the top" {
+    provide { bloodshot.FilmHost } {
+        let path = std.path.join(std.sys.temp_dir(), "blood-engine-${std.sys.Process.pid()}-two.png")
+        defer { std.sys.Fs.remove(path) ?? () }
+        let file: Vec<u8> = []
+        let _ = file.push_hex_decoded(TWO_COLOURS)?
+        std.sys.Fs.write(path, file)?
+        let rgb = Trial { scene: post_scene("\"image\":\"$path\""), samples: 32 }.shoot("picture")?
+        // A pixel in the upper half of the post and one in the lower half.
+        let (above, below) = (3u64 * (14 * 96 + 48), 3u64 * (40 * 96 + 48))
+        assert rgb[above + 1].to_u32() > rgb[above].to_u32() + 40
+        assert rgb[below].to_u32() > rgb[below + 1].to_u32() + 40
+        // A file that is not there and a file that is not a picture have names of their own.
+        assert built(post_scene("\"image\":\"$path.none\""))?.2.has("io")
+        std.sys.Fs.write(path, std.bytes.of_str("not a picture"))?
+        assert built(post_scene("\"image\":\"$path\""))?.2.has("bad_image")
+    }
+}
+
+test "engine: lacquer puts the lamp on a dull black post" {
+    provide { bloodshot.FilmHost } {
+        let dull = brightest(Trial { scene: post_scene("\"color\":\"#101010\",\"roughness\":1"), samples: 32 }.shoot("dull")?)
+        let coated = brightest(Trial { scene: post_scene("\"color\":\"#101010\",\"roughness\":1,\"lacquer\":{\"roughness\":0.05}"), samples: 32 }.shoot("coated")?)
+        assert dull < 120u8
+        assert coated > 200u8
+    }
+}

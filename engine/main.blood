@@ -121,38 +121,51 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     }
     let .Some(doc) = SceneDoc.parse(text, mut r) else { return true }
     r.scene = doc.name.clone()
-    doc.check(mut r)
-    if !r.ok { return true }
-    let dir = std.path.parent(a.scene) ?? "."
     if writes && a.out.len() == 0 { return false }
+    let dir = std.path.parent(a.scene) ?? "."
+    let origins = doc.gather(dir, mut r)
+    if r.ok { carry_out(a, doc, dir, mut r)? }
+    r.trace(origins)
+    true
+}
+
+/// The command on a scene that has all its pieces in it.
+priv fn carry_out(a: Args, doc: SceneDoc, dir: str, mut r: Report)
+needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Host, std.sys.Clock, std.tasks.Tasks, Settings } fails { bloodshot.Error, std.sys.IoError } {
+    let film = a.command == "film"
+    let settles = a.command == "settle"
+    doc.check(mut r)
+    if !r.ok { return }
     let world = World.load(doc, dir, doc.roblox.texture_px, mut r)?
-    if !r.ok { return true }
-    if settles { world.settle(doc, rest_path(a.scene), mut r)?; return true }
+    if !r.ok { return }
+    if settles { world.settle(doc, rest_path(a.scene), mut r)?; return }
     world.lay(doc, rest_path(a.scene), mut r)
-    if !r.ok && a.command != "check" { return true }
+    if !r.ok && a.command != "check" { return }
     // All the rest of a scene can be checked before its cloths are laid.
     r.ok = true
-    if a.command != "export" && a.command != "audit" { world.grow(doc, a.hair, mut r) }
-    if !r.ok { return true }
+    if a.command != "export" && a.command != "audit" { world.grow(doc, a.hair, mut r) } else {
+        let n = world.unprint()
+        if n > 0 && a.command == "export" { r.warn("left_out", "pictures", "the package holds no pictures: $n parts have the mean colour of theirs instead, and holes in them are closed") }
+    }
+    if !r.ok { return }
     // What helps the denoiser, the colour and the way that each pixel faces, is as noisy as the light where hairs
     // are thinner than a pixel. It has to be cleaned first.
     if world.hides.len() > 0 { let _ = Settings.set(c"BLOODSHOT_DENOISE_AUX", c"prefilter", 0) }
     if a.to > 0.0 {
-        let .Some(reel) = Reel.new(a.time, a.to, a.fps) else { r.error("out_of_range", "--to", "no frame between ${a.time} and ${a.to} s"); return true }
+        let .Some(reel) = Reel.new(a.time, a.to, a.fps) else { r.error("out_of_range", "--to", "no frame between ${a.time} and ${a.to} s"); return }
         world.scout(doc, reel, mut r)
         if r.ok && film { film_one(a, doc, mut world, reel, mut r)? }
-        return true
+        return
     }
     world.pose(a.time)
     let doc = world.motion.freeze(doc, a.time)
     doc.check_views(mut r)
-    if !r.ok { return true }
+    if !r.ok { return }
     world.check_sight(doc, mut r)
-    if !r.ok { return true }
+    if !r.ok { return }
     if a.command == "render" { render_all(a, doc, world, mut r)? }
     if a.command == "export" { world.export(doc, a.out, mut r)? }
     if a.command == "audit" { world.audit(doc, a.out, mut r)? }
-    true
 }
 
 priv fn film_one(a: Args, doc: SceneDoc, mut world: World, reel: Reel, mut r: Report)

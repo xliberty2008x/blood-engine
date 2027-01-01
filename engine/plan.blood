@@ -11,7 +11,7 @@ fn SceneDoc.model(d: SceneDoc, id: str) -> Option<u64> {
 }
 
 /// `cat/paw` as the model and the name of its joint.
-priv fn joint_of(on: str) -> (str, str) {
+fn joint_of(on: str) -> (str, str) {
     for i in 0..on.len() { if on.byte(i) == '/' { return (on[0..i].clone(), on[i + 1..on.len()].clone()) } }
     (on.clone(), "")
 }
@@ -132,7 +132,7 @@ fn SceneDoc.moves_of(d: SceneDoc, id: str) -> Option<u64> {
     .None
 }
 
-priv fn three(v: [f64]) -> [f64; 3] { if v.len() == 3 { [v[0], v[1], v[2]] } else { [0.0f64, 0.0, 0.0] } }
+fn three(v: [f64]) -> [f64; 3] { if v.len() == 3 { [v[0], v[1], v[2]] } else { [0.0f64, 0.0, 0.0] } }
 
 /// The track of one thing: its keys, or the one place that the scene gives it.
 priv fn Motion.follow(mut m: Motion, d: SceneDoc, id: str, at: [f64], turn: [f64], mut r: Report) {

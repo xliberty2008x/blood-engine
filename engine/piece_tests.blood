@@ -1,0 +1,213 @@
+/// A character and a place from files of their own.
+namespace engine
+
+/// A haired puppet with a collar on its hand and a bowl beside it. A model with no skeleton is not needed here:
+/// the bowl is a second puppet.
+priv const PUP: str = r##"{"format":"blood.piece/1","name":"pup",
+"models":[{"id":"body","glb":"puppet.glb","play":[{"clip":"stand"}]},{"id":"friend","glb":"puppet.glb","at":[0.5,0,0]}],
+"bind":[{"nodes":"body/body/fur","material":"coat"},{"nodes":"*/body/whiskers","material":"coat"},{"nodes":"*/*","material":"skin"}],
+"materials":[{"id":"coat","fur":{"per_cm2":10}},{"id":"skin","color":"#a06040"}],
+"objects":[{"id":"collar","shape":{"kind":"box","size":[0.02,0.01,0.03]},"material":"skin"}],
+"moves":[{"id":"collar","keys":[{"t":0,"on":"body/hand","at":[0,0.02,0]}]}]}"##
+
+priv const PARK: str = r##"{"format":"blood.piece/1","name":"park",
+"materials":[{"id":"coat","color":"#eeeeee"},{"id":"bark","color":"#403020"}],
+"objects":[{"id":"ground","shape":{"kind":"box","size":[40,1,40]},"at":[0,-0.5,0],"material":"coat"}],
+"woods":[{"id":"grove","kind":"bare","area":[[-10,-10],[10,-10],[10,-20],[-10,-20]],"spacing":4,"height":[4,6],"bark":"bark"}],
+"lights":[{"id":"lamp","at":[0,3,0],"power":10,"kind":{"kind":"area","size":[1,1],"target":[0,0,0]}}],
+"air":{"ambient":"#ffffff","ambient_power":0.5,"exposure":2,"haze":{"half_m":40}}}"##
+
+priv fn scene_with(extra: str) -> str {
+    r##"{"format":"blood.scene/1","name":"s","cameras":[{"id":"c","eye":[0,0.4,2],"target":[0,0.2,0]}],"render":{"width":64,"height":64,"samples":4,"exposure":1.5}EXTRA}"##.replace("EXTRA", extra)
+}
+
+priv fn staged(dir: str, text: str) -> (SceneDoc, World, Report) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(dir, "pieces"))?
+    std.sys.Fs.write(std.path.join(dir, "pieces/puppet.glb"), puppet(true))?
+    std.sys.write_text(std.path.join(dir, "pieces/pup.json"), PUP)?
+    std.sys.write_text(std.path.join(dir, "pieces/park.json"), PARK)?
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(text, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: r.findings[0].message.clone() } }
+    let origins = d.gather(dir, mut r)
+    if r.ok { d.check(mut r) }
+    let w = if r.ok { World.load(d, dir, 256, mut r)? } else { World {} }
+    if r.ok { w.grow(d, 1.0, mut r) }
+    r.trace(origins)
+    (d, w, r)
+}
+
+priv fn World.part(w: World, id: str) -> u64 {
+    for i in 0..w.parts.len() { if w.parts[i].id == id { return i } }
+    w.parts.len()
+}
+
+priv fn Report.number(r: Report, name: str) -> f64 {
+    for m in r.measures { if m.name == name { return m.value } }
+    -1.0
+}
+
+priv fn close(a: bloodshot.V3, b: bloodshot.V3) -> bool { a.sub(b).length() < 0.00001 }
+
+test "piece: a character is the same in a room and in a park, whatever the scene binds" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("piece")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (_, a, ra) = staged(dir.path(), scene_with(r##","use":[{"id":"pet","file":"pieces/pup.json"}],"materials":[{"id":"wood","color":"#808080"}],
+"objects":[{"id":"floor","shape":{"kind":"box","size":[4,0.1,4]},"at":[0,-0.05,0],"material":"wood"}]"##))?
+        let (_, b, rb) = staged(dir.path(), scene_with(r##","use":[{"id":"park","file":"pieces/park.json"},{"id":"pet","file":"pieces/pup.json","at":[3,0,1],"turn":[0,90,0]}],
+"materials":[{"id":"green","color":"#00ff00"}],"bind":[{"nodes":"pet*","material":"green"}]"##))?
+        assert ra.ok && rb.ok
+        assert ra.number("pet.fingerprint") > 0.0 && ra.number("pet.fingerprint") == rb.number("pet.fingerprint")
+        // The row that wanted another coat found nothing left to paint.
+        assert rb.has("unused_bind")
+        assert a.hides.len() == 3 && b.hides.len() == 3
+        for name in ["pet/body/fur", "pet/body/shoe", "pet/body/scarf", "pet.friend/body/fur", "pet/collar"] {
+            let (i, j) = (a.part(name), b.part(name))
+            assert i < a.parts.len() && j < b.parts.len()
+            let p = a.parts[i]
+            let q = b.parts[j]
+            assert a.looks[p.look].id == b.looks[q.look].id
+            assert p.home.positions.len() == q.home.positions.len()
+            for k in 0..p.color.len() { assert p.color[k].sub(q.color[k]).length() == 0.0 }
+        }
+        for k in 0..a.hides.len() {
+            let h = a.hides[k]
+            let g = b.hides[k]
+            assert h.pelt.count() == g.pelt.count() && h.pelt.count() > 0
+            for i in 0..h.root.len() { assert h.root[i] == g.root[i] && h.tip[i] == g.tip[i] }
+        }
+        // A quarter turn to the left and a step aside: what was ahead is now to the right of it.
+        let p = a.parts[a.part("pet/body/fur")].mesh
+        let q = b.parts[b.part("pet/body/fur")].mesh
+        for i in 0..p.positions.len() {
+            let v = p.positions[i]
+            assert close(q.positions[i], bloodshot.v3(3.0 + v.z, v.y, 1.0 - v.x))
+        }
+    }
+}
+
+test "piece: what the character wears follows its joint in its own size" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("piece")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, w, r) = staged(dir.path(), scene_with(r##","use":[{"id":"pet","file":"pieces/pup.json","scale":2,"at":[1,0,0],"play":[{"clip":"wave","loop":false}]}],"materials":[{"id":"red","color":"#ff0000"}],
+"objects":[{"id":"ball","shape":{"kind":"sphere","radius":0.02},"material":"red"}],"moves":[{"id":"ball","keys":[{"t":0,"on":"pet/hand"}]}]"##))?
+        assert r.ok
+        // The hand is 15 cm up and 5 cm ahead, and the collar 2 cm above it. All of it twice as large.
+        assert close(Bounds.of(w.parts[w.part("ball")].mesh.positions).center(), bloodshot.v3(1.0, 0.3, 0.1))
+        let collar = Bounds.of(w.parts[w.part("pet/collar")].mesh.positions)
+        assert close(collar.center(), bloodshot.v3(1.0, 0.34, 0.1))
+        assert close(collar.size(), bloodshot.v3(0.04, 0.02, 0.06))
+        // The friend stays beside it: half a metre, twice.
+        let friend = Bounds.of(w.parts[w.part("pet.friend/body/fur")].mesh.positions)
+        assert std.f32.abs(friend.center().x - 2.0) < 0.00001
+        for m in d.models { assert m.play.len() == (if m.id == "pet" { 1 } else { 0 }) }
+        // The clip that the scene asked for turns the hand down, and the collar goes with it.
+        w.pose(1.0)
+        assert close(Bounds.of(w.parts[w.part("pet/collar")].mesh.positions).center(), bloodshot.v3(1.0, 0.3, 0.14))
+    }
+}
+
+test "piece: two turns make one, also where they look straight up" {
+    for own in [[10.0f64, 20.0, 30.0], [0.0, 90.0, 0.0], [-170.0, -90.0, 40.0], [0.0, 0.0, 0.0]] {
+        for turn in [[0.0f64, 35.0, 0.0], [80.0, -10.0, 200.0], [0.0, 90.0, 0.0]] {
+            let u = UseDoc { id: "u", file: "", turn: turn.to_vec() }
+            let (a, b, both) = (placement([], turn), placement([], own), placement([], u.turned(own)))
+            for v in [bloodshot.v3(1.0, 0.0, 0.0), bloodshot.v3(0.0, 1.0, 0.0), bloodshot.v3(0.0, 0.0, 1.0)] {
+                assert both.point(v).sub(a.point(b.point(v))).length() < 0.000002
+            }
+        }
+    }
+}
+
+test "piece: a place brings its wood, its lamp and its air, and a scene may keep its own" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("piece")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, w, r) = staged(dir.path(), scene_with(r##","use":[{"id":"park","file":"pieces/park.json","at":[100,2,0]}]"##))?
+        assert r.ok
+        assert d.render.ambient == "#ffffff" && d.render.ambient_power == 0.5 && d.render.exposure == 3.0
+        let .Some(h) = d.render.haze else { assert false; return }
+        assert h.half_m == 40.0
+        assert w.groves.len() == 1 && w.groves[0].stands.len() > 5
+        for s in w.groves[0].stands { assert s.place.origin.y == 2.0 && s.place.origin.x > 88.0 && s.place.origin.x < 112.0 }
+        assert d.lights[0].id == "park/lamp" && d.lights[0].at[0] == 100.0 && d.lights[0].at[1] == 5.0
+        let (own, _, _) = staged(dir.path(), scene_with(r##","use":[{"id":"park","file":"pieces/park.json"}]"##).replace("\"exposure\":1.5", "\"exposure\":1.5,\"ambient_power\":2"))?
+        // A picture is looked for beside the piece.
+        std.sys.write_text(std.path.join(dir.path(), "pieces/print.json"), r##"{"format":"blood.piece/1","materials":[{"id":"a","image":"a.png"}]}"##)?
+        let (e, _, _) = staged(dir.path(), scene_with(r##","use":[{"id":"p","file":"pieces/print.json"}]"##))?
+        assert (e.materials[0].image ?? "") == "pieces/a.png"
+        assert own.render.ambient == "#000000" && own.render.ambient_power == 2.0 && own.render.exposure == 1.5 && own.render.haze.is_none()
+    }
+}
+
+test "piece: each mistake has its own code and names the file" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("piece")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let cases = [
+            (r##"{"id":"a","file":"pieces/none.json"}"##, "io", "use[0].file")
+            (r##"{"id":"a/b","file":"pieces/pup.json"}"##, "bad_value", "use[0].id")
+            (r##"{"id":"a","file":"pieces/pup.json"},{"id":"a","file":"pieces/pup.json"}"##, "duplicate_id", "use[1].id")
+            (r##"{"id":"a","file":"pieces/pup.json","scale":0}"##, "out_of_range", "use[0].scale")
+            (r##"{"id":"a","file":"pieces/park.json","turn":[0,9,0]}"##, "stays_put", "use[0]")
+            (r##"{"id":"a","file":"pieces/park.json","play":[{"clip":"walk"}]}"##, "no_body", "use[0].play")
+            (r##"{"id":"a","file":"pieces/park.json"},{"id":"b","file":"pieces/park.json"}"##, "two_airs", "use[1].file")
+            (r##"{"id":"a","file":"pieces/scene.json"}"##, "json", "use[0].file: ")
+            (r##"{"id":"a","file":"pieces/next.json"}"##, "format", "use[0].file: format")
+            (r##"{"id":"a","file":"pieces/loose.json"}"##, "bad_value", "use[0].file: bind[0].nodes")
+            (r##"{"id":"a","file":"pieces/pup.json"},{"id":"b","file":"pieces/dim.json"}"##, "out_of_range", "use[1].file: materials[1].roughness")
+            (r##"{"id":"a","file":"pieces/short.json"}"##, "bad_vector", "use[0].file: models[0].at")
+            (r##"{"id":"a","file":"pieces/short.json"}"##, "bad_vector", "use[0].file: objects[0].turn")
+            (r##"{"id":"a","file":"pieces/short.json"}"##, "bad_vector", "use[0].file: moves[0].keys[1].target")
+            (r##"{"id":"a","file":"pieces/short.json"}"##, "bad_vector", "use[0].file: lights[0].at")
+        ]
+        std.sys.Fs.make_dir_all(std.path.join(dir.path(), "pieces"))?
+        std.sys.write_text(std.path.join(dir.path(), "pieces/scene.json"), scene_with(""))?
+        std.sys.write_text(std.path.join(dir.path(), "pieces/next.json"), r##"{"format":"blood.piece/2"}"##)?
+        std.sys.write_text(std.path.join(dir.path(), "pieces/loose.json"), r##"{"format":"blood.piece/1","bind":[{"nodes":"fur*","material":"x"}]}"##)?
+        std.sys.write_text(std.path.join(dir.path(), "pieces/dim.json"), r##"{"format":"blood.piece/1","materials":[{"id":"x"},{"id":"y","roughness":7}]}"##)?
+        std.sys.write_text(std.path.join(dir.path(), "pieces/short.json"), r##"{"format":"blood.piece/1","models":[{"id":"body","glb":"puppet.glb","at":[1,2]}],
+"objects":[{"id":"o","shape":{"kind":"sphere","radius":1},"turn":[90],"material":"x"}],"moves":[{"id":"o","keys":[{"t":0},{"t":1,"target":[1]}]}],"lights":[{"id":"l","at":[],"power":1,"kind":{"kind":"point","radius":0.1}}]}"##)?
+        for c in cases {
+            let (_, _, r) = staged(dir.path(), scene_with(",\"use\":[${c.0}]"))?
+            assert !r.ok
+            let found = false
+            for f in r.findings { if f.code == c.1 && f.at.starts_with(c.2) { found = true } }
+            assert found
+        }
+    }
+}
+
+test "piece: a pale coat with few bounces is a warning" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("piece")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let text = scene_with(r##","use":[{"id":"pet","file":"pieces/pup.json"}]"##)
+        assert !staged(dir.path(), text)?.2.has("few_bounces")
+        assert staged(dir.path(), text.replace("\"samples\":4", "\"samples\":4,\"bounces\":8"))?.2.has("few_bounces")
+    }
+}
+
+priv const TREE: str = r##"{"format":"blood.piece/1","name":"tree","version":2,"needs":{"bounces":8},
+"params":{"height":{"default":4,"min":2,"max":9}},
+"materials":[{"id":"bark","color":"#403020"}],
+"woods":[{"id":"one","kind":"bare","stem":[0,0],"height":["=height","=height"],"bark":"bark"}]}"##
+
+test "piece: a recipe is one tree where the scene puts it, as tall as the scene says" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("recipe")?
+        defer std.test.TempDir.close_quiet(move dir)
+        std.sys.write_text(std.path.join(dir.path(), "tree.json"), TREE)?
+        let (d, w, r) = staged(dir.path(), scene_with(r##","use":[{"id":"t","file":"tree.json","at":[3,0,-2],"set":{"height":7}}]"##))?
+        assert r.ok && r.number("t.version") == 2.0 && r.number("t/one.plants") == 1.0
+        assert d.woods[0].height == [7.0, 7.0] && d.woods[0].stem == [3.0, -2.0]
+        assert w.groves[0].stands.len() == 1 && w.groves[0].sorts.len() == 1
+        let (_, _, plain) = staged(dir.path(), scene_with(r##","use":[{"id":"t","file":"tree.json"}]"##))?
+        assert plain.number("t.fingerprint") != r.number("t.fingerprint")
+        let (_, _, named) = staged(dir.path(), scene_with(r##","use":[{"id":"t","file":"tree.json","set":{"height":4.0}}]"##))?
+        assert named.number("t.fingerprint") == plain.number("t.fingerprint")
+        let (_, _, short) = staged(dir.path(), scene_with(r##","use":[{"id":"t","file":"tree.json","set":{"height":99}}]"##))?
+        assert !short.ok && short.has("out_of_range")
+    }
+}

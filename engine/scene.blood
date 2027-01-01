@@ -10,6 +10,7 @@ pub struct SceneDoc {
     pub format: str
     pub name: str
     pub source: Option<SourceDoc>
+    pub r#use: Vec<UseDoc> = []
     pub models: Vec<ModelDoc> = []
     pub moves: Vec<MoveDoc> = []
     pub materials: Vec<MaterialDoc> = []
@@ -22,6 +23,27 @@ pub struct SceneDoc {
     pub cameras: Vec<CameraDoc> = []
     pub render: RenderDoc = RenderDoc {}
     pub roblox: RobloxDoc = RobloxDoc {}
+}
+
+/// Something finished that stands in a file of its own: a character with its coat, a room, a park. What is in
+/// such a file is `PieceFile`.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct UseDoc {
+    /// A character goes by this name everywhere in the scene, as a model does: `moves` carries `pet`, and a
+    /// ball rides on `pet/mouth`. Whatever else the file has stands behind it, such as `pet/collar`.
+    pub id: str
+    /// Path to the file, relative to the scene file.
+    pub file: str
+    /// Where the file's own origin goes, and how the whole of it is turned and sized.
+    pub at: Vec<f64> = []
+    /// Degrees around X, then Y, then Z.
+    pub turn: Vec<f64> = []
+    pub scale: f64 = 1.0
+    /// Clips for the character instead of those that its file names.
+    pub play: Vec<CueDoc> = []
+    /// Choices of a file that is a recipe, such as `{"height": 12}`. The names are those of its `params`.
+    pub set: std.json.Value = std.json.Value.Null
 }
 
 /// What weighs something or yields. The first row that matches a part describes it, as in `bind`, and a part
@@ -160,8 +182,27 @@ pub struct MaterialDoc {
     /// Share of the light that thin cloth or paper passes on, scattered, to its other side. It
     /// means the whole sheet, whether the mesh is one surface or has two sides.
     pub translucency: f64 = 0.0
+    /// A finished picture, PNG or JPEG, relative to the scene file. It is laid once over the surface as the
+    /// shape unrolls. On a lathe and a cylinder its width goes round and its height from the bottom to the top.
+    /// The colour of the surface, if it has one, tints it. Only for `plain`.
+    pub image: Option<str>
+    /// A second picture of the same surface: green says how rough it is and blue how much of it is metal.
+    /// Both multiply `roughness` and `metallic`, which are 1 when they are not given.
+    pub image_surface: Option<str>
+    /// A clear coat over everything: lacquer on wood, the glaze of a pot.
+    pub lacquer: Option<LacquerDoc>
     /// Hair or pile that grows out of the surface.
     pub fur: Option<FurDoc>
+}
+
+/// A clear layer on top of a surface. What lies below is seen through it, and it has a shine of its own.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct LacquerDoc {
+    /// Share of the surface that it covers.
+    pub cover: f64 = 1.0
+    /// 0.03 is polished to a mirror, 0.2 is satin.
+    pub roughness: f64 = 0.05
 }
 
 /// Hair of a surface: fur, plush, the pile of a rug. Each hair grows at a place of its own on the
@@ -324,11 +365,13 @@ pub struct WoodsDoc {
     /// `pine`: bare trunk below, needles above. `bare`: a tree without leaves. `bush`: many thin stems.
     pub kind: str
     /// Corners [x, z] of the ground where they grow, in order around it.
-    pub area: Vec<Vec<f64>>
+    pub area: Vec<Vec<f64>> = []
+    /// One plant at this [x, z] instead of many over an area: a tree by the door.
+    pub stem: Vec<f64> = []
     /// Height of the ground.
     pub y: f64 = 0.0
     /// One plant for each square of this size, somewhere in it.
-    pub spacing: f64
+    pub spacing: f64 = 0.0
     /// The lowest and the highest plant.
     pub height: Vec<f64>
     pub bark: str

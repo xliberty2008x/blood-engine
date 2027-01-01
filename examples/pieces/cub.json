@@ -1,0 +1,19 @@
+{
+  "format": "blood.piece/1",
+  "name": "cub",
+  "models": [{ "id": "body", "glb": "cub.glb", "play": [{ "clip": "idle" }] }],
+  "bind": [
+    { "nodes": "body/cub/coat", "material": "coat" },
+    { "nodes": "body/cub/eyes", "material": "eye" },
+    { "nodes": "body/cub/nose", "material": "nose" }
+  ],
+  "materials": [
+    { "id": "coat", "roughness": 0.9, "fur": {
+      "length_mm": 24, "per_cm2": 150, "curl_mm": 0.6, "flow_deg": 14, "flow_mm": 25, "lock_mm": 7, "gather": 0.35, "roughness": 0.4, "min_px": 0.4,
+      "layers": [
+        { "share": 0.82, "length": 0.65, "width_um": 60, "random": { "length": 0.2, "turn_deg": 18 } },
+        { "share": 0.18, "length": 1.1, "width_um": 85, "random": { "length": 0.3, "turn_deg": 12 } }] } },
+    { "id": "eye", "color": "#140c08", "roughness": 0.04 },
+    { "id": "nose", "color": "#1b1716", "roughness": 0.35 }
+  ]
+}

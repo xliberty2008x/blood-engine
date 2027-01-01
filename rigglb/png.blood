@@ -1,0 +1,188 @@
+/// PNG, of every kind that its standard knows.
+namespace rigglb
+
+const PNG: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+
+/// How the pixels are kept: colour type and bits of one number.
+priv struct Head { wide: u64, high: u64, bits: u64, kind: u64, laced: bool, palette: Vec<u8>, clear: Vec<u8> }
+
+/// Numbers in one pixel.
+priv fn Head.lanes(h: Head) -> u64 { if h.kind == 2 { 3 } else if h.kind == 4 { 2 } else if h.kind == 6 { 4 } else { 1 } }
+/// Bytes of a row that is `wide` pixels long, without the byte before it that names its filter.
+priv fn Head.row(h: Head, wide: u64) -> u64 { (wide * h.lanes() * h.bits + 7) / 8 }
+
+/// Where the pixels of one pass go: the first column and row, and the steps between them.
+@derive(Copy)
+priv struct Pass { x: u64, y: u64, right: u64, down: u64 }
+const WHOLE: [Pass; 1] = [Pass { x: 0, y: 0, right: 1, down: 1 }]
+const LACE: [Pass; 7] = [
+    Pass { x: 0, y: 0, right: 8, down: 8 }, Pass { x: 4, y: 0, right: 8, down: 8 }, Pass { x: 0, y: 4, right: 4, down: 8 }
+    Pass { x: 2, y: 0, right: 4, down: 4 }, Pass { x: 0, y: 2, right: 2, down: 4 }, Pass { x: 1, y: 0, right: 2, down: 2 }, Pass { x: 0, y: 1, right: 1, down: 2 }
+]
+priv fn Pass.size(p: Pass, h: Head) -> (u64, u64) {
+    (if h.wide > p.x { (h.wide - p.x + p.right - 1) / p.right } else { 0u64 }, if h.high > p.y { (h.high - p.y + p.down - 1) / p.down } else { 0u64 })
+}
+
+/// A PNG of any kind that its standard knows. Colour profiles and gamma are left aside, as glTF asks: the colour
+/// is sRGB. Sixteen bits are rounded to eight.
+pub fn read_png(file: [u8]) -> Picture fails { Problem } {
+    if file.len() < 8 || file[0..8] != PNG { fail broken("header", "this is not a PNG") }
+    let (h, packed) = chunks(file)?
+    let passes = if h.laced { LACE[0..7] } else { WHOLE[0..1] }
+    let size = 0u64
+    for p in passes {
+        let (wide, high) = p.size(h)
+        if wide > 0 { size += high * (1 + h.row(wide)) }
+    }
+    let raw = try { std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: size })? } catch {
+        _ => fail broken("IDAT", "the pixels cannot be unpacked")
+    }
+    if raw.len() != size { fail broken("IDAT", "the picture ends before its last row") }
+    let out: Vec<u8> = Vec.filled(4 * h.wide * h.high, 0u8)
+    let at = 0u64
+    for p in passes {
+        let (wide, high) = p.size(h)
+        if wide == 0 || high == 0 { continue }
+        let row = h.row(wide)
+        if !unfilter(mut raw, at, row, high, std.num.max(1, h.lanes() * h.bits / 8)) { fail broken("IDAT", "a row has a filter that no PNG has") }
+        for y in 0..high {
+            let to = 4 * ((p.y + y * p.down) * h.wide + p.x)
+            if !h.unpack(raw, at + y * (row + 1) + 1, wide, mut out, to, 4 * p.right) { fail broken("PLTE", "a pixel has a colour that the palette does not have") }
+        }
+        at += high * (row + 1)
+    }
+    Picture { wide: h.wide, high: h.high, rgba: out }
+}
+
+/// Walk through the file: the header, the palette, and the packed pixels in one piece.
+priv fn chunks(file: [u8]) -> (Head, Vec<u8>) fails { Problem } {
+    let h = Head { wide: 0, high: 0, bits: 0, kind: 0, laced: false, palette: [], clear: [] }
+    let packed: Vec<u8> = []
+    let at = 8u64
+    loop {
+        if file.len() < at + 12 { fail broken("IEND", "the file ends too early") }
+        let size = be32(file, at)
+        if file.len() - at - 12 < size { fail broken("IEND", "the file ends too early") }
+        let body = file[at + 8..at + 8 + size]
+        let kind = be32(file, at + 4)
+        if std.hash.crc32(file[at + 4..at + 8 + size]).to_u64() != be32(file, at + 8 + size) { fail broken("byte $at", "the check sum does not fit what stands there") }
+        if at == 8 && kind != IHDR { fail broken("IHDR", "the header has to come first") }
+        if kind == IHDR {
+            if at != 8 || size != 13 || body[10] != 0u8 || body[11] != 0u8 || body[12] > 1u8 { fail broken("IHDR", "the header says something that no PNG says") }
+            h.wide = be32(body, 0)
+            h.high = be32(body, 4)
+            h.bits = body[8].to_u64()
+            h.kind = body[9].to_u64()
+            h.laced = body[12] == 1u8
+            let small = h.bits == 1 || h.bits == 2 || h.bits == 4
+            let known = (h.kind == 0 && (small || h.bits == 8 || h.bits == 16)) || (h.kind == 3 && (small || h.bits == 8))
+                || ((h.kind == 2 || h.kind == 4 || h.kind == 6) && (h.bits == 8 || h.bits == 16))
+            if !known || h.wide == 0 || h.high == 0 { fail broken("IHDR", "the header says something that no PNG says") }
+            if h.wide > PICTURE_SIDE || h.high > PICTURE_SIDE || h.wide * h.high > PICTURE_PIXELS { fail unread("IHDR", "${h.wide} x ${h.high} pixels are too many; make the picture smaller") }
+        }
+        else if kind == PLTE {
+            if size == 0 || size > 768 || size % 3 != 0 { fail broken("PLTE", "a palette has from 1 to 256 colours") }
+            h.palette = []
+            h.palette.push_bytes(body)
+        }
+        else if kind == TRNS { h.clear = []; h.clear.push_bytes(body) }
+        else if kind == IDAT { packed.push_bytes(body) }
+        else if kind == IEND { break }
+        // A capital first letter says that the picture cannot be shown without this.
+        else if file[at + 4] < 'a' { fail unread("byte $at", "a part that this reader does not know; save the picture as a plain PNG") }
+        at += size + 12
+    }
+    if h.kind == 3 && h.palette.len() == 0 { fail broken("PLTE", "the palette is missing") }
+    let paired = if h.kind == 0 { 2u64 } else { 6u64 }
+    if h.clear.len() > 0 && (h.kind == 0 || h.kind == 2) && h.clear.len() != paired { fail broken("tRNS", "expected one colour") }
+    (h, packed)
+}
+const IHDR: u64 = 0x49484452
+const PLTE: u64 = 0x504c5445
+const TRNS: u64 = 0x74524e53
+const IDAT: u64 = 0x49444154
+const IEND: u64 = 0x49454e44
+
+fn be32(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 24u64) | (b[at + 1].to_u64() << 16u64) | (b[at + 2].to_u64() << 8u64) | b[at + 3].to_u64()
+}
+
+/// Turn the differences that `rows` rows from `at` on keep back into numbers. `step`: bytes to the left neighbour.
+priv fn unfilter(mut raw: Vec<u8>, at: u64, row: u64, rows: u64, step: u64) -> bool {
+    for y in 0..rows {
+        let from = at + y * (row + 1) + 1
+        let filter = raw[from - 1]
+        let over = y > 0
+        if filter == 0u8 { continue }
+        if filter == 1u8 {
+            for i in from + step..from + row { raw[i] = raw[i].wrapping_add(raw[i - step]) }
+        } else if filter == 2u8 {
+            if over { for i in from..from + row { raw[i] = raw[i].wrapping_add(raw[i - row - 1]) } }
+        } else if filter == 3u8 {
+            for i in from..from + row {
+                let left = if i >= from + step { raw[i - step].to_u64() } else { 0u64 }
+                let up = if over { raw[i - row - 1].to_u64() } else { 0u64 }
+                raw[i] = raw[i].wrapping_add(((left + up) / 2).to_u8())
+            }
+        } else if filter == 4u8 {
+            for i in from..from + row {
+                let left = if i >= from + step { raw[i - step] } else { 0u8 }
+                let up = if over { raw[i - row - 1] } else { 0u8 }
+                let corner = if over && i >= from + step { raw[i - step - row - 1] } else { 0u8 }
+                raw[i] = raw[i].wrapping_add(nearest(left, up, corner))
+            }
+        } else { return false }
+    }
+    true
+}
+
+/// The neighbour that is nearest to left + up - corner.
+priv fn nearest(left: u8, up: u8, corner: u8) -> u8 {
+    let (a, b, c) = (left.to_i64(), up.to_i64(), corner.to_i64())
+    let (da, db, dc) = (std.i64.abs(b - c), std.i64.abs(a - c), std.i64.abs(a + b - c - c))
+    if da <= db && da <= dc { left } else if db <= dc { up } else { corner }
+}
+
+/// The pixels of one row, each `step` bytes after the last. False: one of them is not in the palette.
+priv fn Head.unpack(h: Head, raw: [u8], from: u64, wide: u64, mut out: Vec<u8>, to: u64, step: u64) -> bool {
+    let lanes = h.lanes()
+    if h.bits == 8 && lanes >= 3 && h.clear.len() == 0 {
+        for x in 0..wide {
+            let (a, b) = (from + lanes * x, to + step * x)
+            out[b] = raw[a]
+            out[b + 1] = raw[a + 1]
+            out[b + 2] = raw[a + 2]
+            out[b + 3] = if lanes == 4 { raw[a + 3] } else { 255u8 }
+        }
+        return true
+    }
+    let most = (1u64 << h.bits) - 1
+    for x in 0..wide {
+        let v = [0u64; 4]
+        for k in 0..lanes {
+            let i = x * lanes + k
+            v[k] = if h.bits == 8 { raw[from + i].to_u64() }
+                else if h.bits == 16 { (raw[from + 2 * i].to_u64() << 8u64) | raw[from + 2 * i + 1].to_u64() }
+                else { (raw[from + i * h.bits / 8].to_u64() >> (8 - h.bits - i * h.bits % 8)) & most }
+        }
+        let b = to + step * x
+        if h.kind == 3 {
+            let c = 3 * v[0]
+            if c >= h.palette.len() { return false }
+            for k in 0u64..3 { out[b + k] = h.palette[c + k] }
+            out[b + 3] = if v[0] < h.clear.len() { h.clear[v[0]] } else { 255u8 }
+            continue
+        }
+        let gray = lanes < 3
+        // One colour may stand for nothing at all.
+        let gone = h.clear.len() > 0
+        if gone { for k in 0..(if gray { 1u64 } else { 3u64 }) { if v[k] != (h.clear[2 * k].to_u64() << 8u64 | h.clear[2 * k + 1].to_u64()) { gone = false } } }
+        let cover = if gone { 0u64 } else if lanes == 2 { v[1] } else if lanes == 4 { v[3] } else { most }
+        for k in 0u64..3 { out[b + k] = eight(v[if gray { 0 } else { k }], most) }
+        out[b + 3] = eight(cover, most)
+    }
+    true
+}
+
+/// A number out of `most` as one out of 255.
+priv fn eight(v: u64, most: u64) -> u8 { ((v * 255 + most / 2) / most).to_u8() }

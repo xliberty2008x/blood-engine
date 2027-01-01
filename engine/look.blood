@@ -26,6 +26,9 @@ pub struct Look {
     pub translucency: f32 = 0.0
     /// The surface itself is not there: it only says where hair grows.
     pub bare: bool = false
+    /// Files of the picture that lies over the surface and of its shine, as they were read. Empty for none.
+    pub picture: Vec<u8> = []
+    pub sheen: Vec<u8> = []
 }
 
 const FLAT_COLOR: bloodshot.V3 = bloodshot.V3 { x: 0.5, y: 0.5, z: 0.5 }
@@ -44,6 +47,7 @@ pub fn tile_pixels(tile_m: f32, limit: u64) -> u64 {
 pub fn Look.new(doc: MaterialDoc, px_limit: u64, seed: u32) -> Option<Look> {
     let .Some(l) = Look.bake(doc, px_limit, seed) else { return .None }
     l.translucency = doc.translucency.to_f32()
+    if doc.lacquer is .Some(c) { l.finish.clearcoat = c.cover.to_f32(); l.finish.coat_roughness = c.roughness.to_f32() }
     if doc.fur is .Some(f) { l.bare = f.only }
     if l.translucency > 0.0 {
         // Light goes through the sheet, not around inside it.
@@ -56,11 +60,14 @@ pub fn Look.new(doc: MaterialDoc, px_limit: u64, seed: u32) -> Option<Look> {
 priv fn Look.bake(doc: MaterialDoc, px_limit: u64, seed: u32) -> Option<Look> {
     let color: Option<bloodshot.V3> = if doc.color is .Some(c) { color(c) } else { .None }
     if doc.recipe == "plain" {
-        let rough = (doc.roughness ?? 0.55).to_f32()
-        let metal = (doc.metallic ?? 0.0).to_f32()
+        // A picture of the shine multiplies these two, so without a number of its own it says all.
+        let mapped = doc.image_surface.is_some()
+        let rough = (doc.roughness ?? if mapped { 1.0 } else { 0.55 }).to_f32()
+        let metal = (doc.metallic ?? if mapped { 1.0 } else { 0.0 }).to_f32()
+        let bare = if doc.image.is_some() { bloodshot.v3(1.0, 1.0, 1.0) } else { FLAT_COLOR }
         return .Some(Look {
             id: doc.id.clone(), tile_m: 1.0, px: 0, texels: []
-            tint: color ?? FLAT_COLOR, gain: bloodshot.v3(1.0, 1.0, 1.0)
+            tint: color ?? bare, gain: bloodshot.v3(1.0, 1.0, 1.0)
             roughness: rough, metallic: metal
             finish: bloodshot.Material3D { roughness: rough, metallic: metal }
             family: "plain", glow: doc.glow.to_f32()
@@ -163,8 +170,13 @@ priv fn level_roughness(mut texels: Vec<bloodshot.PbrSample3D>, want: Option<f64
 /// How much light passes through, 0 for an opaque look.
 pub fn Look.clear(l: Look) -> f32 { if l.finish.ior > 0.0 { l.finish.transmission } else { 0.0 } }
 
+/// Round a part the picture meets itself, and along it it ends.
+priv fn bloodshot.Map3D.wrapped_once(m: bloodshot.Map3D) -> bloodshot.Map3D { bloodshot.Map3D { wrap_v: .Clamp, ..m } }
+
 /// Paint for one vertex: the surface's colour, corrected for the tile, kept physical.
 pub fn Look.paint(l: Look, color: bloodshot.V3) -> bloodshot.V3 {
+    // A picture holds the colours itself.
+    if l.picture.len() > 0 { return color }
     let c = bloodshot.v3(std.num.min(color.x, WHITEST), std.num.min(color.y, WHITEST), std.num.min(color.z, WHITEST))
     bloodshot.v3(
         std.f32.clamp(c.x * l.gain.x, 0.0, 1.0)
@@ -177,20 +189,47 @@ pub fn Look.paint(l: Look, color: bloodshot.V3) -> bloodshot.V3 {
 /// `metric_uv` reads UVs in metres, otherwise the tile is projected from the world axes the way
 /// Roblox projects a MaterialVariant.
 pub fn Look.trace(l: Look, mut g: bloodshot.Geometry3D, metric_uv: bool) -> bloodshot.Material3D fails { bloodshot.Error } {
+    if l.px == 0 {
+        let m = l.raw()
+        if l.picture.len() > 0 { m.albedo_map = g.encoded_image(l.picture)?.wrapped_once() }
+        if l.glow > 0.0 { m.emissive_map = m.albedo_map }
+        l.shine(mut m, mut g)?
+        return m
+    }
+    let n = l.px.to_u32()
+    let bound = l.bound(g.bake_pbr16(l.texels, n, n, l.tile_m, l.tile_m)?)
+    if metric_uv { bound.uv_scale = 1.0 / l.tile_m } else { bound.triplanar_scale = 1.0 / l.tile_m }
+    bound
+}
+
+/// Lay the scene's own picture of the shine over the surface.
+fn Look.shine(l: Look, mut m: bloodshot.Material3D, mut g: bloodshot.Geometry3D) fails { bloodshot.Error } {
+    if l.sheen.len() > 0 { m.metallic_roughness_map = g.encoded_image(l.sheen)?.wrapped_once() }
+}
+
+/// Does the scene lay pictures of its own over the surface?
+fn Look.pictured(l: Look) -> bool { l.picture.len() + l.sheen.len() > 0 }
+
+/// The picture of the file, unless the scene has one of its own for this surface.
+fn Look.keeps(l: Look, print: Option<Print>) -> Option<Print> { if l.picture.len() > 0 { .None } else { print } }
+
+/// The look without maps.
+fn Look.raw(l: Look) -> bloodshot.Material3D {
     let m = bloodshot.Material3D {
         albedo: bloodshot.v3(1.0, 1.0, 1.0), diffuse_transmission: l.translucency, ..l.finish.clone()
     }
     if l.glow > 0.0 { m.shadow_group = BULB }
-    if l.px == 0 { return m }
-    let n = l.px.to_u32()
-    let sw = g.bake_pbr16(l.texels, n, n, l.tile_m, l.tile_m)?
-    let bound = sw.apply(m, 1.0)
+    m
+}
+
+/// The look with these maps, which the mesh's own UVs cross once.
+fn Look.bound(l: Look, sw: bloodshot.PbrSwatch3D) -> bloodshot.Material3D {
+    let bound = sw.apply(l.raw(), 1.0)
     bound.height_scale = 0.0
     bound.height_map = bloodshot.Map3D {}
     bound.roughness = 1.0
     if l.glow > 0.0 { bound.emissive_map = bound.albedo_map }
     if sw.metallic.index != 0u32 { bound.metallic = 1.0 }
     if sw.coat_roughness.index != 0u32 { bound.coat_roughness = 1.0 }
-    if metric_uv { bound.uv_scale = 1.0 / l.tile_m } else { bound.triplanar_scale = 1.0 / l.tile_m }
     bound
 }

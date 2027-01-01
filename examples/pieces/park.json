@@ -1,0 +1,19 @@
+{
+  "format": "blood.piece/1",
+  "name": "park",
+  "materials": [
+    { "id": "snow", "color": "#e9edf2", "roughness": 0.9 },
+    { "id": "bark", "recipe": "timber_weathered", "color": "#574538", "contrast": 0.5, "roughness": 0.95 },
+    { "id": "twigs", "color": "#4b3f38", "roughness": 0.9 },
+    { "id": "needles", "color": "#3f4d38", "roughness": 0.7, "translucency": 0.15 }
+  ],
+  "objects": [
+    { "id": "ground", "shape": { "kind": "box", "size": [300, 0.4, 300] }, "at": [0, -0.2, -100], "material": "snow" }
+  ],
+  "woods": [
+    { "id": "pines", "kind": "pine", "area": [[-60, -9], [60, -9], [75, -110], [-75, -110]], "spacing": 4.2, "height": [13, 19], "bark": "bark", "needles": "needles", "snow": "snow", "seed": 4 },
+    { "id": "young", "kind": "bare", "area": [[-60, -11], [60, -11], [75, -80], [-75, -80]], "spacing": 3.4, "height": [3.5, 8], "bark": "twigs", "snow": "snow", "seed": 9 },
+    { "id": "brush", "kind": "bush", "area": [[-50, -7], [50, -7], [60, -50], [-60, -50]], "spacing": 1.7, "height": [0.6, 1.8], "bark": "twigs", "snow": "snow", "seed": 2 }
+  ],
+  "air": { "ambient": "#dfe5ec", "ambient_power": 1, "exposure": 1.25, "haze": { "half_m": 90, "from_m": 10, "color": "#b3b8bd" } }
+}

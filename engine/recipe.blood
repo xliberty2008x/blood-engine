@@ -1,0 +1,220 @@
+/// A recipe: a piece of the library with numbers that a scene may choose. `"=height / 2"` stands where a
+/// number would, and `"=paint"` where a string would. This fills them in before the piece is read, so what
+/// reads it sees only plain JSON.
+///
+/// `params` names each choice with its `default` and `about`, and a number may have `min` and `max`.
+/// `version`, `about` and `needs` describe the piece and are taken out of the text too.
+namespace engine
+
+/// A filled piece and what it says about itself.
+pub struct Recipe {
+    pub text: str
+    pub version: u64 = 1
+    pub about: str = ""
+    /// `needs.bounces`: a scene with fewer makes this piece look wrong.
+    pub bounces: Option<u64> = .None
+    /// The file names choices, so the text depends on what the scene chose.
+    pub chooses: bool = false
+}
+
+priv struct Choice {
+    number: Option<f64> = .None
+    word: str = ""
+}
+
+priv struct Sum {
+    text: str
+    at: u64 = 0
+    /// Why it cannot be counted.
+    bad: str = ""
+}
+
+/// `set` holds the choices of a scene, an object with a value for each name, or `Null` for the defaults.
+pub fn fill_recipe(text: str, set: std.json.Value, at: str, mut r: Report) -> Option<Recipe> {
+    let file = "$at.file"
+    let root = try { std.json.decode<std.json.Value>(text)? } catch {
+        bad => { r.error("json", file, bad.format_in(text)); return .None }
+    }
+    if !(root is .Object { .. }) { r.error("bad_value", file, "a piece is a JSON object"); return .None }
+    let errors = r.findings.len()
+    let recipe = Recipe { text: "" }
+    let choices: Map<str, Choice> = Map.new()
+    if member(root, "params") is .Some(p) { read_choices(p, set, at, mut choices, mut r); recipe.chooses = true }
+    check_names(set, choices, at, mut r)
+    if member(root, "version") is .Some(v) {
+        let n = number_of(v) ?? 0.0
+        if n >= 1.0 && n <= 1000000.0 && std.f64.floor(n) == n { recipe.version = n.to_u64() }
+        else { r.error("bad_value", "$file.version", "expected a whole number from 1") }
+    }
+    if member(root, "about") is .Some(v) { if v is .Str { value } { recipe.about = value.clone() } }
+    if member(root, "needs") is .Some(needs) {
+        if member(needs, "bounces") is .Some(v) {
+            let n = number_of(v) ?? 0.0
+            if n >= 1.0 && n <= 32.0 { recipe.bounces = .Some(n.to_u64()) }
+            else { r.error("out_of_range", "$file.needs.bounces", "expected 1 to 32") }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    write_value(root, choices, file, true, mut out, mut r)
+    if r.findings.len() > errors { return .None }
+    recipe.text = out.to_str() ?? ""
+    .Some(recipe)
+}
+
+priv fn member(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    try { .Some(v.get(key)?) } catch { _ => .None }
+}
+
+priv fn number_of(v: std.json.Value) -> Option<f64> {
+    if v is .Number { value } { try { .Some(std.num.parse_f64(value.text)?) } catch { _ => .None } } else { .None }
+}
+
+priv fn read_choices(params: std.json.Value, set: std.json.Value, use_at: str, mut out: Map<str, Choice>, mut r: Report) {
+    let .Object { keys, values } = params else { r.error("bad_value", "$use_at.file: params", "expected an object"); return }
+    for i in 0..keys.len() {
+        let name = keys.get(i).clone()
+        let param = values.get(i).clone()
+        let at = "$use_at.file: params.$name"
+        let .Some(standard) = member(param, "default") else { r.error("bad_value", at, "a param needs a default"); continue }
+        let given = member(set, name)
+        let value = if given is .Some(g) { g } else { standard.clone() }
+        if number_of(standard) is .Some(_) {
+            let .Some(n) = number_of(value) else { r.error("bad_value", "$use_at.set.$name", "$name is a number"); continue }
+            if member(param, "min") is .Some(m) {
+                let low = number_of(m) ?? n
+                if n < low { r.error("out_of_range", "$use_at.set.$name", "$name is $n, the least is $low") }
+            }
+            if member(param, "max") is .Some(m) {
+                let high = number_of(m) ?? n
+                if n > high { r.error("out_of_range", "$use_at.set.$name", "$name is $n, the most is $high") }
+            }
+            out.insert(name.clone(), Choice { number: .Some(n) })
+        } else if standard is .Str { .. } {
+            let .Str { value: word } = value else { r.error("bad_value", "$use_at.set.$name", "$name is a string"); continue }
+            out.insert(name.clone(), Choice { word: word.clone() })
+        } else {
+            r.error("bad_value", "$at.default", "expected a number or a string")
+        }
+    }
+}
+
+/// A misspelled name in `set` would otherwise leave the default, silently.
+priv fn check_names(set: std.json.Value, choices: Map<str, Choice>, use_at: str, mut r: Report) {
+    if set is .Null { return }
+    let .Object { keys, .. } = set else { r.error("bad_value", "$use_at.set", "expected an object of names and values"); return }
+    for i in 0..keys.len() {
+        let name = keys.get(i).clone()
+        if !choices.contains(name) { r.error("unknown_param", "$use_at.set.$name", "the file has no param $name") }
+    }
+}
+
+priv fn write_value(v: std.json.Value, choices: Map<str, Choice>, at: str, top: bool, mut out: std.bytes.Bytes, mut r: Report) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool { value } => out.push_str(if value { "true" } else { "false" })
+        .Number { value } => out.push_str(value.text)
+        .Str { value } => {
+            if value.starts_with("=") { write_filled(value, choices, at, mut out, mut r) }
+            else { std.json.push_str(mut out, value) }
+        }
+        .List { items } => {
+            out.push_str("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(",") }
+                write_value(items.get(i).clone(), choices, "$at[$i]", false, mut out, mut r)
+            }
+            out.push_str("]")
+        }
+        .Object { keys, values } => {
+            out.push_str("{")
+            let first = true
+            for i in 0..keys.len() {
+                let key = keys.get(i).clone()
+                if top && (key == "params" || key == "version" || key == "about" || key == "needs") { continue }
+                if !first { out.push_str(",") }
+                first = false
+                std.json.push_str(mut out, key)
+                out.push_str(":")
+                write_value(values.get(i).clone(), choices, "$at.$key", false, mut out, mut r)
+            }
+            out.push_str("}")
+        }
+    }
+}
+
+priv fn write_filled(text: str, choices: Map<str, Choice>, at: str, mut out: std.bytes.Bytes, mut r: Report) {
+    // A name alone may stand for a string.
+    let alone = text[1..text.len()].clone().trim()
+    if choices.lookup(alone.clone()) is .Some(c) {
+        if c.number.is_none() { std.json.push_str(mut out, c.word); return }
+    }
+    let s = Sum { text: text.clone(), at: 1 }
+    let x = sum(mut s, choices, 0)
+    skip_spaces(mut s)
+    if s.bad.len() == 0 && s.at < s.text.len() { s.bad = "unexpected text after the number" }
+    if s.bad.len() == 0 && !std.f64.is_finite(x) { s.bad = "the result is not a finite number" }
+    if s.bad.len() > 0 { r.error("bad_expression", at, "${s.bad} in '$text'"); out.push_str("0"); return }
+    // Whole numbers stay whole: a seed or a count is read as one.
+    if std.f64.floor(x) == x && std.f64.abs(x) < 1.0e15 { out.push_str("${x.to_i64()}") } else { out.push_str("$x") }
+}
+
+priv fn skip_spaces(mut s: Sum) {
+    while s.at < s.text.len() && s.text.byte(s.at) == ' ' { s.at += 1 }
+}
+
+priv fn next(mut s: Sum) -> u8 {
+    skip_spaces(mut s)
+    if s.at < s.text.len() { s.text.byte(s.at) } else { 0u8 }
+}
+
+priv fn sum(mut s: Sum, choices: Map<str, Choice>, depth: u64) -> f64 {
+    let x = product(mut s, choices, depth)
+    while s.bad.len() == 0 {
+        let c = next(mut s)
+        if c != '+' && c != '-' { break }
+        s.at += 1
+        let y = product(mut s, choices, depth)
+        x = if c == '+' { x + y } else { x - y }
+    }
+    x
+}
+
+priv fn product(mut s: Sum, choices: Map<str, Choice>, depth: u64) -> f64 {
+    let x = term(mut s, choices, depth)
+    while s.bad.len() == 0 {
+        let c = next(mut s)
+        if c != '*' && c != '/' { break }
+        s.at += 1
+        let y = term(mut s, choices, depth)
+        x = if c == '*' { x * y } else { x / y }
+    }
+    x
+}
+
+priv fn name_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' }
+
+priv fn term(mut s: Sum, choices: Map<str, Choice>, depth: u64) -> f64 {
+    if depth > 32 { s.bad = "nested too deeply"; return 0.0 }
+    let c = next(mut s)
+    if c == '-' { s.at += 1; return -term(mut s, choices, depth + 1) }
+    if c == '(' {
+        s.at += 1
+        let x = sum(mut s, choices, depth + 1)
+        if next(mut s) == ')' { s.at += 1 } else if s.bad.len() == 0 { s.bad = "a bracket is not closed" }
+        return x
+    }
+    let from = s.at
+    while s.at < s.text.len() && (name_byte(s.text.byte(s.at)) || s.text.byte(s.at) == '.') { s.at += 1 }
+    if s.at == from { s.bad = "expected a number or a name"; return 0.0 }
+    let word = s.text[from..s.at].clone()
+    if c >= '0' && c <= '9' {
+        return try { std.num.parse_f64(word)? } catch { _ => { s.bad = "$word is not a number"; 0.0 } }
+    }
+    if choices.lookup(word.clone()) is .Some(choice) {
+        if choice.number is .Some(n) { return n }
+        s.bad = "$word is a string"
+        return 0.0
+    }
+    s.bad = "no param $word"
+    0.0
+}
