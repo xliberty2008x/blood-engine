@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 2027-01-01 · feat · [Перевірка опори в готовому русі](examples/support-audit/README.md): у яких кадрах навантажена нога чи лапа ковзає, висить або провалюється в нерівну землю, що осідає. [Задача №161](https://github.com/xliberty2008x/blood-engine/issues/161).
 - 2027-01-01 · fix · `scripts/setup.sh` переходить на нову версію Blood у теці, де вже стояла попередня. Раніше він спинявся на `existing pkg/ is incomplete`. Стара копія пакетів лишається в `.work/bloodshot/.toolchain/pkg-before.*`.
 - 2027-01-01 · chore · Blood 0.0.30 замість 0.0.23 і свіжий Bloodshot. Правила мови для агентів тепер беремо з самого компілятора: `scripts/blood-skill.sh`. [Як переходити на наступну версію](vendor/bloodshot/README.md#нова-версія-blood).
 - 2027-01-01 · feat · [Речі в сцені](docs/agents/engine.md#речі): розділ `bodies`. Банка опускається на полицю, втоплена коробка виходить зі столу, книжки, змодельовані трохи одна в одній, стають у ряд, а стілець на коліщатах тоне у ворсі килима рівно настільки, скільки важить. `settle` рахує це один раз разом із тканиною, а кадр, пакет Roblox і `audit` беруть речі вже на місцях. [Задача №31](https://github.com/xliberty2008x/blood-engine/issues/31), [№33](https://github.com/xliberty2008x/blood-engine/issues/33), [№26](https://github.com/xliberty2008x/blood-engine/issues/26).
