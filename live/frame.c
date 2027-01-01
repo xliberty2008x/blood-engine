@@ -174,7 +174,7 @@ static void pace(Pace *p, double ms) {
 }
 
 typedef struct {
-    WGPUBuffer buffers[7]; // xyz, normals, affine rows, RGB, materials, indices, blockers
+    WGPUBuffer buffers[8]; // xyz, normals, affine rows, RGB, materials, indices, blockers, where each can shade
     uint32_t *meshes;
     size_t count;
     float initial[20]; // camera rows, lamp, exposure
@@ -195,35 +195,36 @@ static uint8_t *read_input(const char *name, size_t *size) {
     return bytes;
 }
 
-static void load(const uint8_t *bytes, size_t size, uint64_t n[8], void *data[7], Scene *scene) {
+static void load(const uint8_t *bytes, size_t size, uint64_t n[9], void *data[8], Scene *scene) {
     uint8_t error[512] = {0};
-    if (live_scene(bytes, size, n, 8, error, sizeof error,
+    if (live_scene(bytes, size, n, 9, error, sizeof error,
         data[0], n[0], data[1], n[1], data[2], n[2], data[3], n[3], data[5], n[4],
         scene->meshes, n[5], data[4], n[6], scene->meshes ? scene->initial : NULL, scene->meshes ? 20 : 0,
-        data[6], n[7])) return;
+        data[6], n[7], data[7], n[8])) return;
     if (!error[0]) problem("length", "buffers", "Звірте довжини буферів з описом сцени.");
     fprintf(stderr, "%s\n", (const char *)error);
     exit(1);
 }
 
 static Scene upload(WGPUDevice device, WGPUBindGroupLayout layout, WGPUBuffer camera,
-                    const uint8_t *bytes, size_t size, uint64_t n[8]) {
+                    const uint8_t *bytes, size_t size, uint64_t n[9]) {
     Scene scene = {.count = n[5], .meshes = calloc(n[5], sizeof(uint32_t))};
     if (!scene.meshes) problem("memory", "meshes", "Перевірте доступну пам’ять.");
-    void *data[7];
-    const uint64_t counts[7] = {n[0], n[1], n[2], n[3], n[6], n[4], n[7]};
-    for (int i = 0; i < 7; i++) {
-        WGPUBufferUsage usage = i == 6 ? WGPUBufferUsage_Storage : i == 5 ? WGPUBufferUsage_Index : WGPUBufferUsage_Vertex;
+    void *data[8];
+    const uint64_t counts[8] = {n[0], n[1], n[2], n[3], n[6], n[4], n[7], n[8]};
+    for (int i = 0; i < 8; i++) {
+        WGPUBufferUsage usage = i >= 6 ? WGPUBufferUsage_Storage : i == 5 ? WGPUBufferUsage_Index : WGPUBufferUsage_Vertex;
         scene.buffers[i] = buffer(device, usage, counts[i]*4, true);
         data[i] = wgpuBufferGetMappedRange(scene.buffers[i], 0, counts[i]*4);
         if (!data[i]) problem("memory", "buffers", "Перевірте доступну пам’ять пристрою.");
     }
     load(bytes, size, n, data, &scene);
-    for (int i = 0; i < 7; i++) wgpuBufferUnmap(scene.buffers[i]);
+    for (int i = 0; i < 8; i++) wgpuBufferUnmap(scene.buffers[i]);
     WGPUBindGroupEntry entries[] = {{.binding = 0, .buffer = camera, .size = sizeof scene.initial},
-                                    {.binding = 1, .buffer = scene.buffers[6], .size = WGPU_WHOLE_SIZE}};
+                                    {.binding = 1, .buffer = scene.buffers[6], .size = WGPU_WHOLE_SIZE},
+                                    {.binding = 2, .buffer = scene.buffers[7], .size = WGPU_WHOLE_SIZE}};
     scene.view = wgpuDeviceCreateBindGroup(device, &(WGPUBindGroupDescriptor){
-        .layout = layout, .entryCount = 2, .entries = entries});
+        .layout = layout, .entryCount = 3, .entries = entries});
     return scene;
 }
 
@@ -395,8 +396,8 @@ static int run(int argc, char **argv) {
     WGPUExtent3D size = argc >= 3 ? (WGPUExtent3D){1920,1080,1} : (WGPUExtent3D){384,216,1};
     size_t size_bytes = 0;
     uint8_t *bytes = path ? read_input(path, &size_bytes) : NULL;
-    uint64_t lengths[8] = {0};
-    load(bytes, size_bytes, lengths, (void *[7]){0}, &(Scene){0});
+    uint64_t lengths[9] = {0};
+    load(bytes, size_bytes, lengths, (void *[8]){0}, &(Scene){0});
     WGPUTextureFormat format = WGPUTextureFormat_RGBA8Unorm;
     WGPUSurface surface = NULL;
     void *layer = NULL;
@@ -417,9 +418,11 @@ static int run(int argc, char **argv) {
         {.binding = 0, .visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment,
          .buffer = {.type = WGPUBufferBindingType_Uniform, .minBindingSize = sizeof(float[20])}},
         {.binding = 1, .visibility = WGPUShaderStage_Fragment,
-         .buffer = {.type = WGPUBufferBindingType_ReadOnlyStorage, .minBindingSize = sizeof(float[4])}}};
+         .buffer = {.type = WGPUBufferBindingType_ReadOnlyStorage, .minBindingSize = sizeof(float[4])}},
+        {.binding = 2, .visibility = WGPUShaderStage_Fragment,
+         .buffer = {.type = WGPUBufferBindingType_ReadOnlyStorage, .minBindingSize = sizeof(uint32_t[10])}}};
     WGPUBindGroupLayout group = wgpuDeviceCreateBindGroupLayout(device, &(WGPUBindGroupLayoutDescriptor){
-        .entryCount = 2, .entries = bindings});
+        .entryCount = 3, .entries = bindings});
     WGPUPipelineLayout layout = wgpuDeviceCreatePipelineLayout(device, &(WGPUPipelineLayoutDescriptor){
         .bindGroupLayoutCount = 1, .bindGroupLayouts = &group});
     WGPURenderPipeline render = pipeline(device, layout, format);
@@ -439,7 +442,7 @@ static int run(int argc, char **argv) {
     resize(device, &target, size, 0, format);
     free(scene.meshes);
     wgpuBindGroupRelease(scene.view); wgpuBufferRelease(camera);
-    for (int i = 0; i < 7; i++) wgpuBufferRelease(scene.buffers[i]);
+    for (int i = 0; i < 8; i++) wgpuBufferRelease(scene.buffers[i]);
     wgpuRenderPipelineRelease(render);
     wgpuPipelineLayoutRelease(layout); wgpuBindGroupLayoutRelease(group);
     wgpuQueueRelease(queue); wgpuDeviceRelease(device);

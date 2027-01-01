@@ -6,6 +6,19 @@
 // A rod stands among the boxes as its two ends, each with a radius as the last number. A box has zeros there.
 fn boxes_after(spheres: u32) -> u32 { return (arrayLength(&blockers) - 3u * spheres) / 4u; }
 
+// Which blockers can shade a place: a grid over XZ with one bit per blocker in each cell, made by reach.blood.
+// A list holds for every point of its cell from the lowest blocker up, and the outer cells go on without an end.
+struct Reach {
+  corner: vec2f,
+  per: vec2f, // cells in a metre along X and Z
+  floor: f32, // the lowest point that the lists hold for
+  side: u32,  // cells along each axis, zero without lists: every point looks at everything
+  words: u32, // in a cell
+  spare: u32,
+  bits: array<u32>,
+}
+@group(0) @binding(2) var<storage, read> reach: Reach;
+
 const NEAR = 8; // blockers that can shade one point at once
 
 // Integral of (a + b x) / (x x + r r)^2 from u to w, the light of a part of a strip on a tilted surface.
@@ -218,22 +231,36 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   let wide = vec4f(min(low, vec2f(0.0)), max(high, vec2f(0.0)));
   let beam = Beam(low, high, h, 0.5 * (wide.zw + wide.xy), 0.5 * (wide.zw - wide.xy));
   var near = Near();
-  for (var i = 0u; i < spheres; i++) {
-    let ball = blockers[i];
-    let c = ball.xyz - p;
-    if (meets(beam, c, ball.www) && dot(c, n) + 0.999 * ball.w > 0.0) { keep(&near, i, length(max(abs(c) - ball.w, vec3f(0.0)))); }
-  }
-  for (var i = spheres; i < spheres + boxes; i++) {
-    let one = blockers[2u * i - spheres];
-    let two = blockers[2u * i - spheres + 1u];
-    var c = one.xyz - p;
-    var half = two.xyz;
-    if (one.w > 0.0) {
-      // The box around the rod is enough to choose what is near.
-      half = 0.5 * abs(two.xyz - one.xyz) + max(two.w, one.w);
-      c = 0.5 * (two.xyz + one.xyz) - p;
+  let things = spheres + boxes;
+  let listed = reach.side > 0u && p.y >= reach.floor;
+  let cell = vec2u(clamp((p.xz - reach.corner) * reach.per, vec2f(0.0), vec2f(f32(reach.side) - 0.5)));
+  let list = (cell.y * reach.side + cell.x) * reach.words;
+  for (var first = 0u; first < things; first += 32u) {
+    var left = 0xffffffffu >> (32u - min(things - first, 32u));
+    if (listed) { left = reach.bits[list + first / 32u]; }
+    for (; left != 0u; left &= left - 1u) {
+      let i = first + firstTrailingBit(left);
+      var c: vec3f;
+      var half: vec3f;
+      if (i < spheres) {
+        let ball = blockers[i];
+        c = ball.xyz - p;
+        half = ball.www;
+      } else {
+        let one = blockers[2u * i - spheres];
+        let two = blockers[2u * i - spheres + 1u];
+        c = one.xyz - p;
+        half = two.xyz;
+        if (one.w > 0.0) {
+          // The box around the rod is enough to choose what is near.
+          half = 0.5 * abs(two.xyz - one.xyz) + max(two.w, one.w);
+          c = 0.5 * (two.xyz + one.xyz) - p;
+        }
+      }
+      // A sphere faces the surface with its radius, a box with its farthest corner.
+      let out = select(dot(half, abs(n)), half.x, i < spheres);
+      if (meets(beam, c, half) && dot(c, n) + 0.999 * out > 0.0) { keep(&near, i, length(max(abs(c) - half, vec3f(0.0)))); }
     }
-    if (meets(beam, c, half) && dot(c, n) + 0.999 * dot(half, abs(n)) > 0.0) { keep(&near, i, length(max(abs(c) - half, vec3f(0.0)))); }
   }
   if (near.count == 0u) { return 1.0; }
   let step = 2.0 * lamp.half.y / f32(strips);

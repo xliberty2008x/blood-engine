@@ -445,6 +445,24 @@ def verify_shadow(folder):
     print(f"rack of 15: worst difference {100*worst/here:.2f}% of the open table there")
     assert worst < 0.02*here
 
+    # Lists of what shades where hold for the cells of a grid, from the lowest thing up. Forty balls take two words
+    # a cell, the slab under the table lets the table have lists, and beside the things the outer cells go on.
+    balls = [(-0.9+0.2*(i % 10), 0.05+0.01*i, -0.3+0.2*(i//10), 0.02+0.001*i) for i in range(40)]
+    slab = (0, -0.1, 0, 0.05, 0.01, 0.05)
+    spots = [(-0.9, -0.28), (-0.3, 0.1), (0.3, 0.32), (0.92, 0.36), (0.5, 0.05), (-1.0, 0.3), (1.05, 0.42), (-1.12, -0.35)]
+    worst = deepest = 0
+    for px, pz in spots:
+        values = [look(dict(table, spheres=sum(map(list, balls), []), boxes=b), px, pz)(px, pz) for b in ([], list(slab))]
+        assert values[0] == values[1], (px, pz, values)
+        # The pixel that was read begins at the middle of the picture.
+        q = (px+1/270, pz+1/270)
+        open_table = lamp_reference(q, lambda p, d: False, steps=(300, 60))
+        expected = lamp_reference(q, lambda p, d: any(crosses_ball(b)(p, d) for b in balls), steps=(300, 60))
+        worst = max(worst, abs(values[1]-expected)/open_table)
+        deepest = max(deepest, 1-expected/open_table)
+    print(f"forty balls: shade up to {100*deepest:.0f}%, worst difference {100*worst:.2f}% of the open table, the same with and without lists")
+    assert deepest > 0.2 and worst < 0.02
+
     for bad, code in [(dict(table, spheres=[0, 0, 0]), "length"), (dict(table, boxes=[0]*6), "range"), (dict(table, spheres=[0, 0, 0, -1]), "range"),
                       (dict(table, rods=[0]*7), "length"), (dict(table, rods=[0, 0, 0, 1]*2), "range")]:
         path.write_text(json.dumps(dict(bad, camera=looking((0, 1, 1), (0, 0, 0)))))
