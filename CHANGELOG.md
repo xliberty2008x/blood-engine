@@ -25,6 +25,7 @@
 - 2026-12-31 · feat · [Згладжування стрічок](subpixel/README.md) переходить від центра пікселя до вибірок MSAA за радіусом. Задача [#183](https://github.com/xliberty2008x/blood-engine/issues/183).
 - feat · [Реакція опори за рухом центра мас](inertial/README.md). Задача [#187](https://github.com/xliberty2008x/blood-engine/issues/187).
 - feat · [Пластичний рух країв губ під час розкривання щелепи](labial/README.md). Задача [#185](https://github.com/xliberty2008x/blood-engine/issues/185).
+- feat · [Просторова неоднорідність ворсу за матеріальними координатами](fleece/README.md). Задача [#186](https://github.com/xliberty2008x/blood-engine/issues/186).
 
 - 2026-12-31 · fix · Кулі, що торкаються точно, розходяться після ковзного удару за кілька подій, а не зустрічаються в ту саму мить без кінця. Задача [#18](https://github.com/xliberty2008x/blood-engine/issues/18)
 - 2026-12-31 · feat · [Зісковзування наклейки](balls/cue.md#зісковзування-наклейки): за конусом тертя куля йде вбік і слабше. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
