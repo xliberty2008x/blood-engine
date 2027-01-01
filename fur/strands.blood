@@ -143,6 +143,10 @@ pub struct Tubes {
 }
 
 const SIDES: u64 = 3
+/// A hair with a radius below so many times `fine` is a band, which costs a third of a body with three sides.
+const FLAT: f64 = 3.0
+/// Seen from all around, a band is on average as wide as a body with three sides when it is so many radii wide.
+const BAND: f64 = 2.598076211353316
 /// Points along a hair at most, for the bits of `needed`.
 const MOST: u64 = 24
 
@@ -205,6 +209,8 @@ pub fn tubes(strands: [f32], knots: u64, hairs: [u32], fine: [f32], from: u64, t
         let wider = if left > 0.0 { whole / left } else { 1.0f64 }
         // Not all hairs show the same edge.
         let own = if h < hairs.len() { hairs[h] } else { h.to_u32() }
+        let flat = h < fine.len() && strands[at + 3].to_f64() < FLAT * fine[h].to_f64()
+        let sides = if flat { 2u64 } else { SIDES }
         let angle = 2.0 * std.f64.PI * chance(7, own.to_u64(), 0)
         // The plane in which a hair bends goes along with the skin, and so do the sides then.
         let (root, tip) = (knot(strands, at, 0), knot(strands, at, knots - 1).sub(knot(strands, at, 0)))
@@ -223,22 +229,30 @@ pub fn tubes(strands: [f32], knots: u64, hairs: [u32], fine: [f32], from: u64, t
             let over = way.cross(side)
             let ends = i + 1 == n
             let wide = if ends { 0.0f64 } else { wider * strands[at + 4 * j + 3].to_f64() }
-            // Two at the tip: each side keeps a corner that goes along with one at its foot.
-            for k in 0..if ends { SIDES - 1 } else { SIDES } {
+            // One less at the tip: each side keeps a corner there that goes along with one at its foot.
+            for k in 0..if ends { sides - 1 } else { sides } {
                 let angle = turn * k.to_f64()
                 let d = side.mul(std.f64.cos(angle)).add(over.mul(std.f64.sin(angle)))
+                let normal = d
+                if flat {
+                    // One side of such a body, as wide as it takes. The light finds it as round.
+                    let edge = side.mul(1.0 - 2.0 * k.to_f64())
+                    d = edge.mul(0.5 * BAND)
+                    normal = edge.mul(std.f64.sin(0.5 * turn)).add(over.mul(std.f64.cos(0.5 * turn)))
+                }
                 let p = knot(strands, at, j).add(d.mul(wide))
                 for x in [p.x, p.y, p.z] { out.points.push(x.to_f32()) }
-                for x in [d.x, d.y, d.z] { out.normals.push(x.to_f32()) }
+                for x in [normal.x, normal.y, normal.z] { out.normals.push(x.to_f32()) }
                 out.uvs.push(k.to_f32() / SIDES.to_f32())
                 out.uvs.push(j.to_f32() / (knots - 1).to_f32())
                 out.hair.push(own)
             }
             if ends { continue }
-            let ring = first + (SIDES * i).to_u32()
-            for k in 0u32..3 {
-                let (a, b) = (ring + k, ring + (k + 1) % 3)
-                if i + 2 == n { for q in [a, b, ring + 3 + k % 2] { out.faces.push(q) } } else { for q in [a, b, a + 3, a + 3, b, b + 3] { out.faces.push(q) } }
+            // A band has one side, a body as many as edges.
+            let (ring, edges) = (first + (sides * i).to_u32(), sides.to_u32())
+            for k in 0..if flat { 1u32 } else { edges } {
+                let (a, b) = (ring + k, ring + (k + 1) % edges)
+                if i + 2 == n { for q in [a, b, ring + edges + k % 2] { out.faces.push(q) } } else { for q in [a, b, a + edges, a + edges, b, b + edges] { out.faces.push(q) } }
             }
         }
     }
