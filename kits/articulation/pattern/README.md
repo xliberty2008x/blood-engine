@@ -8,38 +8,42 @@
 
 ~~~bash
 set -euo pipefail
-tmp="`(mktemp -d)"
-git show 54ab8f5db977bf920a6736078b5b2712c2efac27:kits/articulation/lib/workspace.py |
-    python3 - kits/articulation/pattern/packages.json --out "`tmp/work"
+tmp="$(mktemp -d)"
+if [[ -f kits/articulation/lib/workspace.py ]]; then
+    python3 kits/articulation/lib/workspace.py kits/articulation/pattern/packages.json --out "$tmp/work"
+else
+    git show 54ab8f5db977bf920a6736078b5b2712c2efac27:kits/articulation/lib/workspace.py |
+        python3 - kits/articulation/pattern/packages.json --out "$tmp/work"
+fi
 (
     source scripts/env.sh
     engine_toolchain
-    cd "`tmp/work"
-    "`BLOOD" check pattern
-    "`BLOOD" test pattern
-    "`BLOOD" test pattern --release
-    "`BLOOD" check patternio
-    "`BLOOD" build patternio.main -o "`tmp/pattern"
+    cd "$tmp/work"
+    "$BLOOD" check pattern
+    "$BLOOD" test pattern
+    "$BLOOD" test pattern --release
+    "$BLOOD" check patternio
+    "$BLOOD" build patternio.main -o "$tmp/pattern"
 )
 ~~~
 
-В інтегрованому дереві перші дві команди після створення теки замінює `python3 kits/articulation/lib/workspace.py kits/articulation/pattern/packages.json --out "`tmp/work"`.
 Лише оболонка `patternio` запитує дозволи командного рядка та файлової системи. Додаток може напряму викликати `pattern.build(profile, text)?` і передати байти результату `compose.build_with(profile, bytes, inputs)?`.
 
 ## Зразок на двох профілях
 
-У зведеному дереві візьміть [форму](sample.json) і готову програму `assemble` після [перевірки профілів A та B](../../../examples/articulation/README.md). Додайте в обидва документи ті самі три призначення матеріалів і використайте на них один файл форм. Код нижче тільки готує дані. Положення, орієнтацію і прив'язки обчислює Blood.
+У зведеному дереві візьміть [форму](sample.json) і готову програму `assemble` після [перевірки профілів A та B](../../../examples/articulation/README.md). Виконайте обидва блоки в одній сесії Bash. Змінна `PAIR` може вказувати іншу теку з готовою програмою. Додайте в обидва документи ті самі три призначення матеріалів і використайте на них один файл форм. Код нижче тільки готує дані. Положення, орієнтацію і прив'язки обчислює Blood.
 
 ~~~bash
+pair="${PAIR:-../pair}"
 python3 - kits/articulation/pattern/sample.json >"$tmp/forms.jsonl" <<'PY'
 import json,sys
 for op in json.load(open(sys.argv[1])):
     print(json.dumps(op,separators=(",",":")))
 PY
 for key in a b; do
-    d="`tmp/`key"
-    mkdir "`d"
-    python3 - "examples/articulation/`key.json" "`d/input.json" <<'PY'
+    d="$tmp/$key"
+    mkdir "$d"
+    python3 - "examples/articulation/$key.json" "$d/input.json" <<'PY'
 from pathlib import Path
 import json,sys
 source,target=map(Path,sys.argv[1:])
@@ -54,9 +58,9 @@ doc["scene"]["bind"]+=[
     {"nodes":"Unit/Shell/Tips","material":"Tip"}]
 target.write_text(json.dumps(doc)+"\n")
 PY
-    "`tmp/pattern" "`d/input.json" "$tmp/forms.jsonl" "`d/shape.glb"
-    ../pair/assemble build "`d/input.json" "`d" "`d/shape.glb"
-    scripts/blood-engine check "`d/scene.json"
+    "$tmp/pattern" "$d/input.json" "$tmp/forms.jsonl" "$d/shape.glb"
+    "$pair/assemble" build "$d/input.json" "$d" "$d/shape.glb"
+    scripts/blood-engine check "$d/scene.json"
 done
 ~~~
 
