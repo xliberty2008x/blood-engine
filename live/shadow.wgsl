@@ -177,15 +177,19 @@ fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, x: vec2f) -> Cut 
   return Cut(from_, to, min(1.0, abs(t.area) / ((to - from_) * width)));
 }
 
-// All rays from the point to the lamp: the middle and the half width of what they cover on the plane
-// of the lamp together with the point itself, and the height of that plane.
-struct Beam { middle: vec2f, reach: vec2f, h: f32 }
+// All rays from the point to the lamp: where they pass its plane, the height of that plane, and the middle
+// and the half width of what they cover there together with the point itself.
+struct Beam { low: vec2f, high: vec2f, h: f32, middle: vec2f, reach: vec2f }
 
-// Whether a box can be in the beam. Up to the top of the box the beam covers no more than there.
+// Whether some ray can meet a box. Most boxes fail the short test: up to the top of the box the beam covers
+// no more than there. The exact one leaves out what stands between the beam and the vertical over the point,
+// so that it takes no place among the near ones.
 fn meets(beam: Beam, c: vec3f, half: vec3f) -> bool {
   let top = c.y + half.y;
   let up = min(top / beam.h, 1.0);
-  return top > 1e-5 && c.y - half.y < beam.h && all(abs(c.xz - up * beam.middle) <= up * beam.reach + half.xz);
+  if (top <= 1e-5 || c.y - half.y >= beam.h || any(abs(c.xz - up * beam.middle) > up * beam.reach + half.xz)) { return false; }
+  let down = max((c.y - half.y) / beam.h, 0.0);
+  return all(c.xz - half.xz <= max(down * beam.high, up * beam.high)) && all(c.xz + half.xz >= min(down * beam.low, up * beam.low));
 }
 
 struct Near { things: array<u32, NEAR>, gaps: array<f32, NEAR>, count: u32 }
@@ -209,9 +213,10 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   let h = lamp.at.y - p.y;
   if (h <= 0.0) { return 1.0; }
   let boxes = boxes_after(spheres);
-  let low = min(lamp.at.xz - p.xz - lamp.half, vec2f(0.0));
-  let high = max(lamp.at.xz - p.xz + lamp.half, vec2f(0.0));
-  let beam = Beam(0.5 * (low + high), 0.5 * (high - low), h);
+  let low = lamp.at.xz - p.xz - lamp.half;
+  let high = lamp.at.xz - p.xz + lamp.half;
+  let wide = vec4f(min(low, vec2f(0.0)), max(high, vec2f(0.0)));
+  let beam = Beam(low, high, h, 0.5 * (wide.zw + wide.xy), 0.5 * (wide.zw - wide.xy));
   var near = Near();
   for (var i = 0u; i < spheres; i++) {
     let ball = blockers[i];
