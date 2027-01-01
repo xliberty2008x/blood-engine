@@ -81,10 +81,8 @@ fn ramp(a: f32, b: f32) -> f32 {
   return 0.5 * high * high / (high - low);
 }
 
-// Mean length that the segment c - w to c + w shares with low to high, while c and w go straight from .x to .y.
-fn overlap(c: vec2f, w: vec2f, low: f32, high: f32) -> f32 {
-  let right = c + w;
-  let left = c - w;
+// Mean length that the segment left to right shares with low to high, while its ends go straight from .x to .y.
+fn overlap(left: vec2f, right: vec2f, low: f32, high: f32) -> f32 {
   return max(0.0, ramp(right.x - low, right.y - low) - ramp(right.x - high, right.y - high)
                 - ramp(left.x - low, left.y - low) + ramp(left.x - high, left.y - high));
 }
@@ -96,13 +94,25 @@ fn where_positive(range: vec2f, value: f32, slope: f32) -> vec2f {
   return select(vec2f(range.x, min(range.y, root)), vec2f(max(range.x, root), range.y), slope > 0.0);
 }
 
+// Between the two planes that touch the rod: q points to its axis, n is square to both, sine is radius over distance.
+// Edges of the shadow on the lamp plane where the first coordinate is x. One may lie beyond the horizon.
+fn rod_edges(q: vec3f, n: vec3f, sine: f32, x: f32, h: f32) -> vec2f {
+  let cosine = sqrt(1.0 - sine * sine);
+  var edges = vec2f(-1e6, 1e6);
+  for (var i = 0; i < 2; i++) {
+    let g = q * sine + n * select(-cosine, cosine, i == 1);
+    edges = where_positive(edges, g.x * x + g.y * h, g.z);
+  }
+  return edges;
+}
+
 // A thin rod between two ends with a radius at each, both from the point. Seen from there it covers a straight
 // band on the lamp plane. The share is its exact area over the strip, between from_x and to_x.
 fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, from_x: f32, to_x: f32) -> Cut {
+  let axis = normalize(two.xyz - one.xyz);
   // Round ends cover as much as a rod longer by this.
-  let along = 0.785 * normalize(two.xyz - one.xyz);
-  let a = one.xyz - along * one.w;
-  let b = two.xyz + along * two.w;
+  let a = one.xyz - 0.785 * one.w * axis;
+  let b = two.xyz + 0.785 * two.w * axis;
   // Only the part between the point and the lamp.
   let low = 1e-3 * h;
   let high = 0.999 * h;
@@ -121,41 +131,40 @@ fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, from_x: f32, to_x
   let A = first.xz * (h / first.y);
   let B = last.xz * (h / last.y);
   let e = B - A;
-  let run = length(e);
-  if (run < 1e-5) { return CLEAR; }
-  // Half widths of the band at its two ends: the radius grows as h over the height, then once more
-  // by the slant between the lamp plane and the plane through the point and the rod.
-  let slant = length(vec3f(e * h, A.x * B.y - A.y * B.x)) / (run * h);
-  let wide = slant * vec2f(mix(one.w, two.w, t0) * h / first.y, mix(one.w, two.w, t1) * h / last.y);
+  let side = a - dot(a, axis) * axis;
+  let far = length(side);
+  if (length(e) < 1e-5 || far < 1e-6) { return CLEAR; }
+  let q = side / far;
+  let n = cross(q, axis);
+  let sine = min(mix(vec2f(one.w), vec2f(two.w), vec2f(t0, t1)) / far, vec2f(0.999));
   let z0 = z - 0.5 * width;
   let z1 = z + 0.5 * width;
   if (abs(e.x) >= abs(e.y)) {
     // Mostly along the strip: first only the part where the band lies over it, both conditions are straight.
-    let lift = run / abs(e.x);
-    let edge = A.y + vec2f(lift, -lift) * wide.x - vec2f(z0, z1);
-    let turn = e.y + vec2f(lift, -lift) * (wide.y - wide.x);
-    var part = vec2f(0.0, 1.0);
-    part = where_positive(part, edge.x, turn.x);
-    part = where_positive(part, -edge.y, -turn.y);
+    let p = rod_edges(q, n, sine.x, A.x, h);
+    let r = rod_edges(q, n, sine.y, B.x, h);
+    var part = where_positive(vec2f(0.0, 1.0), p.y - z0, r.y - p.y);
+    part = where_positive(part, z1 - p.x, p.x - r.x);
     let ends = A.x + e.x * part;
     let start = max(from_x, min(ends.x, ends.y));
     let to = min(to_x, max(ends.x, ends.y));
     if (part.y <= part.x || to <= start) { return CLEAR; }
     let at = (vec2f(start, to) - A.x) / e.x;
-    let w = mix(wide.xx, wide.yy, at) * lift;
-    return Cut(start, to, overlap(A.y + e.y * at, w, z0, z1) / width);
+    return Cut(start, to, overlap(mix(p.xx, r.xx, at), mix(p.yy, r.yy, at), z0, z1) / width);
   }
   // Mostly across it.
   let s0 = max(z0, min(A.y, B.y));
   let s1 = min(z1, max(A.y, B.y));
   if (s1 <= s0) { return CLEAR; }
+  let p = rod_edges(q.zyx, n.zyx, sine.x, A.y, h);
+  let r = rod_edges(q.zyx, n.zyx, sine.y, B.y, h);
   let at = (vec2f(s0, s1) - A.y) / e.y;
-  let w = mix(wide.xx, wide.yy, at) * run / abs(e.y);
-  let c = A.x + e.x * at;
-  let start = max(from_x, min(c.x - w.x, c.y - w.y));
-  let to = min(to_x, max(c.x + w.x, c.y + w.y));
+  let left = mix(p.xx, r.xx, at);
+  let right = mix(p.yy, r.yy, at);
+  let start = max(from_x, min(left.x, left.y));
+  let to = min(to_x, max(right.x, right.y));
   if (to <= start) { return CLEAR; }
-  return Cut(start, to, min(1.0, overlap(c, w, start, to) / (to - start) * (s1 - s0) / width));
+  return Cut(start, to, min(1.0, overlap(left, right, start, to) / (to - start) * (s1 - s0) / width));
 }
 
 // Share of the lamp's light on a matte surface that arrives, from 0 to 1.
