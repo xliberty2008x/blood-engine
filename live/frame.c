@@ -1,6 +1,7 @@
 #ifndef __APPLE__
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -142,6 +143,36 @@ static WGPUTexture texture(WGPUDevice device, WGPUExtent3D size, WGPUTextureForm
         .mipLevelCount = 1, .sampleCount = samples});
 }
 
+// What a frame is drawn into, four samples a pixel. Made anew when the size changes.
+typedef struct {
+    WGPUExtent3D size;
+    WGPUTexture color, depth;
+    WGPUTextureView c, z;
+} Target;
+
+static void resize(WGPUDevice device, Target *t, WGPUExtent3D full, float scale, WGPUTextureFormat format) {
+    WGPUExtent3D size = {(uint32_t)lroundf(full.width*scale), (uint32_t)lroundf(full.height*scale), 1};
+    if (t->color && size.width == t->size.width) return;
+    if (t->color) {
+        wgpuTextureViewRelease(t->c); wgpuTextureViewRelease(t->z);
+        wgpuTextureRelease(t->color); wgpuTextureRelease(t->depth);
+    }
+    t->size = size;
+    if (!scale) return;
+    t->color = texture(device, size, format, 4);
+    t->depth = texture(device, size, WGPUTextureFormat_Depth32Float, 4);
+    t->c = wgpuTextureCreateView(t->color, NULL);
+    t->z = wgpuTextureCreateView(t->depth, NULL);
+}
+
+// The size that the next frame is drawn with. Zero scale in the arguments lets the time of the frames choose it.
+typedef struct { float numbers[11]; bool free; } Pace;
+static const float BUDGET = 1000.0f/60;
+static void pace(Pace *p, double ms) {
+    if (p->free && live_pace(p->numbers, 11, (float)ms, BUDGET) == 0)
+        problem("pace", "time", "Передайте час кадру й бюджет у мілісекундах.");
+}
+
 typedef struct {
     WGPUBuffer buffers[7]; // xyz, normals, affine rows, RGB, materials, indices, blockers
     uint32_t *meshes;
@@ -235,39 +266,35 @@ static void mapped(WGPUMapAsyncStatus status, WGPUStringView msg, void *out, voi
     *(bool *)out = status == WGPUMapAsyncStatus_Success;
 }
 
-// Both supported widths are multiples of 64, so both planes have 256-byte aligned rows.
 typedef enum { COLOR, DEPTH, LIGHT } Kind;
 static void save(WGPUDevice device, WGPUQueue queue, WGPUTexture image, WGPUExtent3D size, Kind kind) {
     bool depth = kind == DEPTH;
     uint32_t texel = kind == LIGHT ? 16 : 4;
-    size_t pixels = (size_t)size.width * size.height;
-    WGPUBuffer dst = buffer(device, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, pixels*texel, false);
+    uint32_t row = (size.width*texel + 255) & ~255u; // WebGPU wants rows of whole 256 bytes
+    size_t bytes = (size_t)row * size.height;
+    WGPUBuffer dst = buffer(device, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, bytes, false);
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device, NULL);
     wgpuCommandEncoderCopyTextureToBuffer(encoder, &(WGPUTexelCopyTextureInfo){
         .texture = image, .aspect = depth ? WGPUTextureAspect_DepthOnly : WGPUTextureAspect_All},
-        &(WGPUTexelCopyBufferInfo){.buffer = dst, .layout = {.bytesPerRow = size.width*texel,
+        &(WGPUTexelCopyBufferInfo){.buffer = dst, .layout = {.bytesPerRow = row,
         .rowsPerImage = size.height}}, &size);
     WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, NULL);
     wgpuQueueSubmit(queue, 1, &commands);
     wgpuCommandBufferRelease(commands);
     wgpuCommandEncoderRelease(encoder);
     bool ok = false;
-    wgpuBufferMapAsync(dst, WGPUMapMode_Read, 0, pixels*texel, (WGPUBufferMapCallbackInfo){
+    wgpuBufferMapAsync(dst, WGPUMapMode_Read, 0, bytes, (WGPUBufferMapCallbackInfo){
         .mode = WGPUCallbackMode_AllowSpontaneous, .callback = mapped, .userdata1 = &ok});
     wgpuDevicePoll(device, true, NULL);
     if (!ok) problem("readback", "map", "Перевірте пам’ять пристрою та повторіть.");
-    const uint8_t *data = wgpuBufferGetConstMappedRange(dst, 0, pixels*texel);
+    const uint8_t *data = wgpuBufferGetConstMappedRange(dst, 0, bytes);
     const char *name = (const char *[]){"frame.ppm", "depth.f32", "light.f32"}[kind];
     FILE *file = fopen(name, "wb");
     if (!file) problem("write", name, "Перевірте права на запис у .work/live.");
-    if (depth) {
-        fwrite(data, 4, pixels, file);
-    } else if (kind == LIGHT) {
-        for (size_t i = 0; i < pixels; i++) fwrite(data+texel*i, 4, 3, file);
-    } else {
-        fprintf(file, "P6\n%u %u\n255\n", size.width, size.height);
-        for (size_t i = 0; i < pixels; i++) fwrite(data+4*i, 1, 3, file);
-    }
+    if (kind == COLOR) fprintf(file, "P6\n%u %u\n255\n", size.width, size.height);
+    for (uint32_t y = 0; y < size.height; y++, data += row)
+        for (uint32_t x = 0; x < size.width; x++)
+            fwrite(data+texel*x, kind == LIGHT ? 4 : 1, depth ? 4 : 3, file);
     if (ferror(file) || fclose(file)) problem("write", name, "Перевірте вільне місце на диску.");
     wgpuBufferUnmap(dst);
     wgpuBufferRelease(dst);
@@ -285,33 +312,43 @@ static int compare(const void *a, const void *b) {
 }
 
 static void headless(WGPUDevice device, WGPUQueue queue, Scene scene, WGPUBuffer camera, WGPUPipelineLayout layout,
-                     WGPURenderPipeline render, WGPUTextureView z, WGPUTextureView c,
-                     WGPUExtent3D size, long frames, bool animate) {
+                     WGPURenderPipeline render, WGPUTextureFormat format, Target *to, Pace *speed,
+                     WGPUExtent3D full, long frames, bool animate) {
     WGPURenderPipeline measure = pipeline(device, layout, WGPUTextureFormat_Undefined);
     WGPURenderPipeline exact = pipeline(device, layout, WGPUTextureFormat_RGBA32Float);
-    WGPUTexture light = texture(device, size, WGPUTextureFormat_RGBA32Float, 1);
-    WGPUTexture resolved = texture(device, size, WGPUTextureFormat_RGBA8Unorm, 1);
-    WGPUTexture center = texture(device, size, WGPUTextureFormat_Depth32Float, 1);
-    WGPUTextureView r = wgpuTextureCreateView(resolved, NULL), d = wgpuTextureCreateView(center, NULL),
-                    l = wgpuTextureCreateView(light, NULL);
+    // The last size stays for the files.
+    WGPUTexture resolved = texture(device, to->size, format, 1);
+    WGPUTextureView r = wgpuTextureCreateView(resolved, NULL);
 
     double *times = calloc(frames, sizeof(double));
     if (!times) problem("memory", "frames", "Зменште кількість кадрів.");
     for (long i = -1; i < frames; i++) {
+        resize(device, to, full, speed->numbers[0], format);
+        if (wgpuTextureGetWidth(resolved) != to->size.width) {
+            wgpuTextureViewRelease(r); wgpuTextureRelease(resolved);
+            resolved = texture(device, to->size, format, 1);
+            r = wgpuTextureCreateView(resolved, NULL);
+        }
         double start = ms();
         float view[12];
         if (!animate) memcpy(view, scene.initial, sizeof view);
         else if (!live_camera(i < 0 ? 0 : i/60.0f, view, 12))
             problem("camera", "time", "Передайте скінченний час у секундах і матрицю 3×4.");
         wgpuQueueWriteBuffer(queue, camera, 0, view, sizeof view);
-        draw(device, queue, scene, render, z, c, r);
-        if (i >= 0) times[i] = ms() - start;
+        draw(device, queue, scene, render, to->z, to->c, r);
+        if (i < 0) continue;
+        times[i] = ms() - start;
+        pace(speed, times[i]);
     }
     qsort(times, frames, sizeof(double), compare);
     double median = (times[(frames-1)/2] + times[frames/2])/2;
     printf("%ux%u frames=%ld warmup=1 median_ms=%.3f p95_ms=%.3f\n",
-           size.width, size.height, frames, median, times[(95*frames-1)/100]);
+           to->size.width, to->size.height, frames, median, times[(95*frames-1)/100]);
     free(times);
+    WGPUExtent3D size = to->size;
+    WGPUTexture light = texture(device, size, WGPUTextureFormat_RGBA32Float, 1);
+    WGPUTexture center = texture(device, size, WGPUTextureFormat_Depth32Float, 1);
+    WGPUTextureView d = wgpuTextureCreateView(center, NULL), l = wgpuTextureCreateView(light, NULL);
     draw(device, queue, scene, exact, d, l, NULL);
     draw(device, queue, scene, measure, d, NULL, NULL);
     save(device, queue, resolved, size, COLOR);
@@ -339,9 +376,17 @@ static int run(int argc, char **argv) {
     char *end;
     long frames = argc > 1 ? strtol(argv[1], &end, 10) : 1;
     if ((argc > 1 && (*end || frames < 1 || frames > UINT32_MAX)) ||
-        argc > 3 || (argc == 3 && strcmp(argv[2], "hd")))
+        argc > 4 || (argc >= 3 && strcmp(argv[2], "hd")))
         problem("arguments", "frames", "Вкажіть кількість кадрів, наприклад ./run.sh 300 hd.");
-    WGPUExtent3D size = argc == 3 ? (WGPUExtent3D){1920,1080,1} : (WGPUExtent3D){384,216,1};
+    // Percent of the side, or the word that lets the time of the frames choose it, as the window does.
+    Pace speed = {.numbers = {1}, .free = windowed || (argc == 4 && strcmp(argv[3], "auto") == 0)};
+    if (argc == 4 && !speed.free) {
+        long percent = strtol(argv[3], &end, 10);
+        if (*end || percent < 50 || percent > 100 || percent % 5)
+            problem("arguments", "scale", "Вкажіть від 50 до 100 відсотків кроком 5 або auto, наприклад ./run.sh 300 hd 70.");
+        speed.numbers[0] = percent/100.0f;
+    }
+    WGPUExtent3D size = argc >= 3 ? (WGPUExtent3D){1920,1080,1} : (WGPUExtent3D){384,216,1};
     size_t size_bytes = 0;
     uint8_t *bytes = path ? read_input(path, &size_bytes) : NULL;
     uint64_t lengths[8] = {0};
@@ -376,18 +421,16 @@ static int run(int argc, char **argv) {
     Scene scene = upload(device, group, camera, bytes, size_bytes, lengths);
     free(bytes);
     wgpuQueueWriteBuffer(queue, camera, 0, scene.initial, sizeof scene.initial);
-    WGPUTexture color = texture(device, size, format, 4);
-    WGPUTexture depth = texture(device, size, WGPUTextureFormat_Depth32Float, 4);
-    WGPUTextureView c = wgpuTextureCreateView(color, NULL), z = wgpuTextureCreateView(depth, NULL);
+    Target target = {0};
+    resize(device, &target, size, speed.numbers[0], format);
 #ifdef __APPLE__
     if (windowed) {
-        present(window, surface, device, queue, scene, camera, render, z, c, size, format);
+        present(window, surface, device, queue, scene, camera, render, &target, &speed, size, format);
         wgpuSurfaceRelease(surface);
     } else
 #endif
-    headless(device, queue, scene, camera, layout, render, z, c, size, frames, path == NULL);
-    wgpuTextureViewRelease(c); wgpuTextureViewRelease(z);
-    wgpuTextureRelease(color); wgpuTextureRelease(depth);
+    headless(device, queue, scene, camera, layout, render, format, &target, &speed, size, frames, path == NULL);
+    resize(device, &target, size, 0, format);
     free(scene.meshes);
     wgpuBindGroupRelease(scene.view); wgpuBufferRelease(camera);
     for (int i = 0; i < 7; i++) wgpuBufferRelease(scene.buffers[i]);

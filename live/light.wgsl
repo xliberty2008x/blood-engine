@@ -28,10 +28,20 @@ fn frame_of(n: vec3f) -> mat3x3f {
   return mat3x3f(vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x), vec3f(b, s + n.y * n.y * a, -n.y), n);
 }
 
+// Angle of the point (x, y) above the X axis for y >= 0, from 0 to pi. It is atan2 to 2e-6 for less work.
+fn turn(y: f32, x: f32) -> f32 {
+  let side = abs(x);
+  let t = min(y, side) / max(max(y, side), 1e-30);
+  let u = t * t;
+  let a = t * (0.99997722 + u * (-0.33262283 + u * (0.19354036 + u * (-0.11642644 + u * (0.05264731 + u * -0.01171912)))));
+  let b = select(a, 0.5 * PI - a, y > side);
+  return select(b, PI - b, x < 0.0);
+}
+
 fn arc(a: vec3f, b: vec3f) -> f32 {
   let c = cross(a, b);
   let s = length(c);
-  return select(0.0, c.z * atan2(s, dot(a, b)) / s, s > 1e-12);
+  return select(0.0, c.z * turn(s, dot(a, b)) / s, s > 1e-12);
 }
 
 // Radiance of a white matte point under the lamp: irradiance divided by pi.
@@ -68,7 +78,7 @@ fn wedge(a: vec2f, b: vec2f) -> vec3f {
   let n = vec2f(t.y, -t.x);
   let d = dot(a, n);
   let q = sqrt(1.0 + d * d);
-  let angle = atan2(size * q, q * q + dot(a, t) * dot(b, t));
+  let angle = turn(size * q, q * q + dot(a, t) * dot(b, t));
   return vec3f(d, -n) * angle / (2.0 * PI * q);
 }
 
@@ -132,12 +142,14 @@ fn coat(c: f32, ior: f32) -> f32 {
 }
 
 // surface: mirror share, refractive index, roughness, as in reference/.
-// seen: shares of the matte light and of the glare that no blocker takes.
-fn lit(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, albedo: vec3f, surface: vec3f, seen: vec2f) -> vec3f {
+struct Light { matte: vec3f, glare: f32 }
+fn lit(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, albedo: vec3f, surface: vec3f) -> Light {
+  // Without a coat and a mirror there is nothing to glare.
+  if (surface.x == 0.0 && surface.y == 1.0) { return Light(albedo * lamp_matte(lamp, p, n), 0.0); }
   let gloss = lamp_gloss(lamp, p, n, v, surface.z);
   let mirror = mix(coat(gloss.facing, surface.y), 1.0, surface.x);
   let base = 1.0 - mix(coat(max(dot(n, v), 0.0), surface.y), 1.0, surface.x);
-  return albedo * base * lamp_matte(lamp, p, n) * seen.x + mirror * gloss.light * seen.y;
+  return Light(albedo * base * lamp_matte(lamp, p, n), mirror * gloss.light);
 }
 
 // Linear light to an sRGB screen. Bright spots keep their gradient, dark cloth stays above black.
