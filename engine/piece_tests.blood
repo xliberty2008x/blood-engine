@@ -205,6 +205,8 @@ test "piece: a recipe is one tree where the scene puts it, as tall as the scene 
         assert w.groves[0].stands.len() == 1 && w.groves[0].sorts.len() == 1
         let (_, _, plain) = staged(dir.path(), scene_with(r##","use":[{"id":"t","file":"tree.json"}]"##))?
         assert plain.number("t.fingerprint") != r.number("t.fingerprint")
+        let (_, _, named) = staged(dir.path(), scene_with(r##","use":[{"id":"t","file":"tree.json","set":{"height":4.0}}]"##))?
+        assert named.number("t.fingerprint") == plain.number("t.fingerprint")
         let (_, _, short) = staged(dir.path(), scene_with(r##","use":[{"id":"t","file":"tree.json","set":{"height":99}}]"##))?
         assert !short.ok && short.has("out_of_range")
     }

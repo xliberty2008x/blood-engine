@@ -1,27 +1,27 @@
 {
  "grove": {
   "version": 1,
-  "fingerprint": 35959860509246,
+  "fingerprint": 241953603904492,
   "about": "Зимовий гай: сосни, голі деревця й кущі на прямокутній ділянці, середина в at"
  },
  "pine": {
   "version": 1,
-  "fingerprint": 273706813928759,
+  "fingerprint": 241284420868776,
   "about": "Одна сосна зі снігом на гілках"
  },
  "stool": {
   "version": 1,
-  "fingerprint": 35490903540704,
+  "fingerprint": 50021933569033,
   "about": "Круглий табурет"
  },
  "table": {
   "version": 1,
-  "fingerprint": 42465399758370,
+  "fingerprint": 183475144965828,
   "about": "Дерев'яний стіл на чотирьох ніжках"
  },
  "vase": {
   "version": 1,
-  "fingerprint": 191193688743830,
+  "fingerprint": 14340839202293,
   "about": "Керамічна ваза"
  }
 }

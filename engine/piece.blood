@@ -155,8 +155,8 @@ priv fn UseDoc.open(u: UseDoc, dir: str, at: str, bounces: Option<u64>, mut r: R
         bytes.push_u64_le(data.len())
         for b in digest_of(data) { bytes.push(b) }
     }
-    // Another choice is another thing.
-    if !(u.set is .Null) { for b in digest_of(std.bytes.of_str(std.json.encode(u.set))) { bytes.push(b) } }
+    // Another choice is another thing, however the scene wrote it: what counts is what was filled in.
+    if recipe.chooses { for b in digest_of(std.bytes.of_str(recipe.text)) { bytes.push(b) } }
     if recipe.bounces is .Some(need) && bounces is .Some(n) && n < need { r.warn("few_bounces", "render.bounces", "$path needs $need bounces to look right, the scene gives $n; leave bounces out or raise it") }
     r.note("${u.id}.version", recipe.version.to_f64())
     let mark = 0u64

@@ -13,6 +13,8 @@ pub struct Recipe {
     pub about: str = ""
     /// `needs.bounces`: a scene with fewer makes this piece look wrong.
     pub bounces: Option<u64> = .None
+    /// The file names choices, so the text depends on what the scene chose.
+    pub chooses: bool = false
 }
 
 priv struct Choice {
@@ -37,7 +39,7 @@ pub fn fill_recipe(text: str, set: std.json.Value, at: str, mut r: Report) -> Op
     let errors = r.findings.len()
     let recipe = Recipe { text: "" }
     let choices: Map<str, Choice> = Map.new()
-    if member(root, "params") is .Some(p) { read_choices(p, set, at, mut choices, mut r) }
+    if member(root, "params") is .Some(p) { read_choices(p, set, at, mut choices, mut r); recipe.chooses = true }
     check_names(set, choices, at, mut r)
     if member(root, "version") is .Some(v) {
         let n = number_of(v) ?? 0.0
