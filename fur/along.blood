@@ -1,0 +1,178 @@
+/// Hair along curves: a tail, a mane, a brush. Every curve has a tuft around it, at each of its points as
+/// wide as the curve says there.
+namespace fur
+
+/// Curves that stand on the points of a skin.
+pub struct Curves {
+    /// The points of each curve from its root to its tip, one curve after the other, and where each curve
+    /// begins in this list. No point is on two curves.
+    pub points: Vec<u32> = []
+    pub first: Vec<u32> = []
+    /// For each point of the skin how wide the tuft is around it, in metres.
+    pub radius: Vec<f32> = []
+    /// How many hairs go along the curve that begins at this point.
+    pub count: Vec<f32> = []
+    /// Radius of their waves, taken from the first point of a curve. An empty list leaves it to the coat.
+    pub curl: Vec<f32> = []
+}
+
+/// One hair along a curve.
+@derive(Copy)
+struct Reed {
+    curve: u32
+    /// Where it is across the tuft at its root, and how far it has gone from there at the end of the curve,
+    /// as shares of the radius there.
+    x: f32, y: f32, dx: f32, dy: f32
+    /// Its share of the curve.
+    long: f32
+    thick: f32, curl: f32, phase: f32, spin: f32
+}
+
+/// A hair goes this share of the way to another place across its tuft.
+const WANDERS: f64 = 0.4
+
+/// Let hair grow along curves. `points` is how many points the skin has. Of the coat they take the kinds
+/// of hair, the waves and the part; how long, how many and which way, the curves say.
+pub fn Pelt.along(points: u64, move curves: Curves, coat: Coat) -> Pelt fails { Problem } {
+    coat.check()?
+    for (x, name) in [(curves.radius.len(), "radius"), (curves.count.len(), "count"), (curves.curl.len(), "curl")] {
+        if x != points && !(x == 0 && name == "curl") { fail problem("count", "curves.$name", "$x numbers for $points points", "give one for each point") }
+    }
+    sizes(curves.radius, "radius")?
+    sizes(curves.count, "count")?
+    sizes(curves.curl, "curl")?
+    for q in curves.points { if q.to_u64() >= points { fail problem("index", "curves.points", "there is no point $q", "count the points from 0") } }
+    let most = 0u64
+    for c in 0..curves.first.len() {
+        let to = curves.end(c)
+        let from = curves.first[c].to_u64()
+        if (c == 0 && from != 0) || to < from + 2 || to > curves.points.len() { fail problem("index", "curves.first", "curve $c has no two points", "say where each curve begins, from 0 upward") }
+        most = std.num.max(most, to - from)
+    }
+    let sum = coat.shares()
+    // The longest kind of hair goes up to the end of its curve, and the others are as much shorter.
+    let longest = 1.0f64
+    for l in coat.layers { longest = std.f64.max(longest, l.length) }
+    let out = Pelt { faces: [], points, waves: coat.waves, knots: coat.knots(curves.curl, std.num.max(4, most)) }
+    let (due, made) = (0.0f64, 0u64)
+    for c in 0..curves.first.len() {
+        let root = curves.points[curves.first[c].to_u64()].to_u64()
+        due += curves.count[root].to_f64() * coat.part
+        if due > LIMIT.to_f64() { fail problem("too_dense", "curves.count", "more than $LIMIT hairs", "give fewer, or a part of them with thicker hairs") }
+        let curl = if curves.curl.len() > 0 { curves.curl[root].to_f64() } else { coat.curl }
+        let (phase, spin) = (2.0 * std.f64.PI * chance(coat.seed, c, 31), if chance(coat.seed, c, 32) < 0.5 { -1.0f64 } else { 1.0 })
+        while made.to_f64() + 1.0 <= due + 0.000001 {
+            made += 1
+            let (kind, length) = coat.kind(made, sum)
+            // No hair leaves its curve: one that would be longer than it is as much shorter.
+            let long = std.f64.max(0.1, 1.0 - std.f64.abs(1.0 - length / longest))
+            let (a, b) = (across(coat.seed, made, 20), across(coat.seed, made, 22))
+            out.reeds.push(Reed {
+                curve: c.to_u32(), x: a.0.to_f32(), y: a.1.to_f32(), dx: (WANDERS * (b.0 - a.0)).to_f32(), dy: (WANDERS * (b.1 - a.1)).to_f32()
+                long: long.to_f32(), thick: (kind.thick * std.f64.max(0.2, 1.0 + kind.spread.thick * usual(coat.seed, made, 5)) / coat.part).to_f32()
+                curl: curl.to_f32(), phase: (phase + 0.6 * usual(coat.seed, made, 6)).to_f32(), spin: spin.to_f32()
+            })
+        }
+    }
+    out.curves = curves
+    out
+}
+
+priv fn sizes(x: [f32], name: str) fails { Problem } {
+    for q in x { if !(q >= 0.0 && std.f32.is_finite(q)) { fail problem("negative", "curves.$name", "$q is not a size", "give finite numbers, 0 for none") } }
+}
+
+/// A place within a circle of radius 1, everywhere as likely.
+priv fn across(seed: u64, i: u64, k: u64) -> (f64, f64) {
+    let (far, round) = (std.f64.sqrt(chance(seed, i, k)), 2.0 * std.f64.PI * chance(seed, i, k + 1))
+    (far * std.f64.cos(round), far * std.f64.sin(round))
+}
+/// Where curve `c` ends in the list of points.
+priv fn Curves.end(c: Curves, k: u64) -> u64 { if k + 1 < c.first.len() { c.first[k + 1].to_u64() } else { c.points.len() } }
+
+/// A curve as it lies now: its points, how it goes on at each, a direction across it, the width of its
+/// tuft, and how far along the curve each point is.
+priv struct Course { at: Vec<contact.V> = [], way: Vec<contact.V> = [], side: Vec<contact.V> = [], wide: Vec<f64> = [], far: Vec<f64> = [] }
+
+/// `sides` points across the curve at each of its points.
+priv fn Pelt.course(p: Pelt, k: u64, points: [f32], sides: [f32]) -> Course {
+    let c = Course {}
+    for i in p.curves.first[k].to_u64()..p.curves.end(k) {
+        let q = p.curves.points[i].to_u64()
+        let at = spot(points, q)
+        let far = 0.0f64
+        if c.at.len() > 0 {
+            let step = at.sub(c.at[c.at.len() - 1]).long()
+            // Two points at one place are one.
+            if step < 0.0000001 { continue }
+            far = c.far[c.far.len() - 1] + step
+        }
+        c.at.push(at); c.side.push(spot(sides, q)); c.wide.push(p.curves.radius[q].to_f64()); c.far.push(far)
+    }
+    let n = c.at.len()
+    if n == 1 {
+        // No length at all: something too small to be seen.
+        c.at.push(c.at[0].add(contact.vec(0.0, 0.000001, 0.0))); c.side.push(c.side[0]); c.wide.push(0.0); c.far.push(0.000001)
+        n = 2
+    }
+    let ways: Vec<contact.V> = []
+    for i in 0..n {
+        if i == 0 || i + 1 == n { ways.push(c.straight(if i == 0 { 0u64 } else { n - 2 })); continue }
+        // The slope of the parabola through a point and its two neighbours.
+        let (a, b) = (c.far[i] - c.far[i - 1], c.far[i + 1] - c.far[i])
+        ways.push(c.straight(i - 1).mul(b / (a + b)).add(c.straight(i).mul(a / (a + b))))
+    }
+    if n > 2 {
+        ways[0] = ways[0].mul(1.5).sub(ways[1].mul(0.5))
+        ways[n - 1] = ways[n - 1].mul(1.5).sub(ways[n - 2].mul(0.5))
+    }
+    c.way = ways
+    c
+}
+
+/// Straight from point `i` to the next one.
+@inline priv fn Course.straight(c: Course, i: u64) -> contact.V { c.at[i + 1].sub(c.at[i]).mul(1.0 / (c.far[i + 1] - c.far[i])) }
+
+/// The place at share `u` of piece `k` of the curve, and the way there.
+@inline priv fn Course.at(c: Course, k: u64, u: f64) -> (contact.V, contact.V) {
+    let h = c.far[k + 1] - c.far[k]
+    let (p, q, a, b) = (c.at[k], c.at[k + 1], c.way[k].mul(h), c.way[k + 1].mul(h))
+    let turn = q.sub(p)
+    let at = p.add(a.mul(u * (1.0 - u) * (1.0 - u))).add(turn.mul(u * u * (3.0 - 2.0 * u))).add(b.mul(u * u * (u - 1.0)))
+    (at, a.mul((1.0 - u) * (1.0 - 3.0 * u)).add(turn.mul(6.0 * u * (1.0 - u))).add(b.mul(u * (3.0 * u - 2.0))))
+}
+
+/// The hairs along curves, as `strands` gives them.
+fn Pelt.tufts(p: Pelt, points: [f32], sides: [f32], from: u64, to: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(4 * p.knots * (to - from))
+    let links = (p.knots - 1).to_f64()
+    let (c, held) = (Course {}, NONE)
+    for i in from..to {
+        let r = p.reeds[i]
+        if r.curve != held { c = p.course(r.curve.to_u64(), points, sides); held = r.curve }
+        let whole = c.far[c.far.len() - 1]
+        let k = 0u64
+        for j in 0..p.knots {
+            let far = j.to_f64() / links
+            let s = far * whole * r.long.to_f64()
+            while k + 2 < c.at.len() && c.far[k + 1] < s { k += 1 }
+            let u = std.num.clamp((s - c.far[k]) / (c.far[k + 1] - c.far[k]), 0.0, 1.0)
+            let (at, way) = c.at(k, u)
+            way = way.unit()
+            let side = c.side[k].mul(1.0 - u).add(c.side[k + 1].mul(u))
+            side = side.sub(way.mul(side.dot(way))).unit()
+            let over = way.cross(side)
+            let (wide, along) = (c.wide[k] * (1.0 - u) + c.wide[k + 1] * u, std.f64.min(1.0, s / whole))
+            let (x, y) = (wide * (r.x.to_f64() + along * r.dx.to_f64()), wide * (r.y.to_f64() + along * r.dy.to_f64()))
+            if r.curl > 0.0 {
+                let angle = r.phase.to_f64() + r.spin.to_f64() * 2.0 * std.f64.PI * p.waves * s / whole
+                let swing = r.curl.to_f64() * std.f64.min(1.0, 3.0 * far)
+                x += swing * std.f64.cos(angle)
+                y += swing * std.f64.sin(angle)
+            }
+            let q = at.add(side.mul(x)).add(over.mul(y))
+            for v in [q.x, q.y, q.z, thin(r.thick, far)] { out.push(v.to_f32()) }
+        }
+    }
+    out
+}

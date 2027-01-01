@@ -1,0 +1,48 @@
+namespace rigglb
+
+/// One attribute of the hair, `lanes` numbers for each vertex, none below 0 and none above `most`.
+fn strand(doc: Document, b: [u8], id: Option<u64>, name: str, lanes: u64, count: u64, least: f32, most: f32, at: str) -> Vec<f32> fails { Problem } {
+    let out: Vec<f32>=[]
+    let .Some(k)=id else { return out }
+    let s=span(doc,k,if lanes==1 {"SCALAR"} else {"VEC3"},lanes,"hair")?
+    if s.count!=count { fail issue("count",at,"all attributes must have the same number of vertices") }
+    for i in 0u64..count {
+        for j in 0u64..lanes {
+            let x=s.number(b,i,j)
+            if !(x>=least && x<=most) { fail issue("hair","$at.$name[$i]","expected numbers from $least to $most") }
+            out.push(x)
+        }
+    }
+    out
+}
+
+/// Hair of one primitive. A mesh that hangs on a joint brings its own directions and its own size.
+fn hair(doc: Document, b: [u8], a: Attributes, count: u64, seat: Seat, move along: Along, at: str) -> Hair fails { Problem } {
+    let far=1000000.0f32
+    let h=Hair {
+        length: strand(doc,b,a.hair_length,"_HAIR_LENGTH",1,count,0.0,far,at)?
+        density: strand(doc,b,a.hair_density,"_HAIR_DENSITY",1,count,0.0,1.0e12,at)?
+        lift: strand(doc,b,a.hair_lift,"_HAIR_LIFT",1,count,0.0,1.0,at)?
+        curl: strand(doc,b,a.hair_curl,"_HAIR_CURL",1,count,0.0,far,at)?
+        lie: strand(doc,b,a.hair_lie,"_HAIR_LIE",3,count,-1.001,1.001,at)?
+        root: strand(doc,b,a.hair_root,"_HAIR_ROOT",3,count,0.0,1.0,at)?
+        tip: strand(doc,b,a.hair_tip,"_HAIR_TIP",3,count,0.0,1.0,at)?
+        along
+    }
+    let .Joint { m, .. }=seat else { return h }
+    let size=std.f32.cbrt(std.f32.abs(m[0]*minor(m,0,0)+m[1]*minor(m,0,1)+m[2]*minor(m,0,2)))
+    for x in mut h.length { x*=size }
+    for x in mut h.curl { x*=size }
+    for x in mut h.along.radius { x*=size }
+    for x in mut h.density { x/=size*size }
+    for i in 0u64..h.lie.len()/3 {
+        let was=[h.lie[3*i],h.lie[3*i+1],h.lie[3*i+2]]
+        let (now,sum)=([0.0f32;3],0.0f32)
+        for r in 0u64..3 {
+            for c in 0u64..3 { now[r]+=m[4*r+c]*was[c] }
+            sum+=now[r]*now[r]
+        }
+        for r in 0u64..3 { h.lie[3*i+r]=if sum>0.0f32 { now[r]/std.f32.sqrt(sum) } else { 0.0 } }
+    }
+    h
+}

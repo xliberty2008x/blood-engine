@@ -1,0 +1,123 @@
+namespace fur
+
+/// A rectangle from a corner along two sides, seen from the side where `u` turns to `v` counterclockwise.
+priv fn slab(mut to: Vec<f32>, at: contact.V, u: contact.V, v: contact.V) {
+    for q in [at, at.add(u), at.add(u).add(v), at, at.add(u).add(v), at.add(v)] { for x in [q.x, q.y, q.z] { to.push(x.to_f32()) } }
+}
+
+/// A box from its low corner to its high one, seen from outside.
+priv fn block(mut to: Vec<f32>, lo: contact.V, hi: contact.V) {
+    let s = hi.sub(lo)
+    let (x, y, z) = (contact.vec(s.x, 0.0, 0.0), contact.vec(0.0, s.y, 0.0), contact.vec(0.0, 0.0, s.z))
+    slab(mut to, lo, z, y)
+    slab(mut to, lo, y, x)
+    slab(mut to, lo, x, z)
+    slab(mut to, hi, z.mul(-1.0), x.mul(-1.0))
+    slab(mut to, hi, x.mul(-1.0), y.mul(-1.0))
+    slab(mut to, hi, y.mul(-1.0), z.mul(-1.0))
+}
+
+/// Straight hairs of `knots` points in all directions from places around the origin, 10 mm long.
+priv fn bristles(count: u64, knots: u64, wide: f64, up: f64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..count {
+        let at = contact.vec((chance(1, i, 0) - 0.5) * wide, up + (chance(1, i, 1) - 0.5) * 0.004, (chance(1, i, 2) - 0.5) * wide)
+        let way = contact.vec(chance(1, i, 3) - 0.5, chance(1, i, 4) - 0.5, chance(1, i, 5) - 0.5).unit()
+        for j in 0..knots {
+            let q = at.add(way.mul(0.01 * j.to_f64() / (knots - 1).to_f64()))
+            for x in [q.x, q.y, q.z, 0.00004] { out.push(x.to_f32()) }
+        }
+    }
+    out
+}
+
+/// How many pieces have not kept their length to a thousandth.
+priv fn changed(before: [f32], after: [f32], knots: u64) -> u64 {
+    let n = 0u64
+    for i in 1..before.len() / 4 {
+        if i % knots == 0 { continue }
+        let (a, b) = (knot(before, 4 * i, 0).sub(knot(before, 4 * (i - 1), 0)).long(), knot(after, 4 * i, 0).sub(knot(after, 4 * (i - 1), 0)).long())
+        if std.f64.abs(b / a - 1.0) > 0.001 { n += 1 }
+    }
+    n
+}
+
+test "a hair that points down lies on the floor and keeps its length" {
+    let floor: Vec<f32> = []
+    slab(mut floor, contact.vec(-1.0, 0.0, -1.0), contact.vec(0.0, 0.0, 2.0), contact.vec(2.0, 0.0, 0.0))
+    let .Some(g) = Ground.build(floor) else { assert false; return }
+    // One leans to +x, one stands straight on its head, one is too short to get there.
+    let hairs: Vec<f32> = []
+    for (way, long) in [(contact.vec(0.6, -0.8, 0.0), 0.02f64), (contact.vec(0.0, -1.0, 0.0), 0.02f64), (contact.vec(0.0, -1.0, 0.0), 0.008f64)] {
+        for j in 0u64..5 { let q = contact.vec(0.0, 0.01, 0.0).add(way.mul(long * j.to_f64() / 4.0)); for x in [q.x, q.y, q.z, 0.00004] { hairs.push(x.to_f32()) } }
+    }
+    let laid = hairs.clone()
+    assert g.lay(mut laid, 5) == 2
+    assert changed(hairs, laid, 5) == 0
+    for i in 0u64..10 { assert knot(laid, 4 * i, 0).y > 0.00004 }
+    // The end lies flat on the floor, on the side to which the hair leaned.
+    let (tip, before) = (knot(laid, 0, 4), knot(laid, 0, 3))
+    assert std.f64.abs(tip.y - 0.00005) < 0.000001 && std.f64.abs(before.y - 0.00005) < 0.000001
+    assert tip.x > 0.015 && std.f64.abs(tip.z) < 0.000001
+    assert laid[40..60] == hairs[40..60]
+}
+
+/// Is a place inside the box of the next test?
+priv fn boxed(q: contact.V) -> bool { q.x > -0.01 && q.x < 0.012 && q.y > -0.01 && q.y < 0.008 && q.z > -0.01 && q.z < 0.011 }
+
+test "no hair goes into a box from outside and every hair comes out from inside" {
+    let box: Vec<f32> = []
+    block(mut box, contact.vec(-0.01, -0.01, -0.01), contact.vec(0.012, 0.008, 0.011))
+    let .Some(g) = Ground.build(box) else { assert false; return }
+    let hairs = bristles(4000, 6, 0.04, 0.0)
+    let laid = hairs.clone()
+    let bent = g.lay(mut laid, 6)
+    let (free, deep, begins) = (0u64, 0u64, 0u64)
+    for h in 0u64..4000 {
+        let same = true
+        for k in 24 * h..24 * h + 24 { if laid[k] != hairs[k] { same = false } }
+        if same { free += 1 }
+        if boxed(knot(hairs, 24 * h, 0)) { begins += 1; continue }
+        for j in 0u64..5 {
+            let (a, b) = (knot(laid, 24 * h, j), knot(laid, 24 * h, j + 1))
+            for k in 0u64..21 { if boxed(a.add(b.sub(a).mul(0.05 * k.to_f64()))) { deep += 1 } }
+        }
+    }
+    assert deep == 0
+    assert bent > 500 && begins > 500 && bent + free == 4000
+}
+
+/// A place on the bowl of the next test, `a` radians from its middle.
+priv fn rim(a: f64) -> contact.V { contact.vec(0.03 * std.f64.sin(a), 0.03 - 0.03 * std.f64.cos(a), -0.05) }
+
+test "in a corner hair goes along the crease and in a bowl it goes on" {
+    // A floor, two walls, all looking inwards.
+    let corner: Vec<f32> = []
+    slab(mut corner, contact.vec(0.0, 0.0, 0.0), contact.vec(0.0, 0.0, 1.0), contact.vec(1.0, 0.0, 0.0))
+    slab(mut corner, contact.vec(0.0, 0.0, 0.0), contact.vec(0.0, 1.0, 0.0), contact.vec(0.0, 0.0, 1.0))
+    slab(mut corner, contact.vec(0.0, 0.0, 0.0), contact.vec(1.0, 0.0, 0.0), contact.vec(0.0, 1.0, 0.0))
+    let .Some(g) = Ground.build(corner) else { assert false; return }
+    let hairs = bristles(4000, 6, 0.012, 0.0)
+    for i in 0..hairs.len() / 4 { for k in 0u64..3 { hairs[4 * i + k] += 0.0065 } }
+    let laid = hairs.clone()
+    let bent = g.lay(mut laid, 6)
+    let deep = 0u64
+    for i in 0..laid.len() / 4 { let q = knot(laid, 4 * i, 0); if q.x < 0.0 || q.y < 0.0 || q.z < 0.0 { deep += 1 } }
+    assert deep == 0 && bent > 1000
+    // A bowl of flat pieces that turn by five degrees each: a hair along it goes on in its own way.
+    let bowl: Vec<f32> = []
+    for k in 0u64..18 {
+        let (a, b) = (rim((k.to_f64() - 9.0) * std.f64.PI / 36.0), rim((k.to_f64() - 8.0) * std.f64.PI / 36.0))
+        slab(mut bowl, a, contact.vec(0.0, 0.0, 0.1), b.sub(a))
+    }
+    let .Some(under) = Ground.build(bowl) else { assert false; return }
+    let hair: Vec<f32> = []
+    for j in 0u64..9 { for x in [0.0025 * j.to_f64() - 0.004, 0.003 - 0.001 * j.to_f64(), 0.00002 * j.to_f64(), 0.00004] { hair.push(x.to_f32()) } }
+    let on = hair.clone()
+    assert under.lay(mut on, 9) == 1
+    for j in 0u64..9 {
+        let q = knot(on, 0, j)
+        assert std.f64.sqrt(q.x * q.x + (0.03 - q.y) * (0.03 - q.y)) < 0.03 && std.f64.abs(q.z) < 0.001
+    }
+    assert knot(on, 0, 8).x > 0.01
+}

@@ -1,0 +1,49 @@
+namespace rigglb
+
+/// The triangle of the other tests with hair. Its numbers come from what the file has already: lengths
+/// 1, 4, 3 are the places along X and lifts 0, 0, 1 those along Y. The normals serve as directions and as blue.
+const HAIR: str = "\"_HAIR_LENGTH\":9,\"_HAIR_CURL\":9,\"_HAIR_DENSITY\":9,\"_HAIR_LIFT\":10,\"_HAIR_LIE\":1,\"_HAIR_ROOT\":1,\"_HAIR_TIP\":1"
+priv fn haired(doc: str) -> str {
+    doc.replace("\"type\":\"VEC4\"}\n  ]","\"type\":\"VEC4\"},{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":0,\"byteOffset\":4,\"componentType\":5126,\"count\":3,\"type\":\"SCALAR\"}\n  ]")
+}
+
+test "rigglb: a surface keeps what the file says about its hair, and nothing else" {
+    let bare=read(triangle_bytes(TRIANGLE_DOC),0)?
+    let h=bare.surfaces[0].hair
+    assert h.length.len()==0 && h.density.len()==0 && h.lift.len()==0 && h.curl.len()==0 && h.lie.len()==0 && h.root.len()==0 && h.tip.len()==0
+    let doc=haired(TRIANGLE_DOC).replace("\"WEIGHTS_0\":3}","\"WEIGHTS_0\":3,$HAIR}")
+    let m=read(triangle_bytes(doc),0)?
+    let h=m.surfaces[0].hair
+    for i in 0u64..3 {
+        let x=m.vertices[14*i]
+        assert h.length[i]==x && h.density[i]==x && h.curl[i]==x && h.lift[i]==m.vertices[14*i+1]
+        for j in 0u64..3 { assert h.lie[3*i+j]==m.vertices[14*i+3+j] && h.root[3*i+j]==m.vertices[14*i+3+j] && h.tip[3*i+j]==m.vertices[14*i+3+j] }
+    }
+    // One of them alone is enough.
+    let one=read(triangle_bytes(doc.replace(HAIR,"\"_HAIR_LENGTH\":9")),0)?
+    assert one.surfaces[0].hair.length.len()==3 && one.surfaces[0].hair.lie.len()==0
+}
+
+test "rigglb: hair on a mesh that hangs on a joint turns and grows with it" {
+    // A quarter turn around X puts Z on -Y, and a size of 2 makes the hair twice as long and four times
+    // as sparse.
+    let chain="{\"name\":\"ear\",\"mesh\":1,\"rotation\":[0.70710678,0,0,0.70710678],\"scale\":[2,2,2]}"
+    let doc=haired(hanging("child",chain)).replace("{\"POSITION\":0,\"NORMAL\":1}","{\"POSITION\":0,\"NORMAL\":1,$HAIR}")
+    let m=read(triangle_bytes(doc),0)?
+    assert m.surfaces[1].node=="ear" && m.surfaces[0].hair.length.len()==0
+    let h=m.surfaces[1].hair
+    let along=[1.0f32,4.0,3.0]
+    for i in 0u64..3 {
+        assert near(h.length[i],2.0f32*along[i]) && near(h.curl[i],2.0f32*along[i]) && near(h.density[i],along[i]/4.0f32)
+        assert near(h.lie[3*i],0.0) && near(h.lie[3*i+1],-1.0) && near(h.lie[3*i+2],0.0)
+        assert h.root[3*i+2]==1.0
+    }
+}
+
+test "rigglb: hair that cannot be is refused" {
+    let doc=haired(TRIANGLE_DOC).replace("\"WEIGHTS_0\":3}","\"WEIGHTS_0\":3,$HAIR}")
+    // A lift of 4, another number of vertices, and a length with three numbers.
+    assert rejection(triangle_bytes(doc.replace("\"_HAIR_LIFT\":10","\"_HAIR_LIFT\":9")))=="hair"
+    assert rejection(triangle_bytes(doc.replace("\"byteOffset\":4,\"componentType\":5126,\"count\":3,\"type\":\"SCALAR\"","\"byteOffset\":4,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"")))=="count"
+    assert rejection(triangle_bytes(doc.replace("\"_HAIR_LENGTH\":9","\"_HAIR_LENGTH\":0")))=="format"
+}

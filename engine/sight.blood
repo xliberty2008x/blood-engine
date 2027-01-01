@@ -34,7 +34,7 @@ priv fn World.probe(w: World, eye: bloodshot.V3, skip: f32, reach: f32, behind_c
     let near = Bounds { lo: eye.sub(arm), hi: eye.add(arm) }
     for n in 0..w.parts.len() {
         let look = w.looks[w.parts[n].look]
-        if look.clear() > 0.0 || look.glow > 0.0 || (behind_cloth && look.translucency > 0.0) { continue }
+        if look.bare || look.clear() > 0.0 || look.glow > 0.0 || (behind_cloth && look.translucency > 0.0) { continue }
         let m = w.parts[n].mesh
         if !Bounds.of(m.positions).touches(near) { continue }
         for t in 0..m.indices.len() / 3 {

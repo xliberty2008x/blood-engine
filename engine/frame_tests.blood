@@ -301,3 +301,12 @@ test "engine: frame numbers tell black, white and noise apart" {
     assert std.f64.abs(frame_noise(black, grain) - 5.0) < 0.0001
     assert std.f64.abs(frame_distance(black, grain) - std.f64.sqrt(50.0)) < 0.0001
 }
+
+test "engine: a picture is halved by its light" {
+    // Black and white side by side are half of the light, one white pixel of four is a quarter.
+    let rgb: Vec<u8> = []
+    for v in [0u8, 255, 255, 0, 255, 0, 0, 0] { for k in [1u8, 1, 0] { rgb.push(v * k) } }
+    let p = halved(bloodshot.measure.RgbImage { width: 4, height: 2, rgb })
+    assert p.width == 2 && p.height == 1
+    assert p.rgb == [188u8, 188, 0, 137, 137, 0]
+}
