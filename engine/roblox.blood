@@ -160,9 +160,10 @@ priv fn World.pieces(w: World, spec: RobloxDoc) -> Vec<Piece> {
         if w.looks[part.look].bare { continue }
         let slim = slims.of(w, part)
         if slim.triangles() == 0 { continue }
-        for shape in slim.split(spec.mesh_triangles) {
+        let shapes = slim.split(spec.mesh_triangles)
+        for shape in mut shapes {
             let node = "BE${digits(out.len() + 1, 5)}_${plain_name(part.id)}"
-            out.push(Piece { node, part: part.id.clone(), look: part.look, shape: Painted { mesh: move shape.mesh, color: move shape.color } })
+            out.push(Piece { node, part: part.id.clone(), look: part.look, shape: std.mem.replace(mut shape, Painted {}) })
         }
     }
     out

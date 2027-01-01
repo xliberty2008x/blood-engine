@@ -1,6 +1,6 @@
 # Речі у спокої
 
-Пакет для [#33](https://github.com/xliberty2008x/blood-engine/issues/33), [#26](https://github.com/xliberty2008x/blood-engine/issues/26) і [#31](https://github.com/xliberty2008x/blood-engine/issues/31), Blood 0.0.23, стоїть на `contact` і `collide`. Рахує, де спиняються важкі речі: на твердому й у м’якому. Руху в часі не показує, лише кінець.
+Пакет для [#33](https://github.com/xliberty2008x/blood-engine/issues/33), [#26](https://github.com/xliberty2008x/blood-engine/issues/26) і [#31](https://github.com/xliberty2008x/blood-engine/issues/31), стоїть на `contact` і `collide`. Рахує, де спиняються важкі речі: на твердому й у м’якому. Руху в часі не показує, лише кінець.
 
 ```blood
 let floor = bodies.Thing { positions: slab, indices: faces }                                   // без маси стоїть
