@@ -159,6 +159,12 @@ pub fn swell(width: u64, pitch: f32, s: Swell, mut h: [f32]) fails { Problem } {
     }
 }
 
+/// Те саме відхилення в одному місці, у метрах: для поверхні, точки якої не стоять рівною сіткою.
+pub fn rise(s: Swell, x: f64, z: f64) -> f64 {
+    let k = 1.0/s.size.to_f64()
+    s.height.to_f64()*layers(x*k, z*k, s.seed)
+}
+
 /// Насипати грудок. Вони лише додають снігу.
 pub fn scatter(width: u64, pitch: f32, c: Clumps, mut h: [f32]) fails { Problem } {
     bounded(h, width, pitch)?
