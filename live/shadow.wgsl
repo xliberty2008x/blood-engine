@@ -6,7 +6,7 @@
 // A rod stands among the boxes as its two ends, each with a radius as the last number. A box has zeros there.
 fn boxes_after(spheres: u32) -> u32 { return (arrayLength(&blockers) - 3u * spheres) / 4u; }
 
-const NEAR = 8; // blockers that can shade one point at once
+const NEAR = 8u; // blockers that can shade one point at once
 
 // Integral of (a + b x) / (x x + r r)^2 from u to w, the light of a part of a strip on a tilted surface.
 fn strip(u: f32, w: f32, r: f32, a: f32, b: f32) -> f32 {
@@ -188,20 +188,39 @@ fn meets(beam: Beam, c: vec3f, half: vec3f) -> bool {
   return top > 1e-5 && c.y - half.y < beam.h && all(abs(c.xz - up * beam.middle) <= up * beam.reach + half.xz);
 }
 
-struct Near { things: array<u32, NEAR>, gaps: array<f32, NEAR>, count: u32 }
+// The box around a blocker, its centre from the point.
+struct Bulk { c: vec3f, half: vec3f }
+fn bulk(i: u32, p: vec3f, spheres: u32) -> Bulk {
+  if (i < spheres) { return Bulk(blockers[i].xyz - p, blockers[i].www); }
+  let one = blockers[2u * i - spheres];
+  let two = blockers[2u * i - spheres + 1u];
+  if (one.w > 0.0) { return Bulk(0.5 * (two.xyz + one.xyz) - p, 0.5 * abs(two.xyz - one.xyz) + max(two.w, one.w)); }
+  return Bulk(one.xyz - p, two.xyz);
+}
+
+// Numbers of the near blockers, sixteen bits each. Not an array, for the same reason as Pen.
+struct Near { things: vec4u, count: u32 }
+fn thing(near: Near, j: u32) -> u32 { return (near.things[j >> 1u] >> (16u * (j & 1u))) & 0xffffu; }
+fn put(near: ptr<function, Near>, j: u32, i: u32) {
+  let shift = 16u * (j & 1u);
+  (*near).things[j >> 1u] = ((*near).things[j >> 1u] & ~(0xffffu << shift)) | (i << shift);
+}
 
 // A full list gives up its farthest blocker, near ones shade the most.
-fn keep(near: ptr<function, Near>, thing: u32, gap: f32) {
-  var at = (*near).count;
-  if (at == NEAR) {
-    at = 0u;
-    for (var j = 1u; j < NEAR; j++) { if ((*near).gaps[j] > (*near).gaps[at]) { at = j; } }
-    if ((*near).gaps[at] <= gap) { return; }
-  } else {
+fn keep(near: ptr<function, Near>, i: u32, b: Bulk, p: vec3f, spheres: u32) {
+  if ((*near).count < NEAR) {
+    put(near, (*near).count, i);
     (*near).count++;
+    return;
   }
-  (*near).things[at] = thing;
-  (*near).gaps[at] = gap;
+  var at = NEAR;
+  var gap = length(max(abs(b.c) - b.half, vec3f(0.0)));
+  for (var j = 0u; j < NEAR; j++) {
+    let other = bulk(thing(*near, j), p, spheres);
+    let its = length(max(abs(other.c) - other.half, vec3f(0.0)));
+    if (its > gap) { gap = its; at = j; }
+  }
+  if (at < NEAR) { put(near, at, i); }
 }
 
 // Share of the lamp's light on a matte surface that arrives, from 0 to 1.
@@ -216,19 +235,12 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   for (var i = 0u; i < spheres; i++) {
     let ball = blockers[i];
     let c = ball.xyz - p;
-    if (meets(beam, c, ball.www) && dot(c, n) + 0.999 * ball.w > 0.0) { keep(&near, i, length(max(abs(c) - ball.w, vec3f(0.0)))); }
+    if (meets(beam, c, ball.www) && dot(c, n) + 0.999 * ball.w > 0.0) { keep(&near, i, Bulk(c, ball.www), p, spheres); }
   }
   for (var i = spheres; i < spheres + boxes; i++) {
-    let one = blockers[2u * i - spheres];
-    let two = blockers[2u * i - spheres + 1u];
-    var c = one.xyz - p;
-    var half = two.xyz;
-    if (one.w > 0.0) {
-      // The box around the rod is enough to choose what is near.
-      half = 0.5 * abs(two.xyz - one.xyz) + max(two.w, one.w);
-      c = 0.5 * (two.xyz + one.xyz) - p;
-    }
-    if (meets(beam, c, half) && dot(c, n) + 0.999 * dot(half, abs(n)) > 0.0) { keep(&near, i, length(max(abs(c) - half, vec3f(0.0)))); }
+    // The box around a rod is enough to choose what is near.
+    let b = bulk(i, p, spheres);
+    if (meets(beam, b.c, b.half) && dot(b.c, n) + 0.999 * dot(b.half, abs(n)) > 0.0) { keep(&near, i, b, p, spheres); }
   }
   if (near.count == 0u) { return 1.0; }
   let step = 2.0 * lamp.half.y / f32(strips);
@@ -247,7 +259,7 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
     var cuts: array<Cut, NEAR>;
     var found = 0;
     for (var j = 0u; j < near.count; j++) {
-      let i = near.things[j];
+      let i = thing(near, j);
       var cut: Cut;
       if (i < spheres) {
         let ball = blockers[i];
