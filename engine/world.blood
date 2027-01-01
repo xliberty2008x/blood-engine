@@ -124,6 +124,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
         if o.turn.len() > 0 { check_vec(mut r, "$at.turn", o.turn) }
         check_shape(mut r, "$at.shape", o.shape)
     }
+    d.check_cloths(looks, mut ids, mut r)
     for i in 0..d.lights.len() {
         let l = d.lights[i]
         let at = "lights[$i]"
@@ -155,7 +156,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     d.check_motion(mut r)
     if d.cameras.len() == 0 { r.warn("no_camera", "cameras", "nothing to render without a camera") }
     if d.lights.len() == 0 && d.render.ambient_power <= 0.0 { r.warn("no_light", "lights", "the frame will be black") }
-    if d.source.is_none() && d.models.len() == 0 && d.objects.len() == 0 { r.error("empty_scene", "objects", "no source, no models and no objects") }
+    if d.source.is_none() && d.models.len() == 0 && d.objects.len() == 0 && d.cloths.len() == 0 { r.error("empty_scene", "objects", "no source, no models, no objects and no cloths") }
     check_range(mut r, "render.width", d.render.width.to_f64(), 16.0, 8192.0)
     check_range(mut r, "render.height", d.render.height.to_f64(), 16.0, 8192.0)
     if d.render.width % 2 != 0 || d.render.height % 2 != 0 {
@@ -176,7 +177,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     }
 }
 
-priv fn check_color(mut r: Report, at: str, c: Option<str>) {
+fn check_color(mut r: Report, at: str, c: Option<str>) {
     if c is .Some(text) && color(text).is_none() { r.error("bad_color", at, "expected #rrggbb, found $text") }
 }
 fn check_vec(mut r: Report, at: str, v: [f64]) {

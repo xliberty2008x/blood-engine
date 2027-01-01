@@ -8,6 +8,9 @@ Package {
     deps: [
         Dep { name: "bloodshot", allow_ffi: true, caps: [.Fs, .Process, .Clock, .Env, .Stdio, .Net, .Scheduler] }
         Dep { name: "materials" }
+        Dep { name: "cloth" }
+        Dep { name: "contact" }
+        Dep { name: "collide" }
         Dep { name: "rig" }
         Dep { name: "rigglb" }
         Dep { name: "ui", allow_ffi: true }
