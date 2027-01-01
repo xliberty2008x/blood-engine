@@ -278,12 +278,13 @@ priv fn made(positions: [f32], indices: [u32], outside: [f32], all: bool, bare: 
         if s.faces[i].out == 0.0 && t < outside.len() { s.faces[i].out = if outside[t] > 0.0 { 1.0 } else if outside[t] < 0.0 { -1.0 } else { 0.0 } }
     }
     if !all { return (s, origin) }
-    // Nothing outside of a closed thing can lie on an edge that goes in.
+    // Nothing outside of a closed thing can lie on an edge that goes in, and where it was cut it has none.
     let ridges: Vec<Ridge> = []
     s.sides = Vec.filled(s.faces.len(), [0u32; 3])
     for i in 0..s.ridges.len() {
         let (face, rise) = rises[i]
-        if rise * s.faces[face.to_u64()].out > 0.0 { continue }
+        let out = s.faces[face.to_u64()].out
+        if rise * out > 0.0 || (around[i][0] == 1 && out != 0.0) { continue }
         let ridge = s.ridges[i]
         ridge.solid = around[i][0] == 2 && s.faces[(around[i][1] / 4).to_u64()].out != 0.0 && s.faces[(around[i][2] / 4).to_u64()].out != 0.0
         ridges.push(ridge)

@@ -136,6 +136,71 @@ test "engine: a cloth lies on the ones before it, and only what changed is laid 
     }
 }
 
+/// A bed 60 by 50 cm and 30 cm high on a floor, with a sheet over it, and what is given there.
+priv fn bed_with(objects: str, rows: str) -> str {
+    r##"{"format":"blood.scene/1","name":"bed","materials":[{"id":"wood","recipe":"plain","color":"#8a6a4a"},{"id":"linen","recipe":"plain","color":"#c8c0b0"}],
+"objects":[{"id":"floor","shape":{"kind":"box","size":[3,0.02,3]},"at":[0,-0.01,0],"material":"wood"},
+{"id":"bed","shape":{"kind":"box","size":[0.6,0.3,0.5]},"at":[0,0.15,0],"material":"linen"}OBJECTS],
+"cloths":[{"id":"sheet","material":"linen","size":[0.75,0.6],"fabric":"cotton","at":[0,0.31,0],"cell_mm":35}],
+"bodies":[{"node":"floor"}ROWS],"roblox":{"max_error_mm":0.5,"texture_px":256},
+"lights":[{"id":"lamp","at":[1,2,1],"power":30,"kind":{"kind":"point"}}],"cameras":[{"id":"front","eye":[0.6,0.6,0.8],"target":[0,0.25,0]}]}"##.replace("OBJECTS", objects).replace("ROWS", rows)
+}
+
+test "engine: a sheet goes down with what presses its bed in, and lies under what stands there" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("bed")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "bed.rest.glb")
+        // A ball that falls, a stool that one row of `bodies` keeps where it is, and a lamp that none speaks of. They
+        // were modelled right on the bed, 1 cm lower than where the sheet begins.
+        let scene = bed_with(r##",{"id":"ball","shape":{"kind":"sphere","radius":0.05},"at":[0.12,0.4,0.02],"material":"wood"},
+{"id":"stool_top","shape":{"kind":"box","size":[0.1,0.02,0.1]},"at":[-0.15,0.37,0],"material":"wood"},
+{"id":"stool_leg","shape":{"kind":"box","size":[0.02,0.06,0.02]},"at":[-0.15,0.33,0],"material":"wood"},
+{"id":"light__foot","shape":{"kind":"cylinder","radius":0.03,"height":0.03},"at":[-0.05,0.315,0.15],"material":"wood"},
+{"id":"light__rod","shape":{"kind":"cylinder","radius":0.005,"height":0.2},"at":[-0.05,0.43,0.15],"material":"wood"}"##,
+            r##",{"node":"ball","kind":"rigid","mass_kg":2},{"node":"stool_*"},{"node":"bed","kind":"soft","depth_mm":100,"half_kpa":8,"spread_mm":30}"##)
+        let (d, w) = opened(scene)?
+        let r = Report.new("settle")
+        w.settle(d, path, mut r)?
+        assert codes(r) == ""
+        let found = false
+        for m in r.measures { if m.name == "sheet.carries" { found = true; assert m.value == 3.0 } }
+        assert found
+        let t = rests(path)?[0].clone()
+        assert t.on == ["ball", "stool_*", "light"] && t.under.len() == 0
+
+        // It lies between the ball and the bed: as deep as the bed is pressed in there, and never in the ball or over the others.
+        let (w, said) = worn(scene, path)?
+        assert said == ""
+        let (ball, low) = (Bounds.of([]), 1.0e30f32)
+        for p in w.parts { if p.id == "ball" { ball = Bounds.of(p.mesh.positions) } }
+        assert ball.lo.y < 0.29
+        for k in 0..t.points.len() / 3 {
+            let p = bloodshot.v3(t.points[3 * k], t.points[3 * k + 1], t.points[3 * k + 2])
+            low = if std.f32.abs(p.x) < 0.25 && std.f32.abs(p.z) < 0.2 { std.f32.min(low, p.y) } else { low }
+            assert p.sub(ball.center()).length() > 0.048 && p.y < 0.312
+        }
+        // A point of its grid is at most 25 mm from the foot of the ball, and there the ball is 6.7 mm higher.
+        assert low < ball.lo.y + 0.0075 && low > ball.lo.y - 0.001
+    }
+}
+
+test "engine: what was to lie on a cloth and fell beside is named" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("fell")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "bed.rest.glb")
+        let scene = bed_with(r##",{"id":"ball","shape":{"kind":"sphere","radius":0.02},"at":[0.3225,0.35,0],"material":"wood"}"##, r##",{"node":"ball","kind":"rigid","mass_kg":0.2}"##)
+        assert settled(scene, path)? == "fell_past cloths[0]"
+        let t = rests(path)?[0].clone()
+        assert t.on.len() == 0 && t.under == ["ball"]
+        // The file tells it again, and who only looks at the scene is not stopped by it.
+        assert settled(scene, path)? == "fell_past cloths[0]" && worn(scene, path)?.1 == ""
+    }
+}
+
 /// A square of cloth as it might be, 10 cm wide and level, with its middle at a place over the X axis.
 priv fn square_at(id: str, x: f64, y: f64, drift: f64) -> Rested {
     let points: Vec<f32> = []

@@ -1,0 +1,116 @@
+/// Things that stand on a cloth, against what is known of them: where they are, and how long the cloth is.
+namespace cloth
+
+/// Something soft, 60 cm wide, with a hollow where a ball of this radius has sunk in by `deep` metres. The ball
+/// touches it up to where its slope is 1 in 1, or as far as it is in there.
+priv fn hollow(radius: f64, deep: f64, n: u64) -> Things {
+    let t = Things {}
+    let most = std.f64.min(radius * 0.7, 0.8 * std.f64.sqrt(2.0 * radius * deep - deep * deep))
+    let low = radius - deep
+    let edge = low - std.f64.sqrt(radius * radius - most * most)
+    for j in 0..n + 1 {
+        for i in 0..n + 1 {
+            let (x, z) = (0.6 * (i.to_f64() / n.to_f64() - 0.5), 0.6 * (j.to_f64() / n.to_f64() - 0.5))
+            let far = std.f64.sqrt(x * x + z * z)
+            let y = if far < most { low - std.f64.sqrt(radius * radius - far * far) } else { edge * std.f64.exp(-(far - most) / 0.03) }
+            for q in [x, y, z] { t.points.push(q.to_f32()) }
+        }
+    }
+    let w = n.to_u32() + 1
+    for j in 0..n.to_u32() { for i in 0..n.to_u32() {
+        let k = j * w + i
+        for q in [k, k + w, k + w + 1, k, k + w + 1, k + 1] { t.faces.push(q) }
+    } }
+    t
+}
+
+fn Things.corners(t: Things) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for f in t.faces { for q in 0u64..3 { out.push(t.points[3 * f.to_u64() + q]) } }
+    out
+}
+
+/// A cloth 40 cm wide and 77 cm long over the edges of a bed, 40 cm high.
+priv fn bed() -> Things { let t = Things {}; t.block(contact.vec(-0.25, 0.2, -0.1), contact.vec(0.25, 0.4, 0.35)); t }
+priv const SPREAD: Plan = Plan { fabric: COTTON, width: 0.4, length: 0.769230769, cell: 0.0193, at: contact.V { x: 0.0, y: 0.408, z: 0.115384615 } }
+
+test "cloth: what lies flat on a cloth does not change it" {
+    // The front of the book is right over a row of points.
+    let book = Things {}
+    book.block(contact.vec(-0.025, 0.4, 0.1544), contact.vec(0.125, 0.42, 0.2544))
+    let d = drape_under(SPREAD, bed().corners(), [book.corners()])?
+    assert d.calm() && d.stretch < 0.0005 && d.on == [0u64] && d.under.len() == 0
+    let high = 0.4 + COTTON.gap()
+    for j in 0..d.rows { for i in 0..d.cols {
+        let p = d.at(i, j)
+        if p.z > 0.0 && p.z < 0.34 { assert std.f64.abs(p.y - high) < 0.0001 }
+    } }
+}
+
+test "cloth: a ball that sank into something soft takes the cloth down with it" {
+    let (radius, deep) = (0.07f64, 0.035f64)
+    let (soft, ball) = (hollow(radius, deep, 100), Things {})
+    let mid = contact.vec(0.0, radius - deep, 0.0)
+    ball.ball(mid, radius)
+    let plan = Plan { fabric: COTTON, width: 0.5, length: 0.5, cell: 0.02, at: contact.vec(0.0, 0.01, 0.0) }
+    let d = drape_under(plan, soft.corners(), [ball.corners()])?
+    assert d.calm() && d.on == [0u64]
+    // It lies between the two: right under the ball it is as deep as the hollow, and nowhere is it in the ball.
+    let low = 1.0f64
+    for k in 0..d.cols * d.rows {
+        let p = at(d.points, k)
+        low = std.f64.min(low, p.y)
+        // The ball has flat faces, 0.34 mm inside of what is round.
+        assert p.sub(mid).long() > radius - 0.0004 - 2.0 * COTTON.gap()
+    }
+    assert std.f64.abs(low + deep - COTTON.gap()) < 0.001
+}
+
+test "cloth: what fell beside is under the cloth that hangs down there" {
+    let (block, box) = (Things {}, Things {})
+    block.block(contact.vec(-0.1, 0.0, -0.1), contact.vec(0.1, 0.3, 0.1))
+    block.quad(contact.vec(-1.0, 0.0, -1.0), contact.vec(-1.0, 0.0, 1.0), contact.vec(1.0, 0.0, 1.0), contact.vec(1.0, 0.0, -1.0))
+    box.block(contact.vec(0.105, 0.0, -0.03), contact.vec(0.145, 0.28, 0.03))
+    let plan = Plan { fabric: COTTON, width: 0.3, length: 0.3, cell: 0.02, at: contact.vec(0.0, 0.31, 0.0) }
+    let d = drape_under(plan, block.corners(), [box.corners()])?
+    assert d.calm() && d.on.len() == 0 && d.under == [0u64]
+    for k in 0..d.cols * d.rows {
+        let p = at(d.points, k)
+        assert !(p.x > 0.105 && p.x < 0.145 && p.y < 0.28 && p.z > -0.03 && p.z < 0.03)
+    }
+}
+
+test "cloth: a cloth begins on a bed and under what stands there" {
+    let plan = Plan { fabric: COTTON, width: 1.0, length: 0.8, at: contact.vec(0.0, 0.41, 0.0) }
+    assert (plan.level(0.3, -0.2) ?? 0.0f64) == 0.41
+    // Over what it would come to lie on: a cot that has a board at its head, the floor with the walls of a room, a tray
+    // that has handles.
+    let (cot, room, tray) = (Things {}, Things {}, Things {})
+    cot.block(contact.vec(-0.07, 0.37, -0.11), contact.vec(0.07, 0.4, 0.11))
+    cot.block(contact.vec(-0.07, 0.37, -0.12), contact.vec(0.07, 0.5, -0.11))
+    assert plan.falls_on(cot.corners())?
+    room.quad(contact.vec(-3.0, 0.4, -3.0), contact.vec(-3.0, 0.4, 3.0), contact.vec(3.0, 0.4, 3.0), contact.vec(3.0, 0.4, -3.0))
+    room.block(contact.vec(-3.1, 0.4, -3.0), contact.vec(-3.0, 3.0, 3.0))
+    assert plan.falls_on(room.corners())?
+    tray.block(contact.vec(-0.2, 0.395, -0.15), contact.vec(0.2, 0.405, 0.15))
+    for x in [-0.2f64, 0.19] { tray.block(contact.vec(x, 0.395, -0.05), contact.vec(x + 0.01, 0.45, 0.05)) }
+    assert plan.falls_on(tray.corners())?
+    // Through the lower part of what stands there: a toy on four thin legs, a book, a ball.
+    let (toy, book, ball) = (Things {}, Things {}, Things {})
+    for (x, z) in [(-0.05f64, -0.04f64), (0.04, -0.04), (-0.05, 0.03), (0.04, 0.03)] { toy.block(contact.vec(x, 0.4, z), contact.vec(x + 0.01, 0.46, z + 0.01)) }
+    toy.block(contact.vec(-0.06, 0.46, -0.05), contact.vec(0.06, 0.48, 0.05))
+    assert !plan.falls_on(toy.corners())?
+    book.block(contact.vec(0.2, 0.4, 0.1), contact.vec(0.35, 0.42, 0.2))
+    assert !plan.falls_on(book.corners())?
+    ball.ball(contact.vec(-0.2, 0.45, 0.2), 0.05)
+    assert !plan.falls_on(ball.corners())?
+    // What is beside it stands on nothing of it.
+    let far = Things {}
+    far.block(contact.vec(0.6, 0.4, 0.0), contact.vec(0.7, 0.45, 0.1))
+    assert plan.falls_on(far.corners())?
+    // One that leans is higher on one side, and nothing stays on one that is steep or hangs.
+    let (rise, steep) = (Plan { along: contact.vec(0.0, 0.6, 0.8), ..plan.clone() }, Plan { along: contact.vec(0.0, 0.8, 0.6), ..plan.clone() })
+    assert std.f64.abs((rise.level(0.3, 0.2) ?? 0.0) - 0.56) < 1.0e-9
+    assert steep.level(0.0, 0.0).is_none()
+    assert Plan { holds: [bar(1.0, 0.0, 0.0)], ..plan }.level(0.0, 0.0).is_none()
+}
