@@ -40,7 +40,7 @@
 
 ## Порядок читання
 
-1. [Контекст продукту](docs/product/README.md) та [чинні межі](docs/product/effective-mvp-contract.md). Далі лише сторінка потрібної можливості.
+1. [Контекст продукту](docs/product/README.md) та [чинні межі](docs/product/effective-mvp-contract.md). Потім [що рушій уже вміє](docs/product/capabilities/README.md) і де лежить код. Далі лише сторінка потрібної можливості.
 2. [План спринту](docs/operations/sprint-0.md), конкретна задача та [черга](https://github.com/xliberty2008x/blood-engine/issues/2). Перевірити залежності й дозволений результат.
 3. Для суттєвого рішення відкрити [журнал](docs/decisions/index.md). Для числових тверджень — [дослідження](docs/research/README.md) та [методи перевірки](docs/verification/README.md).
 
