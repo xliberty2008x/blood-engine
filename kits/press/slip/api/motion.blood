@@ -1,0 +1,140 @@
+namespace slip
+
+@derive(Show)
+pub struct Problem { pub code:i32, pub at:u64, pub message:str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Pair { pub upper:str, pub lower:str, pub axis:Vec<f32>, pub hz:u64 }
+
+@derive(Copy,Show)
+pub struct Stamp { pub tick:u64, pub held:bool }
+
+@derive(Copy,Show)
+pub struct Motion {
+    pub forward:f64, pub backward:f64, pub distance:f64, pub speed:f64,
+    pub normal:f64, pub migration:f64, pub gap_change:f64
+}
+
+priv fn issue(code:i32,at:u64,message:str) -> Problem {
+    Problem{code,at,message:message.clone()}
+}
+
+priv fn direction(axis:[f32],start:u64,end:u64,hz:u64) -> f64 fails {Problem} {
+    if start>=end || hz==0 { fail issue(-10,0,"вкажи зростаючі мітки і додатну частоту") }
+    if axis.len()!=3 { fail issue(-11,0,"дай три компоненти осі") }
+    let s=0.0f64
+    for i in 0u64..3 {
+        if !std.f32.is_finite(axis[i]) { fail issue(-11,i,"заміни нескінченність або NaN") }
+        let x=axis[i].to_f64()
+        s+=x*x
+    }
+    if s==0.0 { fail issue(-11,0,"заміни нульову вісь") }
+    std.f64.sqrt(s)
+}
+
+priv fn tangent(d:[f64;3],axis:[f32],length:f64) -> f64 {
+    let sum=0.0f64
+    for i in 0u64..3 {
+        let j=(i+1)%3
+        let q=d[i]*axis[j].to_f64()-d[j]*axis[i].to_f64()
+        sum+=q*q
+    }
+    std.f64.sqrt(sum)/length
+}
+
+// Обидві сітки можуть рухатись. Номер вершини один і той самий на обох
+// кінцях кроку. Номер грані потрібний тільки в момент вибору пари.
+priv fn track(a:[f32],b:[f32],c:[f32],d:[f32],top:[u32],base:[u32],g:clearance.Gap,
+              axis:[f32],length:f64) -> (f64,f64) {
+    let delta=[0.0f64,0.0,0.0]
+    for i in 0u64..3 {
+        let u=3*top[3*g.upper_id+i].to_u64()
+        for j in 0u64..3 {
+            let v=3*base[3*g.lower_id+j].to_u64()
+            let w=g.upper_weights[i]*g.lower_weights[j]
+            for k in 0u64..3 {
+                let upper=c[u+k].to_f64()-a[u+k].to_f64()
+                let lower=d[v+k].to_f64()-b[v+k].to_f64()
+                delta[k]+=w*(upper-lower)
+            }
+        }
+    }
+    let normal=0.0f64
+    for k in 0u64..3 { normal+=delta[k]*axis[k].to_f64() }
+    (tangent(delta,axis,length),std.f64.abs(normal)/length)
+}
+
+priv fn hit(a:[f32],ia:[u32],b:[f32],ib:[u32],axis:[f32]) -> Option<clearance.Gap> fails {Problem} {
+    try { clearance.measure(a,ia,b,ib,axis)? }
+    catch { e => fail issue(e.code,e.at,e.message) }
+}
+
+priv fn compare(a:[f32],ia:[u32],b:[f32],ib:[u32],c:[f32],ic:[u32],d:[f32],id:[u32],
+                axis:[f32],length:f64,dt:f64) -> Option<Motion> fails {Problem} {
+    if a.len()!=c.len() || b.len()!=d.len() {
+        fail issue(-12,0,"збережи кількість вершин та їхню відповідність між моментами")
+    }
+    let first=hit(a,ia,b,ib,axis)?
+    let last=hit(c,ic,d,id,axis)?
+    let .Some(g)=first else { return .None }
+    let .Some(h)=last else { return .None }
+    let (forward,x)=track(a,b,c,d,ia,ib,g,axis,length)
+    let (backward,y)=track(a,b,c,d,ic,id,h,axis,length)
+    let distance=std.f64.sqrt(0.5*(forward*forward+backward*backward))
+    let shift=[0.0f64,0.0,0.0]
+    for i in 0u64..3 { shift[i]=h.upper[i]-g.upper[i] }
+    .Some(Motion{forward,backward,distance,speed:distance/dt,normal:std.num.max(x,y),
+                 migration:tangent(shift,axis,length),gap_change:h.distance-g.distance})
+}
+
+priv fn find(parts:[meshframe.Part],name:str) -> u64 fails {Problem} {
+    let found=parts.len()
+    for i in 0u64..parts.len() {
+        if parts[i].name==name {
+            if found!=parts.len() { fail issue(-13,i,"дай частинам різні імена") }
+            found=i
+        }
+    }
+    if found==parts.len() { fail issue(-13,found,"вкажи наявну частину в обох станах") }
+    found
+}
+
+/// Довжини у метрах, швидкість у м/с. Для переходу потрібні дві активні
+/// мітки й пара точок на спільній прямій у кожному стані.
+pub fn step(p:Pair,start:Stamp,first:[meshframe.Part],
+            end:Stamp,last:[meshframe.Part]) -> Option<Motion> fails {Problem} {
+    let length=direction(p.axis,start.tick,end.tick,p.hz)?
+    if p.upper==p.lower || p.upper=="" || p.lower=="" {
+        fail issue(-13,0,"вкажи дві різні непорожні назви")
+    }
+    if !start.held || !end.held { return .None }
+    let a=find(first,p.upper)?
+    let b=find(first,p.lower)?
+    let c=find(last,p.upper)?
+    let d=find(last,p.lower)?
+    compare(first[a].positions,first[a].indices,first[b].positions,first[b].indices,
+            last[c].positions,last[c].indices,last[d].positions,last[d].indices,
+            p.axis,length,(end.tick-start.tick).to_f64()/p.hz.to_f64())?
+}
+
+@export("slip_step")
+pub fn ffi_step(a:[f32],ia:[u32],b:[f32],ib:[u32],c:[f32],ic:[u32],d:[f32],id:[u32],
+                axis:[f32],ticks:[u64],mut out:[f64]) -> i32 {
+    if ticks.len()!=5 || out.len()!=7 || ticks[3]>1 || ticks[4]>1 { return -14 }
+    try {
+        let length=direction(axis,ticks[0],ticks[1],ticks[2])?
+        if ticks[3]==0 || ticks[4]==0 { return 0 }
+        let dt=(ticks[1]-ticks[0]).to_f64()/ticks[2].to_f64()
+        let .Some(m)=compare(a,ia,b,ib,c,ic,d,id,axis,length,dt)? else { return 0 }
+        out[0]=m.forward
+        out[1]=m.backward
+        out[2]=m.distance
+        out[3]=m.speed
+        out[4]=m.normal
+        out[5]=m.migration
+        out[6]=m.gap_change
+        1
+    }
+    catch { e => e.code }
+}
