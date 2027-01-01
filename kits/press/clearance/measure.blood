@@ -1,0 +1,77 @@
+namespace clearance
+
+@derive(Copy,Show)
+pub struct Gap {
+    pub distance:f64
+    pub upper_id:u64
+    pub lower_id:u64
+    pub upper:[f64;3]
+    pub lower:[f64;3]
+    pub upper_weights:[f64;3]
+    pub lower_weights:[f64;3]
+}
+
+@derive(Copy)
+priv struct Region { face:u64, area:Box2 }
+
+/// Мінімальна різниця висот верхньої та нижньої поверхонь уздовж axis.
+/// Без спільної прямої повертає None. Обидві сітки у спільних координатах.
+pub fn measure(upper:[f32],upper_ids:[u32],lower:[f32],lower_ids:[u32],axis:[f32]) -> Option<Gap> fails {Problem} {
+    validate(upper,upper_ids)?
+    validate(lower,lower_ids)?
+    let space=basis(axis)?
+    let a=project(upper,space)
+    let b=project(lower,space)
+    let bounds=box_of(a,upper_ids,0,upper_ids.len())
+    let patch:Vec<Region>=[]
+    for j in 0u64..lower_ids.len()/3 {
+        let area=box_of(b,lower_ids,3*j,3*j+3)
+        if overlap(bounds,area) { patch.push(Region{face:j,area}) }
+    }
+    if patch.len()==0 { return .None }
+    let best=empty()
+    let first=0u64
+    let second=0u64
+    for i in 0u64..upper_ids.len()/3 {
+        let area=box_of(a,upper_ids,3*i,3*i+3)
+        let u=triangle(a,upper_ids,i)
+        for row in patch {
+            if !overlap(area,row.area) { continue }
+            let candidate=compare(u,triangle(b,lower_ids,row.face),space.height)
+            if candidate.found && (!best.found || candidate.distance<best.distance) {
+                best=candidate
+                first=i
+                second=row.face
+            }
+        }
+    }
+    if !best.found { return .None }
+    .Some(Gap{distance:best.distance,upper_id:first,lower_id:second,
+             upper:interpolate(upper,upper_ids,first,best.upper),
+             lower:interpolate(lower,lower_ids,second,best.lower),
+             upper_weights:best.upper,lower_weights:best.lower})
+}
+
+@export("clearance_measure")
+pub fn ffi_measure(upper:[f32],upper_ids:[u32],lower:[f32],lower_ids:[u32],axis:[f32],
+                   mut info:[f64],mut ids:[u64]) -> i32 {
+    if info.len()!=13 || ids.len()!=2 { return -1 }
+    try {
+        let value=measure(upper,upper_ids,lower,lower_ids,axis)?
+        match value {
+            .Some(hit) => {
+                info[0]=hit.distance
+                for k in 0u64..3 {
+                    info[1+k]=hit.upper[k]
+                    info[4+k]=hit.lower[k]
+                    info[7+k]=hit.upper_weights[k]
+                    info[10+k]=hit.lower_weights[k]
+                }
+                ids[0]=hit.upper_id
+                ids[1]=hit.lower_id
+                1
+            }
+            .None => 0
+        }
+    } catch { e => e.code }
+}
