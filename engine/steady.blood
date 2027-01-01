@@ -49,6 +49,8 @@ struct Steady {
     still: Vec<f32>
     /// Three points for each piece of a surface, and two for each piece of a hair.
     pieces: Vec<u32>
+    /// Which pieces are of a surface with holes in its picture. What is seen there may as well be behind it.
+    torn: Vec<bool> = []
     /// The first piece of each coat of hair. All before them are of surfaces.
     hair: Vec<u32>
     /// Radius of each point, of hairs only, by its place in `Moment.points`.
@@ -88,6 +90,8 @@ fn Steady.new(w: World, wide: u64, high: u64, around: u64) -> Steady fails { blo
                 for _ in 0..p.mesh.positions.len() { s.radius.push(0.0) }
             } else { for v in p.mesh.positions { s.still.push(v.x); s.still.push(v.y); s.still.push(v.z) } }
             for q in p.mesh.indices { s.pieces.push(first + q) }
+            let holed = p.holed()
+            for _ in 0..p.mesh.indices.len() / 3 { s.torn.push(holed) }
         }
     }
     for h in w.hides {
@@ -206,7 +210,8 @@ priv fn Steady.place(s: Steady, mut m: Moment) {
                     if ox * ox + oy * oy > r * r { continue }
                     let close = (p.2 + far * (q.2 - p.2)).to_f32()
                     let z = y * s.wide + x
-                    if close > m.near[z] { m.near[z] = close; m.of[z] = t.to_u32(); m.a[z] = far.to_f32(); m.b[z] = 0.0 }
+                    // Its share of the hair itself, not of the picture of it.
+                    if close > m.near[z] { m.near[z] = close; m.of[z] = t.to_u32(); m.a[z] = (far * q.2 / close.to_f64()).to_f32(); m.b[z] = 0.0 }
                 }
             }
             continue
@@ -407,6 +412,7 @@ fn Steady.lay(s: Steady, k: u64, o: u64, knots: [f32]) -> Vec<f32> {
     for y in 0..s.high {
         for x in 0..s.wide {
             let z = y * s.wide + x
+            if s.holed(m.of[z]) { continue }
             let front = z
             for (dx, dy) in [(0u64, 1u64), (1u64, 0u64), (2u64, 1u64), (1u64, 2u64)] {
                 if x + dx == 0 || y + dy == 0 || x + dx > s.wide || y + dy > s.high { continue }
@@ -434,6 +440,7 @@ priv fn Steady.light_there(s: Steady, k: u64, o: u64, z: u64, with: u64, way: (f
     // The camera has gone past it, or has not come to it yet.
     if !(way.2 > 0.0f32) { return none }
     let m = s.frames[k]
+    if s.holed(m.of[with]) { return none }
     let to = s.frames[o]
     let (u, v) = ((z % s.wide).to_f64() + 0.5 + way.0.to_f64(), (z / s.wide).to_f64() + 0.5 + way.1.to_f64())
     if !(u >= 0.0 && v >= 0.0 && u < s.wide.to_f64() && v < s.high.to_f64()) { return none }
@@ -477,6 +484,9 @@ priv fn Steady.smooth(s: Steady, mut x: Vec<f32>, has: [bool]) {
         }
     }
 }
+
+/// Is it a piece of a surface with holes?
+@inline priv fn Steady.holed(s: Steady, piece: u32) -> bool { piece.to_u64() < s.torn.len() && s.torn[piece.to_u64()] }
 
 /// The coat that a piece belongs to, counted from 1. 0: it is a surface, or nothing.
 priv fn Steady.coat(s: Steady, piece: u32) -> u64 {

@@ -127,6 +127,42 @@ test "what the camera has gone past takes nothing from the next frame" {
             if steady.frames[0].of[z] == NO_PIECE { assert laid[3 * z] >= 0.0; sky += 1 } else { assert laid[3 * z] < 0.0; card += 1 }
         }
         assert card > 1000 && sky > 5000
+        // Through the holes of a card one sees what is behind it, which does not go the way of the card.
+        w.parts[0].print = .Some(Print { picture: 0, across: .Repeat, down: .Repeat, cover: .Partly, strength: 1.0 })
+        let steady = Steady.new(w, 160, 90, 1)?
+        w.pose(0.0)
+        for _ in 0u64..2 { steady.take(w, doc.cameras[0], Vec.filled(3 * 160 * 90, 128u8))? }
+        let laid = steady.lay(0, 1, steady.frames[1].knots)
+        for z in 0u64..160 * 90 { assert (laid[3 * z] < 0.0) == (steady.frames[0].of[z] != NO_PIECE) }
+    }
+}
+
+/// Long hair that stands up towards the camera: one end of it is much nearer than the other.
+priv const BRUSH: str = r##"{"format":"blood.scene/1","name":"brush","materials":[{"id":"coat","fur":{"length_mm":120,"per_cm2":4,"lift":1}}],"objects":[
+{"id":"ball","shape":{"kind":"sphere","radius":0.05},"at":[0,0,0],"material":"coat"}],"lights":[{"id":"lamp","at":[0,3,1],"power":10,"kind":{"kind":"point"}}],
+"cameras":[{"id":"eye","eye":[0,0.05,0.25],"target":[0,0,0],"fov_deg":60}],"render":{"width":160,"height":90,"samples":4}}"##
+
+test "a hair that reaches towards the camera stays where it is when nothing moves" {
+    provide { bloodshot.FilmHost } {
+        let r = Report.new("test")
+        let .Some(doc) = SceneDoc.parse(BRUSH, mut r) else { assert false; return }
+        doc.check(mut r)
+        let w = World.load(doc, ".", 256, mut r)?
+        w.grow(doc, 1.0, mut r)
+        assert r.ok
+        let steady = Steady.new(w, 160, 90, 1)?
+        for _ in 0u64..2 { steady.take(w, doc.cameras[0], Vec.filled(3 * 160 * 90, 128u8))? }
+        let m = steady.frames[0]
+        let o = steady.frames[1]
+        let hairy = 0u64
+        for y in 0u64..90 { for x in 0u64..160 {
+            let z = y * 160 + x
+            if m.of[z] < steady.hair[0] || m.of[z] == NO_PIECE { continue }
+            hairy += 1
+            let way = steady.way(m, o, x, y)
+            assert std.f64.abs(way.0) < 0.001 && std.f64.abs(way.1) < 0.001 && std.f64.abs(way.2 / m.near[z].to_f64() - 1.0) < 0.001
+        } }
+        assert hairy > 2000
     }
 }
 
