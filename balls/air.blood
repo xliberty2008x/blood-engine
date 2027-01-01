@@ -138,10 +138,33 @@ priv fn air_time(arc: PairArc, limit: f64) -> f64 fails { Problem } {
     let closing = arc.x*arc.vx + arc.y*arc.vy + arc.z*arc.vz < -1e-9*distance
     let hit = try arc_first(arc, distance, closing, limit)
     if hit is .Err(problem) {
-        if problem.code == "sustained" { return 0.0 }
+        // Overlapping already and moving apart: another impulse would change nothing.
+        if problem.code == "sustained" { return if distance < arc.diameter - CONTACT_GAP { std.f64.INFINITY } else { 0.0 } }
         fail problem.clone()
     }
     if hit is .Ok(.Some(t)) { return t }
+    std.f64.INFINITY
+}
+
+// Low over the cloth the jaws stand at the reach of a rolling ball, a little less than that of the
+// nose line higher up. A ball may slip out of a mouth past the jaw and still cut into the rail:
+// it meets the rail where the mouth ends.
+priv fn mouth_exit(s: Shot, f: Flight, rail: u64, ms: [Mouth], t: f64, d: f64, v: f64) -> f64 {
+    let axis = 2 - rail/2*2
+    let along = f.state[axis+3]
+    if t == std.f64.INFINITY || along == 0.0 { return std.f64.INFINITY }
+    for m in ms {
+        if !cuts_rail(m, rail, coord(f, axis, t)) { continue }
+        for cut in m.cuts {
+            if cut.rail != rail { continue }
+            let out = ((if along > 0.0 { cut.hi } else { cut.lo }) - f.state[axis]) / along
+            let gap = d + v*out
+            let h = coord(f, 1, out) - nose(s)
+            let fall = f.state[4] + f.acc[1]*out
+            if out > t && out <= f.span && gap > 0.0 && gap*v + h*fall < 0.0
+               && pair_length(gap, h) < s.pair.radius { return out }
+        }
+    }
     std.f64.INFINITY
 }
 
@@ -158,6 +181,8 @@ priv fn air_boundary(s: Shot, f: Flight, id: u64, bounds: [f64; 4], ms: [Mouth],
         let v = f.state[axis+3] * sign
         if d - std.f64.abs(v)*next.dt > r { continue }
         let t = air_time(rail_arc(s, f, d, v, 0.0), std.num.min(next.dt, f.span))?
+        let out = mouth_exit(s, f, rail, ms, t, d, v)
+        if earlier(out, next) { next = Boundary { dt: out, id, impact: .Some(.Rail(rail)) } }
         if earlier(t, next) && !open_rail(ms, rail, coord(f, 2-axis, t)) {
             // Already behind the nose it comes down on the wood.
             next = Boundary { dt: t, id, impact: .Some(if d + v*t < 0.0 { .Off(rail) } else { .Rail(rail) }) }
