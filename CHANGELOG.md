@@ -13,6 +13,7 @@
 - 2026-12-31 · feat · [Контакт сусідніх ворсинок і дія рідинного містка](tuft/README.md). [Задача №25](https://github.com/xliberty2008x/blood-engine/issues/25).
 - 2026-12-31 · feat · [Перший контакт рухомих частинок зі сферами за крок](sweep/README.md). [Задача №42](https://github.com/xliberty2008x/blood-engine/issues/42).
 - 2026-12-31 · feat · [Баланс рідини на поверхні після влучання частинок](wetfilm/README.md). [Задача №42](https://github.com/xliberty2008x/blood-engine/issues/42).
+- 2026-12-31 · feat · [Експозиція і плавна тональна крива за двома точками](photometry/README.md). [Задача №29](https://github.com/xliberty2008x/blood-engine/issues/29).
 
 - 2026-12-30 · feat · Команда `film` малює [відео зі сцени](docs/agents/engine.md#рух), а з `--frames` лишає й окремі кадри. Кожен такий самий, як намальований окремо. `check --to` проглядає фільм без малювання. [Задача №53](https://github.com/xliberty2008x/blood-engine/issues/53).
 - 2026-12-31 · feat · [Відображення в лаку](live/README.md#відображення-в-лаку): лампа, сусідні кулі й стіл, формулою, без карт і шуму. Краї лампи на гладкому лаку тепер збігаються з еталоном. [Задача №49](https://github.com/xliberty2008x/blood-engine/issues/49).
