@@ -5,7 +5,7 @@ namespace engine
 priv const SLED: str = r##""objects":[{"id":"block","shape":{"kind":"box","size":[0.2,0.1,0.2]},"at":[-0.5,0.05,0],"material":"wood"}],
 "moves":[{"id":"block","keys":[{"t":0,"at":[-0.5,0.05,0]},{"t":2,"at":[0.5,0.05,0]}]}]"##
 /// The same block, standing in the middle and turning on its place.
-priv const POST: str = r##""objects":[{"id":"block","shape":{"kind":"box","size":[0.2,0.1,0.2]},"at":[0,0.05,0],"material":"wood"}],
+priv const SPIN: str = r##""objects":[{"id":"block","shape":{"kind":"box","size":[0.2,0.1,0.2]},"at":[0,0.05,0],"material":"wood"}],
 "moves":[{"id":"block","keys":[{"t":0,"turn":[0,0,0]},{"t":2,"turn":[0,90,0]}]}]"##
 priv const LEVEL: str = r##""snow":[{"id":"ground","material":"white","depth":0.05,"size":[3,2],"cell_mm":20,"far":30,"swell":0,"crumbs":0}]"##
 
@@ -32,7 +32,7 @@ priv fn World.snow_height(w: World, x: f32, z: f32) -> f32 {
 
 test "snow: a foot goes down to its sole, the rim rises and the rest stays" {
     provide { std.sys.Host } {
-        let (w, r) = snowy("$LEVEL,$POST")?
+        let (w, r) = snowy("$LEVEL,$SPIN")?
         assert r.ok
         assert std.f32.abs(w.snow_height(0.0, 0.0)) < 0.0001
         assert std.f32.abs(w.snow_height(0.06, -0.06)) < 0.0001
@@ -68,7 +68,7 @@ test "snow: a walk leaves its track behind and nothing ahead, whatever was asked
 
 test "snow: what only turns leaves the marks of its corners" {
     provide { std.sys.Host } {
-        let (w, _) = snowy("$LEVEL,$POST")?
+        let (w, _) = snowy("$LEVEL,$SPIN")?
         // Turned by 90 degrees the block covers what it covered at first, but its corners went round on the way.
         assert w.snow_height(0.12, 0.0) > 0.03
         w.pose(2.0)
@@ -111,7 +111,7 @@ test "snow: it is one surface with no step between the fine middle and the rest"
 
 test "snow: trodden snow is darker than fresh snow, and both have the colour of the material" {
     provide { std.sys.Host } {
-        let (w, _) = snowy("$LEVEL,$POST")?
+        let (w, _) = snowy("$LEVEL,$SPIN")?
         let p = w.parts[w.parts.len() - 1]
         assert p.color.len() == p.mesh.positions.len()
         for i in 0..p.color.len() {
