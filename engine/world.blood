@@ -13,6 +13,8 @@ pub struct Part {
     pub color: Vec<bloodshot.V3>
     /// UVs are surface metres. Otherwise the look is projected from the world axes.
     pub metric_uv: bool = false
+    /// A picture over the colour. Then the UVs run over it, and `metric_uv` says nothing.
+    pub print: Option<Print> = .None
     /// Set when this part repeats a shape that other parts may repeat too.
     pub stamp: Option<Stamp> = .None
     pub mover: Mover = .Nothing
@@ -29,6 +31,7 @@ pub struct Stamp { pub mold: u64, pub place: bloodshot.Transform3D }
 pub struct World {
     pub parts: Vec<Part> = []
     pub looks: Vec<Look> = []
+    pub pictures: Vec<rigglb.Picture> = []
     /// Shapes of the models, each in its file's own place and in the size the scene asks for.
     pub molds: Vec<bloodshot.Mesh3D> = []
     /// How `source` and `objects` read their UVs.
@@ -269,18 +272,18 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     let binds = Binds { used: Vec.filled(d.bind.len(), false) }
     if d.source is .Some(s) {
         w.metric_uv = s.uv == "meters"
-        if open_glb(mut files, mut bodies, dir, s.glb, "source.glb", mut r) is .Some(k) {
+        if open_glb(mut w, mut files, mut bodies, dir, s.glb, "source.glb", mut r) is .Some(k) {
             if files[k].body.is_some() { r.error("bad_glb", "source.glb", "this file has a skeleton: put it under models") }
             for n in files[k].nodes {
                 let .Some(look) = binds.look(d, w, n.name, mut r) else { continue }
-                w.add(Part { id: n.name.clone(), look, mesh: n.mesh.clone(), color: w.paint(d, look, n.paint, n.mesh.positions.len()), metric_uv: w.metric_uv })
+                w.add(Part { id: n.name.clone(), look, mesh: n.mesh.clone(), color: w.paint(d, look, n.paint, n.mesh.positions.len()), metric_uv: w.metric_uv, print: n.print })
             }
         }
     }
     let opened: Vec<Option<u64>> = []
     let worn: Vec<Option<u64>> = []
     for i in 0..d.models.len() {
-        let k = open_glb(mut files, mut bodies, dir, d.models[i].glb, "models[$i].glb", mut r)
+        let k = open_glb(mut w, mut files, mut bodies, dir, d.models[i].glb, "models[$i].glb", mut r)
         worn.push(if k is .Some(j) { files[j].body } else { .None })
         opened.push(k)
     }
@@ -293,7 +296,7 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     for i in 0..d.models.len() {
         let m = d.models[i]
         let .Some(k) = opened[i] else { continue }
-        if worn[i].is_some() { w.embody(d, m, actors, mut binds, mut r); actors += 1; continue }
+        if worn[i].is_some() { w.embody(d, m, files[k].worn, actors, mut binds, mut r); actors += 1; continue }
         let first = w.cast(mut cast, files[k], k, m.scale)
         let place = placement(m.at, m.turn)
         for j in 0..files[k].nodes.len() {
@@ -303,12 +306,12 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
             let mesh = w.molds[first + j].clone()
             let color = w.paint(d, look, n.paint, mesh.positions.len())
             if w.motion.track(m.id) is .Some(track) {
-                w.add(Part { id: name, look, home: mesh, color, metric_uv: m.uv == "meters", mover: .Track { track } }.settled(w.looks[look]))
+                w.add(Part { id: name, look, home: mesh, color, metric_uv: m.uv == "meters", print: n.print, mover: .Track { track } }.settled(w.looks[look]))
                 continue
             }
             let home = if d.materials[look].fur.is_some() { mesh.clone() } else { bloodshot.Mesh3D {} }
             to_world(mut mesh, place)
-            w.add(Part { id: name, look, mesh, home, color, metric_uv: m.uv == "meters", stamp: .Some(Stamp { mold: first + j, place }) })
+            w.add(Part { id: name, look, mesh, home, color, metric_uv: m.uv == "meters", print: n.print, stamp: .Some(Stamp { mold: first + j, place }) })
         }
     }
     for i in 0..d.bind.len() {
@@ -348,18 +351,20 @@ fn look_index(looks: [Look], id: str) -> Option<u64> {
 }
 
 /// One node of a file with its mesh where the file puts it.
-priv struct GlbNode { name: str, mesh: bloodshot.Mesh3D, paint: Vec<bloodshot.V3> }
+priv struct GlbNode { name: str, mesh: bloodshot.Mesh3D, paint: Vec<bloodshot.V3>, print: Option<Print> }
 /// Either `nodes`, or a place in the list of bodies: a file with a skeleton comes in one piece.
-priv struct GlbFile { path: str, nodes: Vec<GlbNode>, body: Option<u64> }
+priv struct GlbFile { path: str, nodes: Vec<GlbNode>, body: Option<u64>, worn: Worn }
 
 /// The place of a file in `files`. It is read when it is met for the first time.
-priv fn open_glb(mut files: Vec<GlbFile>, mut bodies: Vec<Body>, dir: str, glb: str, at: str, mut r: Report) -> Option<u64> needs { std.sys.Fs } {
+priv fn open_glb(mut w: World, mut files: Vec<GlbFile>, mut bodies: Vec<Body>, dir: str, glb: str, at: str, mut r: Report) -> Option<u64> needs { std.sys.Fs } {
     let path = if glb.starts_with("/") { glb.clone() } else { std.path.join(dir, glb) }
     for i in 0..files.len() { if files[i].path == path { return .Some(i) } }
-    let file = GlbFile { path: path.clone(), nodes: [], body: .None }
+    let file = GlbFile { path: path.clone(), nodes: [], body: .None, worn: Worn {} }
     try {
         let data = std.sys.Fs.read(path)?
-        if rigglb.skins(data) == 0 { file.nodes = read_nodes(data)? } else {
+        let .Some(worn) = w.wear(data, path, at, mut r) else { return .None }
+        file.worn = worn
+        if rigglb.skins(data) == 0 { file.nodes = w.read_nodes(data, file.worn)? } else {
             let body = Body.new(rigglb.read(data, 0)?)?
             if body.model.apart.len() > 0 {
                 r.error("loose_mesh", at, "$path: the skeleton does not move ${std.text.join(body.model.apart, ", ")}; hang it on a joint or take it out")
@@ -376,7 +381,7 @@ priv fn open_glb(mut files: Vec<GlbFile>, mut bodies: Vec<Body>, dir: str, glb: 
     .Some(files.len() - 1)
 }
 
-priv fn read_nodes(data: [u8]) -> Vec<GlbNode> fails { bloodshot.Error } {
+priv fn World.read_nodes(w: World, data: [u8], worn: Worn) -> Vec<GlbNode> fails { bloodshot.Error } {
     let g = bloodshot.Geometry3D {}
     let nodes: Vec<GlbNode> = []
     for item in g.glb_scene(data)? {
@@ -384,7 +389,12 @@ priv fn read_nodes(data: [u8]) -> Vec<GlbNode> fails { bloodshot.Error } {
         let paint: Vec<bloodshot.V3> = []
         for p in g.mesh_paint(item.part.mesh)? { paint.push(p.tint) }
         to_world(mut mesh, item.world)
-        nodes.push(GlbNode { name: item.name.clone(), mesh, paint })
+        let print: Option<Print> = .None
+        if worn.on(w, item.node, item.primitive) is .Some((own, _, tint)) {
+            print = .Some(own)
+            if paint.len() == 0 { paint = Vec.filled(mesh.positions.len(), tint) } else { for c in mut paint { c = tinted(c, tint) } }
+        }
+        nodes.push(GlbNode { name: item.name.clone(), mesh, paint, print })
     }
     nodes
 }
@@ -416,7 +426,7 @@ priv fn World.cast(mut w: World, mut cast: Vec<(u64, f64, u64)>, file: GlbFile, 
     for n in file.nodes {
         let mesh = n.mesh.clone()
         for p in mut mesh.positions { p = p.mul(k) }
-        for uv in mut mesh.uvs { uv = bloodshot.UV3D { u: uv.u * k, v: uv.v * k } }
+        if n.print.is_none() { for uv in mut mesh.uvs { uv = bloodshot.UV3D { u: uv.u * k, v: uv.v * k } } }
         w.molds.push(mesh)
     }
     cast.push((index, scale, first))

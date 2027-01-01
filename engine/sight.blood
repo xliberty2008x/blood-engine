@@ -27,14 +27,14 @@ pub fn Bounds.touches(a: Bounds, b: Bounds) -> bool {
     a.lo.x <= b.hi.x && a.hi.x >= b.lo.x && a.lo.y <= b.hi.y && a.hi.y >= b.lo.y && a.lo.z <= b.hi.z && a.hi.z >= b.lo.z
 }
 
-/// Follow every ray from `eye`, starting `skip` metres out and ending at `reach`. Glass and lit
-/// bulbs let light through, and so does thin cloth, though nobody sees anything `behind_cloth`.
+/// Follow every ray from `eye`, starting `skip` metres out and ending at `reach`. Glass, lit bulbs and
+/// pictures with holes let light through, and so does thin cloth, though nobody sees anything `behind_cloth`.
 priv fn World.probe(w: World, eye: bloodshot.V3, skip: f32, reach: f32, behind_cloth: bool, mut rays: Vec<Probe>) {
     let arm = bloodshot.v3(reach, reach, reach)
     let near = Bounds { lo: eye.sub(arm), hi: eye.add(arm) }
     for n in 0..w.parts.len() {
         let look = w.looks[w.parts[n].look]
-        if look.bare || look.clear() > 0.0 || look.glow > 0.0 || (behind_cloth && look.translucency > 0.0) { continue }
+        if look.bare || look.clear() > 0.0 || look.glow > 0.0 || w.parts[n].holed() || (behind_cloth && look.translucency > 0.0) { continue }
         let m = w.parts[n].mesh
         if !Bounds.of(m.positions).touches(near) { continue }
         for t in 0..m.indices.len() / 3 {

@@ -1,0 +1,406 @@
+/// Pictures on the parts of a model: the cover of a book, a poster, a printed cloth. The model's file lays them,
+/// `rigglb` reads them, and here they meet the look that the scene gives to the part.
+namespace engine
+
+/// A picture as a file lays it on a part. The part's texture coordinates run over it from 0 to 1, to the right and
+/// up, whatever the scene says about the others.
+@derive(Copy)
+pub struct Print {
+    /// Index into `World.pictures`.
+    pub picture: u64
+    pub across: rigglb.Wrap
+    pub down: rigglb.Wrap
+    /// `Whole` when no pixel lets anything through.
+    pub cover: rigglb.Cover
+    /// How much of what the pixels cover they still cover.
+    pub strength: f32
+}
+
+/// The pictures of one file, and where they lie in `World.pictures` as far as they can be read.
+struct Worn { prints: rigglb.Prints = rigglb.Prints {}, at: Vec<Option<u64>> = [] }
+
+/// Read every picture that the file lays on something. None: a picture or the file itself is broken.
+fn World.wear(mut w: World, glb: [u8], path: str, at: str, mut r: Report) -> Option<Worn> {
+    let out = Worn {}
+    try { out.prints = rigglb.prints(glb)? } catch {
+        rigglb.Problem { code, at: where, message } => {
+            r.error(if code == "broken" { "bad_image" } else { "bad_glb" }, at, "$path: $where: $message")
+            return .None
+        }
+    }
+    let whole = true
+    for i in 0..out.prints.files.len() {
+        let f = out.prints.files[i]
+        let named = if f.name.len() > 0 { "picture ${f.name}" } else { "picture $i" }
+        try {
+            w.pictures.push(rigglb.read_picture(glb[f.start..f.start + f.size])?)
+            out.at.push(.Some(w.pictures.len() - 1))
+        } catch {
+            rigglb.Problem { code, at: where, message } => {
+                out.at.push(.None)
+                if code == "broken" { whole = false; r.error("bad_image", at, "$path: $named: $where: $message"); continue }
+                let on: Vec<str> = []
+                for p in out.prints.list { if p.file == i { on.push(out.prints.names[p.node].clone()) } }
+                r.warn("dropped_image", at, "$path: $named is not shown on ${listed(on)}: $message")
+            }
+        }
+    }
+    let kinds: Vec<(str, str, Vec<str>)> = []
+    for x in out.prints.left {
+        let name = out.prints.names[x.node].clone()
+        let met = false
+        for k in mut kinds { if k.0 == x.what && k.1 == x.why { k.2.push(name.clone()); met = true } }
+        if !met { kinds.push((x.what.clone(), x.why.clone(), [name])) }
+    }
+    for k in kinds { r.warn("dropped_image", at, "$path: ${k.0} is not used on ${listed(k.2)}: ${k.1}") }
+    if whole { .Some(out) } else { .None }
+}
+
+/// A few of the names, each once, and how many more there are.
+priv fn listed(names: [str]) -> str {
+    let some: Vec<str> = []
+    for n in names { if !some.contains(n) { some.push(n.clone()) } }
+    let more = if some.len() > 3 { some.len() - 3 } else { 0 }
+    some.truncate(3)
+    let first = std.text.join(some, ", ")
+    if more > 0 { "$first and $more more" } else { first }
+}
+
+/// The picture on a primitive of a node, how it lies there, and the colour that it is multiplied by.
+fn Worn.on(x: Worn, w: World, node: u64, primitive: u64) -> Option<(Print, rigglb.Lay, bloodshot.V3)> {
+    for p in x.prints.list {
+        if p.node != node || p.primitive != primitive { continue }
+        let .Some(k) = x.at[p.file] else { return .None }
+        let print = Print { picture: k, across: p.across, down: p.down, cover: p.cover, strength: p.tint[3] }
+        if !w.pictures[k].lets_through(print) { print.cover = .Whole }
+        return .Some((print, p.lay, bloodshot.v3(p.tint[0], p.tint[1], p.tint[2])))
+    }
+    .None
+}
+
+/// Is there a pixel through which one can see?
+priv fn rigglb.Picture.lets_through(p: rigglb.Picture, print: Print) -> bool {
+    let least = match print.cover { .Whole => 0.0f32, .Cut { least } => least, .Partly => 1.0f32 }
+    for i in 0..p.wide * p.high { if p.rgba[4 * i + 3].to_f32() / 255.0 * print.strength < least { return true } }
+    false
+}
+
+/// Are there holes in the picture on the part?
+fn Part.holed(p: Part) -> bool { if p.print is .Some(print) { !(print.cover is .Whole) } else { false } }
+
+/// What the paint of a surface becomes on a picture.
+fn tinted(a: bloodshot.V3, b: bloodshot.V3) -> bloodshot.V3 { bloodshot.v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+
+/// Whether a part goes on beyond the edges of its picture, to the right or left and up or down.
+priv fn Part.goes_past(p: Part) -> [bool; 2] {
+    let (lo, hi) = ([0.0f32; 2], [1.0f32; 2])
+    for uv in p.mesh.uvs {
+        lo = [std.num.min(lo[0], uv.u), std.num.min(lo[1], uv.v)]
+        hi = [std.num.max(hi[0], uv.u), std.num.max(hi[1], uv.v)]
+    }
+    [lo[0] < -PAST || hi[0] > 1.0 + PAST, lo[1] < -PAST || hi[1] > 1.0 + PAST]
+}
+
+/// Less of a picture than this beyond its edge is only how a modeller rounds.
+const PAST: f32 = 0.01
+
+/// How many metres one picture takes up to the right and up. Half of the surface has it smaller, so a few faces
+/// where the picture is squeezed or smeared don't count.
+priv fn Part.spread(p: Part) -> [f64; 2] {
+    let m = if p.home.positions.len() > 0 { p.home } else { p.mesh }
+    let (wide, high): (Vec<(f64, f64)>, Vec<(f64, f64)>) = ([], [])
+    for t in 0..m.indices.len() / 3 {
+        let (i, j, k) = (m.indices[3 * t].to_u64(), m.indices[3 * t + 1].to_u64(), m.indices[3 * t + 2].to_u64())
+        let (a, b) = (m.positions[j].sub(m.positions[i]), m.positions[k].sub(m.positions[i]))
+        let (au, av, bu, bv) = (m.uvs[j].u - m.uvs[i].u, m.uvs[j].v - m.uvs[i].v, m.uvs[k].u - m.uvs[i].u, m.uvs[k].v - m.uvs[i].v)
+        let turn = std.f64.abs(au.to_f64() * bv.to_f64() - av.to_f64() * bu.to_f64())
+        let area = a.cross(b).length().to_f64()
+        if !(turn > 0.0 && area > 0.0) { continue }
+        wide.push((a.mul(bv).sub(b.mul(av)).length().to_f64() / turn, area))
+        high.push((b.mul(au).sub(a.mul(bu)).length().to_f64() / turn, area))
+    }
+    [middling(mut wide), middling(mut high)]
+}
+
+/// The number that half of the weight stays below.
+priv fn middling(mut x: Vec<(f64, f64)>) -> f64 {
+    x.sort_by(|a, b| -> std.Ordering { if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    let (all, sum) = (0.0f64, 0.0f64)
+    for v in x { all += v.1 }
+    for v in x { sum += v.1; if 2.0 * sum >= all { return std.num.clamp(v.0, 1.0e-6, 1.0e6) } }
+    1.0
+}
+
+/// Mean light of the picture on a part. A hole has no say.
+fn World.mean(w: World, p: Part) -> bloodshot.V3 {
+    let .Some(print) = p.print else { return bloodshot.v3(1.0, 1.0, 1.0) }
+    let whole = w.pictures[print.picture]
+    let pic = whole.sized(std.num.min(whole.wide, 128), std.num.min(whole.high, 128), print.across, print.down)
+    let table = rigglb.srgb_light()
+    let m = if p.home.positions.len() > 0 { p.home } else { p.mesh }
+    let all = 0.0f64
+    for t in 0..m.indices.len() / 3 { all += m.face(t) }
+    let (sum, weight) = ([0.0f64; 3], 0.0f64)
+    let k = 0u64
+    for t in 0..m.indices.len() / 3 {
+        let area = m.face(t)
+        if !(area > 0.0) { continue }
+        let (a, b, c) = (m.uvs[m.indices[3 * t].to_u64()], m.uvs[m.indices[3 * t + 1].to_u64()], m.uvs[m.indices[3 * t + 2].to_u64()])
+        let n = std.f64.ceil(4096.0 * area / all).to_u64()
+        for _ in 0..n {
+            // Points that fill a square evenly, folded into the triangle.
+            k += 1
+            let (x, y) = (std.f64.fract(0.7548776662466927 * k.to_f64()), std.f64.fract(0.5698402909980532 * k.to_f64()))
+            let (s, q) = if x + y > 1.0 { (1.0 - x, 1.0 - y) } else { (x, y) }
+            let u = a.u.to_f64() * (1.0 - s - q) + b.u.to_f64() * s + c.u.to_f64() * q
+            let v = a.v.to_f64() * (1.0 - s - q) + b.v.to_f64() * s + c.v.to_f64() * q
+            let light = pic.at(table, print.across, print.down, u, 1.0 - v)
+            let share = area / n.to_f64() * (if print.cover is .Whole { 1.0 } else { light[3].to_f64() })
+            for i in 0u64..3 { sum[i] += share * light[i].to_f64() }
+            weight += share
+        }
+    }
+    if !(weight > 0.0) { return bloodshot.v3(1.0, 1.0, 1.0) }
+    bloodshot.v3((sum[0] / weight).to_f32(), (sum[1] / weight).to_f32(), (sum[2] / weight).to_f32())
+}
+
+/// Twice the area of a triangle.
+priv fn bloodshot.Mesh3D.face(m: bloodshot.Mesh3D, t: u64) -> f64 {
+    let a = m.positions[m.indices[3 * t].to_u64()]
+    m.positions[m.indices[3 * t + 1].to_u64()].sub(a).cross(m.positions[m.indices[3 * t + 2].to_u64()].sub(a)).length().to_f64()
+}
+
+/// Take the pictures off, so that every part has the mean colour of its own. The package for Roblox goes out like
+/// that. Returns how many parts had one.
+pub fn World.unprint(mut w: World) -> u64 {
+    let n = 0u64
+    for i in 0..w.parts.len() {
+        if w.parts[i].print.is_none() { continue }
+        let c = w.mean(w.parts[i])
+        for x in mut w.parts[i].color { x = tinted(x, c) }
+        w.parts[i].print = .None
+        n += 1
+    }
+    n
+}
+
+/// The light of the picture where each hair of a part grows, or nothing when there is no picture.
+fn World.ink(w: World, p: Part, pelt: fur.Pelt) -> Vec<f32> {
+    let .Some(print) = p.print else { return [] }
+    let uvs: Vec<f32> = Vec.with_capacity(2 * p.mesh.uvs.len())
+    for uv in p.mesh.uvs { uvs.push(uv.u); uvs.push(uv.v) }
+    let at = pelt.at_roots(uvs, 2) catch { _ => return [] }
+    let table = rigglb.srgb_light()
+    let out: Vec<f32> = Vec.with_capacity(3 * pelt.count())
+    for i in 0..pelt.count() {
+        let c = w.pictures[print.picture].at(table, print.across, print.down, at[2 * i].to_f64(), 1.0 - at[2 * i + 1].to_f64())
+        for k in 0u64..3 { out.push(c[k]) }
+    }
+    out
+}
+
+/// One direction of a map that holds a picture and the tile of a look.
+@derive(Copy)
+priv struct Side {
+    /// Pixels of one picture, and how many pictures lie one after another.
+    px: u64
+    cells: u64
+    /// How many tiles go along all of them.
+    tiles: f64
+    /// What follows after the edge of a picture, and after that of the map.
+    picture: rigglb.Wrap
+    map: rigglb.Wrap
+}
+
+/// The longest side of a map that is made larger than its picture for the sake of the relief, and of any map.
+const RELIEF_PX: u64 = 2048
+const PRINT_PX: u64 = 4096
+
+/// Beyond the edges of its picture a part needs a whole number of tiles, so the map holds as many pictures as come
+/// closest to one. In a mirror every second of them is turned over, and the relief must not be. Where the part ends
+/// with the picture, the other edge of it must not shine through.
+priv fn Side.plan(pixels: u64, long: f64, past: bool, wrap: rigglb.Wrap, look: Look) -> Side {
+    let picture = if past { wrap } else { rigglb.Wrap.Clamp }
+    if look.px == 0 { return Side { px: pixels, cells: 1, tiles: 0.0, picture, map: picture } }
+    let tiles = long / look.tile_m.to_f64()
+    let one = if picture is .Mirror { 2u64 } else { 1u64 }
+    let need = std.num.min(std.f64.ceil(tiles * look.px.to_f64()), RELIEF_PX.to_f64()).to_u64()
+    let px = std.num.clamp(std.num.max(pixels, need), 2, PRINT_PX / one)
+    if picture is .Clamp { return Side { px, cells: 1, tiles, picture, map: picture } }
+    let best = Side { px, cells: one, tiles: std.num.max(std.f64.round(tiles * one.to_f64()), 1.0), picture, map: .Repeat }
+    let off = std.f64.abs(best.tiles / (tiles * one.to_f64()) - 1.0)
+    for k in 2u64..=6 {
+        let cells = k * one
+        if off < 0.05 || cells * px > PRINT_PX { break }
+        let n = std.num.max(std.f64.round(tiles * cells.to_f64()), 1.0)
+        let miss = std.f64.abs(n / (tiles * cells.to_f64()) - 1.0)
+        if miss < off { off = miss; best.cells = cells; best.tiles = n }
+    }
+    best
+}
+
+/// A picture with the look of its part, ready for the tracer.
+struct Printed {
+    look: bloodshot.Material3D
+    /// The paint that the maps hold already.
+    holds: bloodshot.V3
+    /// How many pictures the maps hold to the right and down.
+    cells: [f32; 2]
+}
+
+fn Printed.paint(x: Printed, c: bloodshot.V3) -> bloodshot.V3 { bloodshot.v3(held(c.x, x.holds.x), held(c.y, x.holds.y), held(c.z, x.holds.z)) }
+priv fn held(c: f32, holds: f32) -> f32 { if holds > 0.0 { std.num.min(c / holds, 1.0) } else { 0.0 } }
+
+/// The texture coordinates of a part, for maps that hold several pictures.
+fn Printed.stretch(x: Printed, mut m: bloodshot.Mesh3D) {
+    if x.cells[0] == 1.0 && x.cells[1] == 1.0 { return }
+    for uv in mut m.uvs { uv = bloodshot.UV3D { u: uv.u / x.cells[0], v: 1.0 - (1.0 - uv.v) / x.cells[1] } }
+}
+
+/// Maps made for pictures. Parts that have the same of all in `Key` share theirs.
+struct Press { made: Vec<(Key, Printed)> = [] }
+@derive(Copy, Eq)
+struct Key { picture: u64, look: u64, across: u64, down: u64, least: u32, strength: u32, cells: [u64; 2], wide: i64, high: i64, holds: [u32; 3], share: u32 }
+
+/// The place in `made` of the look of a part with a picture on it.
+fn Press.pull(mut x: Press, w: World, p: Part, print: Print, mut g: bloodshot.Geometry3D) -> u64 fails { bloodshot.Error } {
+    let pic = w.pictures[print.picture]
+    let look = w.looks[p.look]
+    let doubled = look.translucency > 0.0 && p.two_sided()
+    let white = bloodshot.v3(1.0, 1.0, 1.0)
+    let holds = white
+    if look.px > 0 || doubled {
+        holds = bloodshot.v3(0.0, 0.0, 0.0)
+        for c in p.color { holds = holds.max(c) }
+        holds = holds.min(white)
+    }
+    let share = if doubled { side_share(tinted(mean_paint(p.color), w.mean(p)), look.translucency) } else { look.translucency }
+    let size = if look.px > 0 { p.spread() } else { [1.0f64, 1.0] }
+    let past = p.goes_past()
+    let (a, b) = (Side.plan(pic.wide, size[0], past[0], print.across, look), Side.plan(pic.high, size[1], past[1], print.down, look))
+    let least = match print.cover { .Whole => -1.0f32, .Cut { least } => std.num.min(least, 1.0f32), .Partly => 0.0f32 }
+    let key = Key {
+        picture: print.picture, look: p.look, across: wrap_number(a.picture), down: wrap_number(b.picture), least: least.to_bits(), strength: print.strength.to_bits()
+        // Threads a fiftieth wider or narrower look the same.
+        cells: [a.cells, b.cells], wide: std.f64.round(std.f64.ln(size[0]) * 50.0).to_i64(), high: std.f64.round(std.f64.ln(size[1]) * 50.0).to_i64()
+        holds: [holds.x.to_bits(), holds.y.to_bits(), holds.z.to_bits()], share: share.to_bits()
+    }
+    for i in 0..x.made.len() { if x.made[i].0 == key { return i } }
+    let light = toned(holds, if doubled { look.translucency } else { 0.0 })
+    let m = if look.px > 0 {
+        let texels = look.under(pic, light, a, b)
+        look.bound(g.bake_pbr16(texels, (a.px * a.cells).to_u32(), (b.px * b.cells).to_u32(), (size[0] * a.cells.to_f64()).to_f32(), (size[1] * b.cells.to_f64()).to_f32())?)
+    } else {
+        let bytes: Vec<u8> = Vec.from_fn(768, |i| rigglb.srgb_byte(light[i]))
+        let rgba: Vec<u8> = Vec.with_capacity(pic.rgba.len())
+        for i in 0..pic.wide * pic.high {
+            for c in 0u64..3 { rgba.push(bytes[256 * c + pic.rgba[4 * i + c].to_u64()]) }
+            rgba.push(255u8)
+        }
+        let plain = look.raw()
+        plain.albedo_map = g.image(pic.wide.to_u32(), pic.high.to_u32(), rgba)?
+        plain
+    }
+    m.diffuse_transmission = share
+    if look.glow > 0.0 { m.emissive_map = m.albedo_map }
+    if least >= 0.0 {
+        m.alpha_map = pic.holes(print.strength, a, b, mut g)?
+        m.alpha_cutoff = least
+    }
+    m.albedo_map = beyond(m.albedo_map, a, b)
+    m.emissive_map = beyond(m.emissive_map, a, b)
+    m.alpha_map = beyond(m.alpha_map, a, b)
+    m.normal_map = beyond(m.normal_map, a, b)
+    m.roughness_map = beyond(m.roughness_map, a, b)
+    m.metallic_map = beyond(m.metallic_map, a, b)
+    m.ao_map = beyond(m.ao_map, a, b)
+    m.coat_roughness_map = beyond(m.coat_roughness_map, a, b)
+    m.coat_normal_map = beyond(m.coat_normal_map, a, b)
+    x.made.push((key, Printed { look: m, holds, cells: [a.cells.to_f32(), b.cells.to_f32()] }))
+    x.made.len() - 1
+}
+
+/// The map, going on beyond its edges as the two sides say.
+priv fn beyond(m: bloodshot.Map3D, a: Side, b: Side) -> bloodshot.Map3D { bloodshot.Map3D { index: m.index, wrap_u: wrapped(a.map), wrap_v: wrapped(b.map) } }
+priv fn wrapped(w: rigglb.Wrap) -> bloodshot.Wrap3D { match w { .Repeat => .Repeat, .Clamp => .Clamp, .Mirror => .Mirror } }
+priv fn wrap_number(w: rigglb.Wrap) -> u64 { match w { .Repeat => 0u64, .Clamp => 1u64, .Mirror => 2u64 } }
+
+/// The light of each byte of a picture, 256 numbers for each channel, once the paint `holds` is on it. With a
+/// `share` it is the light of one side of a sheet that has two.
+priv fn toned(holds: bloodshot.V3, share: f32) -> Vec<f32> {
+    let table = rigglb.srgb_light()
+    let out: Vec<f32> = Vec.with_capacity(768)
+    for h in [holds.x, holds.y, holds.z] {
+        for x in table {
+            let c = std.num.min(x * h, WHITEST)
+            out.push(if share > 0.0 { let (back, through) = halves(c, share); back + through } else { c })
+        }
+    }
+    out
+}
+
+/// How much the picture covers, for a map that holds as many of it as the two sides say.
+priv fn rigglb.Picture.holes(p: rigglb.Picture, strength: f32, a: Side, b: Side, mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let (wide, high) = (p.wide * a.cells, p.high * b.cells)
+    let out: Vec<u8> = Vec.with_capacity(2 * wide * high)
+    for y in 0..high {
+        for x in 0..wide {
+            let i = b.picture.pixel(y.to_i64(), p.high) * p.wide + a.picture.pixel(x.to_i64(), p.wide)
+            out.push_u16_le((p.rgba[4 * i + 3].to_f32() / 255.0 * strength * 65535.0 + 0.5).to_u16())
+        }
+    }
+    g.scalar_image16(wide.to_u32(), high.to_u32(), out)?
+}
+
+/// The colours of a picture over the relief of the look: one map with both.
+priv fn Look.under(l: Look, pic: rigglb.Picture, light: [f32], a: Side, b: Side) -> Vec<bloodshot.PbrSample3D> {
+    let p = pic.sized(a.px, b.px, a.picture, b.picture)
+    let (wide, high) = (a.px * a.cells, b.px * b.cells)
+    // The tile, brought near to the size of these pixels, so that what is smaller is averaged and not skipped.
+    let (px, small): (u64, Vec<bloodshot.PbrSample3D>) = (l.px, [])
+    while px > 1 && 2.0 * wide.to_f64() <= a.tiles * px.to_f64() && 2.0 * high.to_f64() <= b.tiles * px.to_f64() {
+        small = halved_tile(if small.len() > 0 { small } else { l.texels }, px)
+        px /= 2
+    }
+    let tile = if small.len() > 0 { small } else { l.texels }
+    let out: Vec<bloodshot.PbrSample3D> = Vec.with_capacity(wide * high)
+    for y in 0..high {
+        for x in 0..wide {
+            let i = 4 * (b.picture.pixel(y.to_i64(), b.px) * a.px + a.picture.pixel(x.to_i64(), a.px))
+            let s = tile_at(tile, px, (x.to_f64() + 0.5) / wide.to_f64() * a.tiles, (y.to_f64() + 0.5) / high.to_f64() * b.tiles)
+            let c = bloodshot.v3(light[p.rgba[i].to_u64()], light[256 + p.rgba[i + 1].to_u64()], light[512 + p.rgba[i + 2].to_u64()])
+            s.color = tinted(c, tinted(s.color, l.gain)).min(bloodshot.v3(1.0, 1.0, 1.0))
+            out.push(s)
+        }
+    }
+    out
+}
+
+const NOTHING: bloodshot.PbrSample3D = bloodshot.PbrSample3D { color: bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }, height_m: 0.0, roughness: 0.0, metallic: 0.0, ao: 0.0, coat_roughness: 0.0, coat_height_m: 0.0 }
+
+priv fn plus(a: bloodshot.PbrSample3D, b: bloodshot.PbrSample3D, k: f32) -> bloodshot.PbrSample3D {
+    bloodshot.PbrSample3D {
+        color: a.color.add(b.color.mul(k)), height_m: a.height_m + k * b.height_m, roughness: a.roughness + k * b.roughness, metallic: a.metallic + k * b.metallic
+        ao: a.ao + k * b.ao, coat_roughness: a.coat_roughness + k * b.coat_roughness, coat_height_m: a.coat_height_m + k * b.coat_height_m
+    }
+}
+
+/// A tile at a point in tiles from its first corner, to the right and down, mixed from the four nearest texels.
+priv fn tile_at(tile: [bloodshot.PbrSample3D], px: u64, u: f64, v: f64) -> bloodshot.PbrSample3D {
+    let (x, y) = (std.f64.fract(u) * px.to_f64() + px.to_f64() - 0.5, std.f64.fract(v) * px.to_f64() + px.to_f64() - 0.5)
+    let (i, j) = (x.to_u64(), y.to_u64())
+    let (s, t) = ((x - i.to_f64()).to_f32(), (y - j.to_f64()).to_f32())
+    let (i0, i1, j0, j1) = (i % px, (i + 1) % px, j % px, (j + 1) % px)
+    let out = plus(NOTHING, tile[j0 * px + i0], (1.0 - s) * (1.0 - t))
+    out = plus(out, tile[j0 * px + i1], s * (1.0 - t))
+    out = plus(out, tile[j1 * px + i0], (1.0 - s) * t)
+    plus(out, tile[j1 * px + i1], s * t)
+}
+
+priv fn halved_tile(tile: [bloodshot.PbrSample3D], px: u64) -> Vec<bloodshot.PbrSample3D> {
+    let n = px / 2
+    Vec.from_fn(n * n, |k| {
+        let i = 2 * (k / n) * px + 2 * (k % n)
+        plus(plus(plus(plus(NOTHING, tile[i], 0.25), tile[i + 1], 0.25), tile[i + px], 0.25), tile[i + px + 1], 0.25)
+    })
+}

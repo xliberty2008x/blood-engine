@@ -530,7 +530,7 @@ fn World.put(mut w: World, d: SceneDoc, lumps: [Lump], laid: [Option<Settled>]) 
             // Hair and patterns belong to the shape that was modelled.
             if d.materials[p.look].fur.is_some() && p.home.positions.len() == 0 { p.home = p.mesh.clone() }
             for x in t.dents { if x.part == j { p = p.dented(x) } }
-            let pattern = w.looks[p.look].px > 0
+            let pattern = w.looks[p.look].px > 0 && p.print.is_none()
             w.parts[k] = p.moved(t.place, pattern)
         }
     }
