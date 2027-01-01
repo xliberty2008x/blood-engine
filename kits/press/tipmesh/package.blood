@@ -1,0 +1,5 @@
+Package {
+    name: "tipmesh"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["tipmesh_*"] }
+}

@@ -1,0 +1,95 @@
+namespace tipmesh
+
+// Рідкісні неоднозначні випадки. Всі вхідні координати — скінченні f32.
+// Степінь кожного одночлена ≤ 4. Ненульові частини кратні 2⁻⁵⁹⁶,
+// навіть зі множником 10¹⁶ проміжні величини менші за 2⁶⁰⁰.
+// Під час додавання переносимо невміщені біти окремим доданком.
+priv fn insert_term(mut parts:[f64],size:u64,x:f64) -> u64 {
+    let carry=x
+    let n=0u64
+    for j in 0u64..size {
+        let h=parts[j]+carry
+        let t=h-parts[j]
+        let l=(parts[j]-(h-t))+(carry-t)
+        if l!=0.0 { parts[n]=l; n+=1 }
+        carry=h
+    }
+    if carry!=0.0 { parts[n]=carry; n+=1 }
+    n
+}
+
+priv fn product(a:f64,b:f64) -> (f64,f64) {
+    let x=134217729.0f64*a
+    let y=134217729.0f64*b
+    let ah=x-(x-a)
+    let bh=y-(y-b)
+    let al=a-ah
+    let bl=b-bh
+    let p=a*b
+    (al*bl-(((p-ah*bh)-al*bh)-ah*bl),p)
+}
+
+priv fn component(g:[f64;3],a:[f64;3],b:[f64;3],j:u64) -> [f64;4] {
+    let u=(j+1)%3
+    let v=(j+2)%3
+    [g[u]*b[v], -g[v]*b[u], -g[u]*a[v], g[v]*a[u]]
+}
+
+// Знак 10¹⁶ |g × (b−a)|² − |g|² |b−a|² до нормування.
+// 3 × 4² × 4 + 3² × 3 × 2 = 246 доданків щонайбільше.
+fn transverse(g:[f64;3],a:[f64;3],b:[f64;3]) -> bool {
+    let e=[0.0f64;246]
+    let n=0u64
+    for j in 0u64..3 {
+        let w=component(g,a,b,j)
+        for x in w {
+            for y in w {
+                if x==0.0 || y==0.0 { continue }
+                let (low,high)=product(x,y)
+                for p in [low,high] {
+                    let (l,h)=product(1.0e16,p)
+                    n=insert_term(mut e,n,l)
+                    n=insert_term(mut e,n,h)
+                }
+            }
+        }
+        for i in 0u64..3 {
+            for q in [-a[i]*a[i],2.0*a[i]*b[i],-b[i]*b[i]] {
+                let (l,h)=product(g[j]*g[j],q)
+                n=insert_term(mut e,n,l)
+                n=insert_term(mut e,n,h)
+            }
+        }
+    }
+    n>0 && e[n-1]>0.0
+}
+
+fn refined_cross(g:[f64;3],a:[f64;3],b:[f64;3]) -> [f64;3] {
+    let vector=[0.0f64;3]
+    let e=[0.0f64;4]
+    for j in 0u64..3 {
+        let n=0u64
+        for v in component(g,a,b,j) { n=insert_term(mut e,n,v) }
+        for i in 0u64..n { vector[j]+=e[i] }
+    }
+    vector
+}
+
+// Знак площі на трьох координатних площинах. Кожен добуток двох
+// координат f32 точно поміщається у f64. Не віднімаємо далеку
+// вершину від двох близьких перед перевіркою виродження.
+fn has_area(a:[f64;3],b:[f64;3],c:[f64;3]) -> bool {
+    let x=delta(b,a)
+    let y=delta(c,a)
+    if square(cross(x,y))>1.0e-24*square(x)*square(y) { return true }
+    let e=[0.0f64;6]
+    for j in 0u64..3 {
+        let k=(j+1)%3
+        let n=0u64
+        for v in [a[j]*b[k],b[j]*c[k],c[j]*a[k],-a[k]*b[j],-b[k]*c[j],-c[k]*a[j]] {
+            n=insert_term(mut e,n,v)
+        }
+        if n>0 { return true }
+    }
+    false
+}

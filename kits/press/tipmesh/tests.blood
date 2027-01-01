@@ -1,0 +1,189 @@
+namespace tipmesh
+
+priv fn straight() -> [f32;9] {
+    [0.0f32,0.0,0.0,0.0,1.0,0.0,0.0,2.0,0.0]
+}
+
+priv fn guide() -> [f32;7] {
+    [0.0f32,0.0,-1.0,1.0,0.0,0.0,0.0]
+}
+
+priv fn paint() -> [f32;21] {
+    [0.5f32,0.0,0.0,-4.0,0.1,0.2,0.3,
+     0.2,0.0,0.0,-2.0,0.4,0.5,0.6,
+     0.0,0.0,0.0,-1.0,0.7,0.8,0.9]
+}
+
+test "дві ланки завершуються однією вершиною і мають рівно три грані" {
+    let m=build(straight(),[3u32],guide(),paint())?
+    assert m.positions.len()==15 && m.normals.len()==15 && m.colors.len()==15
+    let expected=[-0.5f32,0.0,0.0,0.5,0.0,0.0,-0.2,1.0,0.0,0.2,1.0,0.0,0.0,2.0,0.0]
+    for i in 0u64..15 {
+        assert m.positions[i]==expected[i] && m.colors[i]==paint()[7*(i/6)+4+i%3]
+        assert m.normals[i]==(if i%3==2 { -1.0f32 } else { 0.0f32 })
+    }
+    let triangles=[0u32,2,1,1,2,3,2,4,3]
+    assert m.indices.len()==9 && m.ends[0]==5 && m.ends[1]==3
+    for i in 0u64..9 { assert m.indices[i]==triangles[i] }
+}
+
+test "одна і три ланки, між ними вимкнена, межі незалежні" {
+    let points=[0.0f32;24]
+    let style=[0.0f32;56]
+    let basis=[0.0f32;21]
+    for i in 0u64..8 {
+        points[i*3+1]=i.to_f32()
+        style[i*7+3]=1.0
+        if i==0 || (i>=4 && i<7) { style[i*7]=0.25 }
+    }
+    for j in 0u64..3 { basis[7*j+2]=1.0 }
+    let m=build(points,[2u32,4,8],basis,style)?
+    let e=[3u32,1,3,1,10,6]
+    for j in 0u64..6 { assert m.ends[j]==e[j] }
+    assert m.indices.len()==18 && m.positions.len()==30
+    for i in 0u64..18 {
+        assert m.indices[i]<10
+        assert (m.indices[i]<3)==(i<3)
+    }
+}
+
+test "перекошений середній переріз слідує вузлу" {
+    let p=straight()
+    p[3]=0.75
+    p[5]= -0.5
+    let m=build(p,[3u32],guide(),paint())?
+    assert (m.positions[6]+m.positions[9])*0.5==p[3]
+    assert m.positions[8]==p[5] && m.positions[11]==p[5]
+}
+
+test "другий орієнтир при паралельності й поворот у матеріальному просторі" {
+    let b=guide()
+    b[1]=1.0
+    b[2]=0.0
+    let m=build(straight(),[3u32],b,paint())?
+    assert m.positions[0]==0.0 && m.positions[2]== -0.5
+    b[6]=1.57079632679
+    let f=build(straight(),[3u32],b,paint())?
+    assert std.f32.abs(f.positions[0]-0.5)<0.000001
+    assert std.f32.abs(f.positions[2])<0.000001
+}
+
+test "вимкнене волокно допустиме навіть при збігу вузлів і без орієнтира" {
+    let m=build([0.0f32;6],[2u32],[0.0f32;7],[0.0f32;14])?
+    assert m.ends.len()==2 && m.ends[0]==0 && m.ends[1]==0
+    assert m.indices.len()==0 && m.colors.len()==0
+}
+
+test "скінченні нормалі малого та великого масштабу" {
+    let a=paint()
+    a[3]=std.f32.from_bits(1u32)
+    a[10]=std.f32.from_bits(0x7f7fffffu32)
+    let m=build(straight(),[3u32],guide(),a)?
+    assert m.normals[2]==1.0 && m.normals[8]==1.0
+}
+
+test "вихід і межі цілі при пізній помилці" {
+    let out=[-7.0f32;45]
+    let ids=[77u32;9]
+    let end=[33u32;2]
+    let v=straight()
+    let a=paint()
+    let b=guide()
+    assert ffi_build(v,[2u32],b,a,mut out,mut ids,mut end)== -2
+    a[20]=1.1
+    assert ffi_build(v,[3u32],b,a,mut out,mut ids,mut end)== -5
+    a=paint()
+    a[14]=0.01
+    assert ffi_build(v,[3u32],b,a,mut out,mut ids,mut end)== -5
+    a=paint()
+    a[7]=0.0
+    assert ffi_build(v,[3u32],b,a,mut out,mut ids,mut end)== -5
+    a=paint()
+    v[7]=1.0
+    assert ffi_build(v,[3u32],b,a,mut out,mut ids,mut end)== -6
+    v[7]=std.f32.from_bits(0x7fc00000u32)
+    assert ffi_build(v,[3u32],b,a,mut out,mut ids,mut end)== -3
+    v=straight()
+    assert ffi_build(v,[3u32],[0.0f32;7],a,mut out,mut ids,mut end)== -4
+    for x in out { assert x== -7.0 }
+    for x in ids { assert x==77 }
+    for x in end { assert x==33 }
+    assert ffi_build(v,[3u32],b,a,mut out,mut ids,mut end)==1
+    assert out[0]== -0.5 && end[0]==5 && end[1]==3 && ids[8]==3
+}
+
+test "відкидання площі, втраченої при записі у f32" {
+    let p=straight()
+    for i in 0u64..3 { p[3*i]=16777216.0 }
+    try { let _=build(p,[3u32],guide(),paint())?; assert false }
+    catch { e=>assert e.code== -6 }
+}
+
+test "вихід має містити найбільший допустимий пучок" {
+    let x=[0.0f32;44]
+    let t=[4u32;9]
+    let r=[4u32;2]
+    assert ffi_build(straight(),[3u32],guide(),paint(),mut x,mut t,mut r)== -1
+    assert t[0]==4 && r[0]==4 && x[0]==0.0
+    assert sized(2147483648u64,1) && !sized(2147483649u64,1)
+}
+
+test "дві суміжні групи з помилкою в останній" {
+    let p=[0.0f32;12]
+    p[4]=1.0
+    p[10]=1.0
+    let b=[0.0f32;14]
+    b[2]=1.0
+    b[9]=1.0
+    let a=[0.0f32;28]
+    for i in 0u64..3 { a[7*i+3]=1.0 }
+    a[0]=1.0
+    a[14]=1.0
+    let out=[8.0f32;54]
+    let t=[8u32;6]
+    let r=[8u32;4]
+    assert ffi_build(p,[2u32,4],b,a,mut out,mut t,mut r)== -5
+    for x in out { assert x==8.0 }
+    for x in r { assert x==8 }
+    for x in t { assert x==8 }
+}
+
+test "межа синуса за вхідними координатами перед нормуванням" {
+    let p=[0.0f32,0.0,0.0,1.0,0.0,0.0]
+    let style=[1.0f32,0.0,0.0,1.0,0.0,0.0,0.0, 0.0,0.0,0.0,1.0,0.0,0.0,0.0]
+    for x in [99999992.0f32,100000000.0,100000008.0] {
+        let m=build(p,[2u32],[x,1.0,0.0,0.0,0.0,1.0,0.0],style)?
+        if x<100000000.0 {
+            assert m.positions[1]==0.0 && m.positions[2]==1.0
+        } else {
+            assert m.positions[1]== -1.0 && m.positions[2]==0.0
+        }
+    }
+    let data=[0.0f32;27]
+    let index=[0u32;3]
+    let bounds=[0u32;2]
+    assert ffi_build(p,[2u32],[100000000.0f32,1.0,0.0,0.0,0.0,0.0,0.0],style,
+                     mut data,mut index,mut bounds)== -4
+}
+
+test "малий поперечник з далекою вершиною має ненульову площу" {
+    let m=9007199254740992.0f32
+    let style=paint()
+    style[0]=m/2.0
+    style[7]=1.0
+    let r=build([m,m,0.0,0.0,0.0,0.0,m,2.0*m,0.0],[3u32],guide(),style)?
+    assert r.indices.len()==9 && r.positions[6]== -1.0 && r.positions[9]==1.0
+}
+
+test "сусідні f32 по різні боки порога орієнтира" {
+    let p=[0.0f32,0.0,0.0,1.0,0.0,0.0]
+    let style=[1.0f32,0.0,0.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0]
+    let data=[0.0f32;27]
+    let index=[0u32;3]
+    let bounds=[0u32;2]
+    for bits in [0x322bcc77u32,0x322bcc78u32] {
+        let g=[100000000.0f32,1.0,std.f32.from_bits(bits),0.0,0.0,0.0,0.0]
+        let code=ffi_build(p,[2u32],g,style,mut data,mut index,mut bounds)
+        assert code==(if bits==0x322bcc77u32 { -4i32 } else { 1i32 })
+    }
+}
