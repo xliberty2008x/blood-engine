@@ -1,0 +1,77 @@
+namespace compose
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Import {
+    pub surface:u64
+    pub name:str
+    pub roughness:f64
+    pub metallic:f64=0.0
+}
+
+// Read only the weighted rest geometry. No incoming animation is sampled.
+fn append(asset:[u8],bones:[action.Bone],items:[Import],mut parts:Vec<skinclip.Surface>)
+    fails {action.Problem} {
+    if asset.len()==0 || items.len()==0 {
+        fail action.Problem{code:"input",at:"reuse",message:"supply both the asset and its selected surfaces"}
+    }
+    let m=try {rigglb.read(asset,0)?} catch {
+        rigglb.Problem{code,at,message}=>fail action.Problem{code,at,message}
+    }
+    if m.parents.len()!=bones.len() || m.shapes.len()!=0 || m.apart.len()!=0 {
+        fail action.Problem{code:"skin",at:"reuse",message:"use only weighted geometry and the same joint list"}
+    }
+    for i in 0u64..bones.len() {
+        if m.parents[i]!=bones[i].parent || m.names[i]!=bones[i].name {
+            fail action.Problem{code:"layout",at:"reuse",message:"match each joint name and parent"}
+        }
+        let v=bones[i].pivot
+        let expected=[1.0f32,0.0,0.0,-v.x.to_f32(),0.0,1.0,0.0,-v.y.to_f32(),0.0,0.0,1.0,-v.z.to_f32()]
+        for k in 0u64..12u64 {
+            if m.bind[i*12+k]!=expected[k] {
+                fail action.Problem{code:"bind",at:"reuse",message:"use the same rest pivots and parallel axes"}
+            }
+        }
+    }
+    for a in items {
+        if a.surface>=m.surfaces.len() {
+            fail action.Problem{code:"range",at:"reuse",message:"select an existing surface"}
+        }
+        let x=m.surfaces[a.surface]
+        let s=skinclip.Surface{name:a.name.clone(),roughness:a.roughness,metallic:a.metallic,vertices:[],indices:[]}
+        for i in x.vertex..(x.vertex+x.vertices) {
+            for k in 0u64..14u64 { s.vertices.push(m.vertices[14*i+k]) }
+            if x.uv { for k in 0u64..2u64 { s.uvs.push(m.uvs[2*i+k]) } }
+            if x.color { for k in 0u64..3u64 { s.colors.push(m.colors[3*i+k]) } }
+        }
+        for j in x.index..(x.index+x.indices) { s.indices.push(m.indices[j]-x.vertex.to_u32()) }
+        parts.push(move s)
+    }
+}
+test "select the second rest primitive, replace the animation and change its finish" {
+    let bone=action.Bone{name:"a",parent:-1,pivot:articulation.V{x:1.0}}
+    let o=Oval{skin:articulation.Bind{a:0},size:articulation.v(1.0,0.5,0.25),
+        paint:articulation.V{y:1.0},sides:6,steps:3}
+    let c=action.Clock{frames:2,fps:4,rate:8}
+    let p=Profile{names:Names{root:"a",node:"b",mesh:"c",clip:"d"},clock:c,bones:[bone],
+        layers:[Layer{name:"one",roughness:0.5,ovals:[o.clone()]},
+                Layer{name:"two",roughness:0.3,ovals:[o]}],
+        drives:[Drive{joint:0,shift:articulation.V{x:1.0},samples:[0.0,0.5,1.0]}]}
+    let q=Profile{names:p.names.clone(),clock:c,bones:p.bones.clone(),layers:[],
+        reuse:[Import{surface:1,name:"new",roughness:0.25}]}
+    try {
+        let original=build(p)?
+        let changed=build_with(q,original.glb,[])?
+        let m=rigglb.read(changed.glb,0)?
+        assert m.surfaces.len()==1 && m.surfaces[0].material=="new" && m.indices.len()==72
+        assert m.surfaces[0].vertices==24 && m.clips[0].keys[20]==1.0f32
+        assert m.surfaces[0].color && m.surfaces[0].uv && m.colors[1]==1.0f32
+        q.bones[0].pivot.y=0.125
+        let moved=try {let _=build_with(q,original.glb,[])?;false} catch {_=>true}
+        assert moved
+        q.bones[0].pivot.y=0.0
+        q.bones[0].name="z"
+        let bad=try {let _=build_with(q,original.glb,[])?;false} catch {_=>true}
+        assert bad
+    } catch {_=>{assert false}}
+}
