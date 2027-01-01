@@ -26,6 +26,7 @@
 - feat · [Реакція опори за рухом центра мас](inertial/README.md). Задача [#187](https://github.com/xliberty2008x/blood-engine/issues/187).
 - feat · [Пластичний рух країв губ під час розкривання щелепи](labial/README.md). Задача [#185](https://github.com/xliberty2008x/blood-engine/issues/185).
 - feat · [Просторова неоднорідність ворсу за матеріальними координатами](fleece/README.md). Задача [#186](https://github.com/xliberty2008x/blood-engine/issues/186).
+- feat · [Згин пасма під дією ваги та інерції](drape/README.md). Задача [#191](https://github.com/xliberty2008x/blood-engine/issues/191).
 
 - 2026-12-31 · fix · Кулі, що торкаються точно, розходяться після ковзного удару за кілька подій, а не зустрічаються в ту саму мить без кінця. Задача [#18](https://github.com/xliberty2008x/blood-engine/issues/18)
 - 2026-12-31 · feat · [Зісковзування наклейки](balls/cue.md#зісковзування-наклейки): за конусом тертя куля йде вбік і слабше. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
