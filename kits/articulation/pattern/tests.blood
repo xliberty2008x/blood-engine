@@ -1,0 +1,180 @@
+namespace pattern
+
+fn plate(l:f64) -> Patch {
+    let g=Patch{cols:2,rows:2,open:true,automatic:false}
+    for y in [0.0f64,1.0] {
+        for x in [0.0f64,1.0] {
+            g.pt(articulation.v(x*l,y*l,0.0),articulation.V{z:1.0},articulation.V{z:0.75},
+                articulation.Bind{a:0,b:1,w:x*0.625},x,y)
+        }
+    }
+    g
+}
+
+fn example(l:f64) -> compose.Profile {
+    let root=action.Bone{name:"Root",pivot:articulation.V{},parent:-1}
+    let tip=action.Bone{name:"Tip",pivot:articulation.V{x:l},parent:0}
+    compose.Profile{names:compose.Names{root:"Rig",node:"Stand",mesh:"Tile",clip:"Shift"},
+        bones:[root,tip],clock:action.Clock{frames:2,fps:2,rate:8},layers:[],
+        drives:[compose.Drive{joint:0,shift:articulation.V{z:1.0},samples:[0.0,0.125,0.25]}],
+        reuse:[compose.Import{surface:0,name:"Matte",roughness:0.5}]}
+}
+fn reject(p:compose.Profile,text:str) -> bool {
+    try {let _=build(p,text)?; false} catch {_=>true}
+}
+
+test "data-only profiles at two scales preserve UVs and weights through animated GLB" {
+    for l in [0.375f64,2.0] {
+        let p=example(l)
+        let d=Draw{}
+        d.grid(plate(l))
+        d.end()
+        try {
+            let raw=build(p,d.text())?
+            assert raw==build(p,d.text())?
+            let result=compose.build_with(p,raw,[])?
+            let bounds=compose.verify(p,result)?
+            assert bounds.vertices==4 && bounds.triangles==2 && bounds.poses==3
+            assert bounds.weight<0.00001 && bounds.position<0.0001
+            let m=rigglb.read(result.glb,0)?
+            assert m.indices==[0u32,1,2,2,1,3]
+            assert m.vertices[14]==l.to_f32() && m.vertices[29]==l.to_f32()
+            assert m.vertices[20]==0.375f32 && m.vertices[21]==0.625f32
+            assert m.uvs[6]==1.0f32 && m.uvs[7]==1.0f32 && m.colors[2]==0.75f32
+        } catch {_=>{assert false;return}}
+    }
+}
+
+test "both windings keep the diagonal and can cycle the second triangle" {
+    for flags in [0u32,4u32] {
+        for rotate in [false,true] {
+            let a=plate(1.0)
+            a.flags=flags
+            a.rotate=rotate
+            let m=articulation.Mesh{}
+            try {a.append(mut m)?;a.append(mut m)?} catch {_=>{assert false;return}}
+            let expected=if flags==0 {
+                if rotate {[4u32,5,6,5,7,6]} else {[4u32,5,6,6,5,7]}
+            } else {
+                if rotate {[4u32,6,5,5,6,7]} else {[4u32,6,5,6,7,5]}
+            }
+            for i in 0u64..6u64 {assert m.indices[6+i]==expected[i]}
+        }
+    }
+}
+
+test "a compact brush lifts the central sample of a ring without moving its neighbours" {
+    let a=Patch{cols:4,rows:3,strokes:[0.0,0.0,1.0,0.5,0.5,0.5,0.0,0.0,0.125]}
+    for y in [-1.0f64,0.0,1.0] {
+        for q in [articulation.V{z:1.0},articulation.V{x:1.0},articulation.V{z:-1.0},articulation.V{x:-1.0}] {
+            a.pt(q.add(articulation.V{y}),articulation.V{},articulation.V{},articulation.Bind{a:0},0.0,0.0)
+        }
+    }
+    let g=try {a.evaluate()?} catch {_=>{assert false;return}}
+    assert g[4].p.z==1.125 && g[4].n.z==1.0
+    assert g[0].p.z==1.0 && g[8].p.z==1.0 && g[5].p.x==1.0
+}
+
+test "interleaved ellipsoid, tube and ribbon commands share a surface in order" {
+    let d=Draw{}
+    let p=example(1.0)
+    let skin=articulation.Bind{a:1}
+    let white=articulation.v(1.0,1.0,1.0)
+    let axis=articulation.V{x:1.0}
+    d.oval(axis,white,articulation.Q{},white,skin,6,4)
+    let t=articulation.Knot{p:articulation.V{},x:0.125,z:0.125,skin,color:white}
+    let path=[t,t,t]
+    path[1].p.y=1.0
+    path[2].p.y=2.0
+    d.pipe(path,axis,4,true)
+    d.ribbon(articulation.V{},axis,axis.mul(2.0),articulation.V{z:1.0},0.125,white,skin,0.5)
+    d.end()
+    let m=try {rigglb.read(build(p,d.text())?,0)?} catch {_=>{assert false;return}}
+    assert m.surfaces.len()==1 && m.surfaces[0].vertices==47
+    assert m.vertices[14*34]==0.125f32 && m.vertices[14*46]==2.0f32
+    assert m.indices.len()==6*6*3+4*6+9
+}
+
+test "the presence of a centerline and edge strip selects separate surface slots" {
+    let d=Draw{}
+    let p=example(1.0)
+    p.reuse.push(compose.Import{surface:2,name:"Fiber",roughness:0.25})
+    p.reuse.push(compose.Import{surface:1,name:"Rod",roughness:0.4})
+    let c=articulation.V{z:0.5}
+    let g=articulation.Guide{root:articulation.V{},direction:articulation.V{y:1.0},
+        normal:articulation.V{z:1.0},length:1.0}
+    let s=articulation.Section{left:0.5,right:0.125}
+    let rib=lamina.Rib{radius:0.0625,color:c}
+    let b=lamina.Blade{guide:g,shape:[s,s,s],skin:articulation.Bind{a:0},paint:[c],half:2,
+        rib:[rib,rib,rib],fibers:[lamina.Filament{t:0.5,right:true,width:0.003,color:c}]}
+    d.blade(move b)
+    d.end()
+    try {
+        let bytes=build(p,d.text())?
+        let m=rigglb.read(bytes,0)?
+        assert m.surfaces.len()==3 && m.surfaces[0].vertices==15
+        assert m.surfaces[1].vertices==18 && m.surfaces[2].vertices==5
+        let product=compose.build_with(p,bytes,[])?
+        let ordered=rigglb.read(product.glb,0)?
+        assert ordered.surfaces[1].vertices==5 && ordered.surfaces[2].vertices==18
+    } catch {_=>{assert false;return}}
+}
+test "unknown fields, mismatched slots and missing group boundaries fail closed" {
+    let p=example(1.0)
+    let d=Draw{}
+    d.grid(plate(1.0))
+    assert reject(p,d.text())
+    assert reject(p,"{\"kind\":\"end\"}")
+    let broken="${d.text()}\n{\"kind\":\"end\",\"extra\":4}"
+    assert reject(p,broken)
+    d.end()
+    assert !reject(p,d.text())
+    assert reject(p,"${d.text()}\n{\"kind\":\"end\"}")
+    p.reuse.push(compose.Import{surface:1,name:"Other",roughness:0.25})
+    assert reject(p,d.text())
+    d.grid(plate(2.0))
+    d.end()
+    assert !reject(p,d.text())
+    p.reuse[1].surface=0
+    assert reject(p,d.text())
+}
+test "invalid sampling, bad normals and singular brushes fail before output" {
+    for i in 0u64..5u64 {
+        let a=plate(1.0)
+        if i==0 {a.cols=0}
+        if i==1 {a.automatic=true}
+        if i==2 {a.samples[0].n=articulation.V{}}
+        if i==3 {a.strokes=[1.0,2.0]}
+        if i==4 {a.flags=1}
+        let bad=try {let _=a.evaluate()?;false} catch {_=>true}
+        assert bad
+    }
+}
+test "the same detailed prototype follows changed radii or consecutive joints" {
+    for l in [0.75f64,1.5] {
+        let p=example(l)
+        p.layers.push(compose.Layer{name:"Support",roughness:0.4,ovals:[compose.Oval{
+            skin:articulation.Bind{a:0},size:articulation.v(l,0.5*l,2.0*l),paint:articulation.V{}}]})
+        let s=articulation.Section{left:0.25,right:0.375}
+        let guide=articulation.Guide{root:articulation.V{},direction:articulation.V{y:1.0},
+            normal:articulation.V{z:1.0},length:0.25}
+        let b=lamina.Blade{guide,shape:[s,s,s],half:2,skin:articulation.Bind{a:0},
+            paint:[articulation.V{z:0.5}],fibers:[lamina.Filament{
+                t:0.75,right:true,width:0.001,color:articulation.V{x:1.0}}]}
+        let r=Series{blade:move b,count:2,advance:true}
+        let g=Group{}
+        try {
+            r.add(p,mut g)?
+            assert g.face.points[17].skin.a==1 && g.face.points[17].p.x==l
+            r.surface=.Some(compose.Mount{oval:0,azimuth:0.0,latitude:0.0,step:std.f64.PI*0.5})
+            r.add(p,mut g)?
+            assert g.face.points[32].p.z==2.0*l && g.face.points[47].p.x==l
+            assert g.edge.points.len()==20 && g.edge.points[19].skin.a==1
+        } catch {_=>{assert false;return}}
+        r.layer=1
+        assert (try {r.add(p,mut g)?;false} catch {_=>true})
+        r.layer=0
+        r.count=3
+        assert (try {r.add(p,mut g)?;false} catch {_=>true})
+    }
+}
