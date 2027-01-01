@@ -74,7 +74,8 @@ pub fn apply(sites: [f32], weights: [f64], axis: [f32], min_det: f32, stride: u6
                 }
                 if d2 >= radius*radius { continue }
                 active = true
-                let t = std.f64.sqrt(d2)/radius
+                let distance = std.f64.sqrt(d2)
+                let t = distance/radius
                 let u = 1.0-t
                 add(mut acc,0,weights[j]*kernel(t))
                 let rr = radius*radius
@@ -83,18 +84,19 @@ pub fn apply(sites: [f32], weights: [f64], axis: [f32], min_det: f32, stride: u6
                 // Проєкція до масштабування. Раннє ділення на r² втрачає точні дроби.
                 let projection = [0.0f64;2]
                 for k in 0u64..3u64 {
-                    add(mut projection,0,a[k]*delta[k])
+                    add(mut projection,0,a[k]*v[k])
+                    add(mut projection,0,-a[k]*sites[5*j+k].to_f64())
                     scale += std.f64.abs(coeff*a[k]*delta[k])/length/rr
                 }
-                let axial = (projection[0]+projection[1])/length
-                add(mut acc,1,factor*axial/rr)
+                let axial = factor*(projection[0]+projection[1])/(length*rr)
+                add(mut acc,1,axial)
                 // det(J) J⁻ᵀ n = n + (g × n) × a. Різниці до множення на коефіцієнт.
                 for k in 0u64..3u64 {
                     let turn = 0.0f64
                     for q in 0u64..3u64 {
                         turn += (normal[k]*delta[q]-normal[q]*delta[k])*a[q]
                     }
-                    add(mut acc,k+2,factor*(turn/length)/rr)
+                    add(mut acc,k+2,factor*turn/(length*rr))
                 }
             }
             if !active { continue }
@@ -103,7 +105,10 @@ pub fn apply(sites: [f32], weights: [f64], axis: [f32], min_det: f32, stride: u6
             // Якщо знак губиться у похибці обчислень, сітку залишаємо недоторканою.
             let guard = (64.0+4.0*count.to_f64())*2.220446049250313e-16*(1.0+scale)
             let margin = (acc[1]-min_det.to_f64())+acc[6]
-            if !std.f64.is_finite(det) || det <= guard || margin < 0.0 {
+            let small = if std.f64.abs(margin)<=guard && det>guard {
+                !permits(v,a,length,sites,weights,min_det.to_f64())
+            } else { margin<0.0 }
+            if !std.f64.is_finite(det) || det <= guard || small {
                 fail problem("fold", "data[$p]", "зменш зміщення або збільш радіус впливу")
             }
             let squared = 0.0f64
