@@ -115,11 +115,15 @@ fn Sheet.free(s: Sheet, ground: contact.Shape, i: u64, way: simd<f64, 4>) -> f64
     if ground.between(was, to) { ground.reach(was, to, s.gap()).sub(was).long() / long } else { 1.0 }
 }
 
-/// How deep the deepest point is in what the sheet lies on, in metres, and where. Only points count.
+/// How deep the deepest point is in what the sheet lies on, in metres, and where. Only points count, without those
+/// that a thing presses down: what is under them gives way.
 fn Sheet.deepest(s: Sheet, ground: contact.Shape) -> (f64, contact.V) {
     let (deep, place) = (0.0f64, at(s.x, 0))
     let hits: Vec<collide.Hit> = []
+    let skip: Vec<bool> = Vec.filled(s.mass.len(), false)
+    for i in s.pressed { skip[i] = true }
     for i in 0..s.mass.len() {
+        if skip[i] { continue }
         let p = at(s.x, i)
         let w = ground.walls(ground.look(p, s.gap() * 2.0, mut hits), p, s.gap() * 2.0)
         for k in 0..w.count {
