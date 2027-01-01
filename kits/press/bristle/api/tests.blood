@@ -1,0 +1,144 @@
+namespace bristle
+
+priv fn sheet(y:f32) -> [f32;18] {
+    [0.0f32,0.0,0.0,0.0,1.0,0.0, 2.0,0.0,0.0,0.0,1.0,0.0, 0.0,y,4.0,0.0,1.0,0.0]
+}
+priv fn faces() -> [u32;6] { [0u32,1,2, 0,1,2] }
+priv fn bary() -> [f32;6] { [0.25f32,0.5,0.25, 0.5,0.5,0.0] }
+priv fn material() -> [f32;16] {
+    [0.0f32,0.0,0.0,0.0,0.0,0.0,1.0,1.0, 0.0,0.0,0.0,0.0,0.0,0.0,1.0,1.0]
+}
+priv fn motion() -> [f32;21] {
+    [0.0f32,1.0,0.0,0.0,1.0,-1.0,0.0, 0.0,1.0,0.0,0.0,0.5,-1.0,0.0,
+     0.0,1.0,0.0,0.0,0.25,-1.0,0.0]
+}
+priv fn guides() -> [f32;14] {
+    [0.0f32,0.0,-1.0,1.0,0.0,0.0,0.0, 0.0,0.0,-1.0,1.0,0.0,0.0,0.0]
+}
+priv fn paint() -> [f32;35] {
+    let a=[0.0f32;35]
+    for i in 0u64..5 { a[i*7+3]= -1.0; a[i*7+4]=0.5; a[i*7+6]=0.25 }
+    a[0]=0.125
+    a[14]=0.0625
+    a[21]=0.03125
+    a
+}
+priv fn make(y:f32,style:[f32]) -> Cover fails {Problem} {
+    grow(sheet(y),faces(),bary(),material(),[1u32,3],motion(),[],[],guides(),style)?
+}
+
+test "підйом вершини рухає внутрішню точку, сусіднє ребро лишається" {
+    let a=make(0.0,paint())?
+    let b=make(0.5,paint())?
+    assert a.lines.len()==15 && b.lines.len()==15
+    assert b.lines[0]==1.0 && b.lines[1]==0.125 && b.lines[2]==1.0 && b.lines[4]==1.125
+    for k in 6u64..15 { assert b.lines[k]==a.lines[k] }
+    assert b.lines[6]==1.0 && b.lines[7]==0.0 && b.lines[8]==0.0 && b.lines[13]==0.75
+}
+
+test "межі після вставки коренів, порядок і палітра" {
+    let q=make(0.0,paint())?
+    let e=q.mesh.ends
+    assert e.len()==4 && e[0]==3 && e[1]==1 && e[2]==8 && e[3]==4
+    assert q.mesh.positions[0]==0.875 && q.mesh.positions[3]==1.125
+    assert q.mesh.indices.len()==12 && q.mesh.indices[3]==3 && q.mesh.indices[10]==7
+    assert q.mesh.colors[21]==0.5 && q.mesh.colors[23]==0.25 && q.mesh.normals[23]== -1.0
+}
+
+test "вимкнена поверхня не змінює межі другої напрямної" {
+    let look=paint()
+    look[0]=0.0
+    let r=make(0.125,look)?
+    assert r.lines.len()==15 && r.mesh.ends[0]==0 && r.mesh.ends[2]==5
+    assert r.mesh.positions[0]==0.9375 && r.mesh.indices.len()==9
+}
+
+test "місток на кінцях двох ланцюгів з різною кількістю ланок" {
+    let q=grow(sheet(0.0),faces(),bary(),material(),[1u32,3],motion(),[0u32,1],
+               [0.0f32,2.0,0.0,2.0,0.01,0.125],guides(),paint())?
+    assert q.gaps.len()==1 && std.f32.abs(q.gaps[0]-1.0307764f32)<0.000002
+}
+
+test "довільна кількість лінійних каналів і мала різниця" {
+    let z=locate([1.0e31f32,1.0, 2.0,3.0, -1.0e31,7.0],2,[0u32,1,2],[0.25f32,0.5,0.25])?
+    assert z.len()==2 && z[0]==1.0 && z[1]==3.5
+    let same=locate([3.0f32],1,[0u32,0,0],[0.25f32,0.500001,0.25])?
+    assert same[0]==3.0
+}
+
+test "помилка прив'язки перевіряється до вихідного запису" {
+    let out=[1.0f32;12]
+    let ids=faces()
+    ids[5]=3
+    assert ffi_locate(sheet(0.0),6,ids,bary(),mut out)== -3
+    let w=bary()
+    w[4]=0.75
+    assert ffi_locate(sheet(0.0),6,faces(),w,mut out)== -4
+    let values=sheet(0.0)
+    values[17]=std.f32.from_bits(0x7fc00000u32)
+    assert ffi_locate(values,6,faces(),bary(),mut out)== -2
+    assert ffi_locate(sheet(0.0),0,faces(),bary(),mut out)== -1
+    for x in out { assert x==1.0 }
+}
+
+test "пізні помилки різних пакетів не псують жодного зрізу" {
+    let data=[7.0f32;72]
+    let idx=[7u32;12]
+    let spans=[7u32;4]
+    let lines=[7.0f32;15]
+    let gap=[7.0f32;1]
+    for code in [-5i32,-13,-25] {
+        let v=sheet(0.0)
+        let links=motion()
+        let style=paint()
+        if code== -5 { v[4]= -1.0 }
+        if code== -13 { links[18]= -1.0 }
+        if code== -25 { style[34]=2.0 }
+        let r=ffi_grow(v,faces(),bary(),material(),[1u32,3],links,[0u32,1],
+                       [0.0f32,2.0,0.0,2.0,0.01,0.125],guides(),style,
+                       mut data,mut idx,mut spans,mut lines,mut gap)
+        assert r==code
+    }
+    for x in data { assert x==7.0 }
+    for x in idx { assert x==7 }
+    for x in spans { assert x==7 }
+    for x in lines { assert x==7.0 }
+    assert gap[0]==7.0
+}
+
+test "зберегти напрямок після майже повної компенсації двох нормалей" {
+    let a=sheet(0.0)
+    a[4]=std.f32.from_bits(1u32)
+    a[10]=0.0
+    a[16]=0.0
+    let out=grow(a,faces(),bary(),material(),[1u32,3],motion(),[],[],guides(),paint())?
+    let standard=make(0.0,paint())?
+    for k in 0u64..15 { assert out.lines[k]==standard.lines[k] }
+}
+
+test "відмова при згорнутій нормалі не змінює звичайну лінійну вибірку" {
+    let s=sheet(0.5)
+    s[4]= -1.0
+    let z=locate(s,6,faces(),bary())?
+    assert z.len()==12 && z[10]==0.0
+    let code=try {
+        let q=grow(s,faces(),bary(),material(),[1u32,3],motion(),[],[],guides(),paint())?
+        q.mesh.ends.len().to_i32()
+    } catch { e => e.code }
+    assert code== -5
+}
+
+test "сусідні значення останньої ваги по обидва боки обох меж" {
+    let data=[1.0f32]
+    let ids=[0u32;3]
+    let top=std.f32.from_bits(0x360637bdu32)
+    let a=std.f32.from_bits(0x3f7fffdeu32)
+    let b=std.f32.from_bits(0x32e4217du32)
+    let out=[3.0f32]
+    assert ffi_locate(data,1,ids,[1.0f32,top,std.f32.from_bits(0x27b5ed8eu32)],mut out)== -4
+    assert ffi_locate(data,1,ids,[a,b,std.f32.from_bits(0x25a1272cu32)],mut out)== -4
+    assert out[0]==3.0
+    assert ffi_locate(data,1,ids,[1.0f32,top,std.f32.from_bits(0x27b5ed8du32)],mut out)==1
+    assert ffi_locate(data,1,ids,[a,b,std.f32.from_bits(0x25a1272du32)],mut out)==1
+    assert out[0]==1.0
+}

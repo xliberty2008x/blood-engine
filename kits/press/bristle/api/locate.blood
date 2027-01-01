@@ -1,0 +1,86 @@
+namespace bristle
+
+@derive(Show)
+pub struct Problem { pub code:i32, pub at:u64, pub message:str }
+fn issue(code:i32,at:u64,text:str) -> Problem {
+    Problem{code,at,message:text.clone()}
+}
+
+/// Один трикутник та три ваги на прив'язку.
+/// Довільні лінійні канали вершин передаються разом із координатами.
+pub fn locate(field:[f32],width:u64,ids:[u32],weights:[f32]) -> Vec<f32> fails {Problem} {
+    bind_rows(field,width,ids,weights,false)?
+}
+
+// 500000*w точне у f64. Дві похибки додавання разом не більші
+// за один крок кінцевої суми невід'ємних чисел. На самій межі
+// знак їх суми вирішує, з якого боку опинилась прив'язка.
+priv fn weight_sum(w:[f32],offset:u64) -> bool {
+    let x=w[offset].to_f64()*500000.0
+    let rest=0.0f64
+    for k in offset+1..offset+3 {
+        let term=w[k].to_f64()*500000.0
+        let s=x+term
+        let part=s-x
+        rest+=(x-(s-part))+(term-part)
+        x=s
+    }
+    if x==499999.0 { return rest>=0.0 }
+    if x==500001.0 { return rest<=0.0 }
+    x>499999.0 && x<500001.0
+}
+
+fn bind_rows(field:[f32],width:u64,ids:[u32],weights:[f32],orient:bool) -> Vec<f32> fails {Problem} {
+    if (orient && width!=6) || width==0 || field.len()==0 || field.len()%width!=0 || ids.len()==0 ||
+       ids.len()%3!=0 || weights.len()!=ids.len() || ids.len()/3>4294967295u64/width {
+        fail issue(-1,0,"перевір розміри даних поверхні й трійки індексів")
+    }
+    for i in 0u64..field.len() {
+        if !std.f32.is_finite(field[i]) { fail issue(-2,i,"потрібні скінченні канали") }
+    }
+    let out=Vec.with_capacity(ids.len()/3*width)
+    for j in 0u64..ids.len()/3 {
+        let total=0.0f64
+        for k in 3*j..3*j+3 {
+            if ids[k].to_u64()>=field.len()/width { fail issue(-3,j,"вершини немає у полі") }
+            let w=weights[k]
+            if !std.f32.is_finite(w) || w<0.0 || w>1.0 { fail issue(-4,j,"перевір ваги прив'язки") }
+            total+=w.to_f64()
+        }
+        if !weight_sum(weights,3*j) { fail issue(-4,j,"сума ваг має дорівнювати одиниці") }
+        let normal=[0.0f64;3]
+        for channel in 0u64..width {
+            // Добутки двох f32 вміщуються у f64. Додаємо із залишком,
+            // бо протилежні зміщення можуть приховати третю вершину.
+            let v=0.0f64
+            let rest=0.0f64
+            for k in 3*j..3*j+3 {
+                let x=field[ids[k].to_u64()*width+channel].to_f64()*weights[k].to_f64()
+                let sum=v+x
+                let part=sum-v
+                rest+=(v-(sum-part))+(x-part)
+                v=sum
+            }
+            if orient && channel>=3 { normal[channel-3]=v+rest }
+            else { out.push(((v+rest)/total).to_f32()) }
+        }
+        if orient {
+            // Нормуємо до звуження. Дуже малий залишок може визначати
+            // правильний напрямок навіть при взаємній компенсації інших осей.
+            let length=std.f64.sqrt(normal[0]*normal[0]+normal[1]*normal[1]+normal[2]*normal[2])
+            if length==0.0 { fail issue(-5,j,"нормаль у місці прив'язки нульова") }
+            for x in normal { out.push((x/length).to_f32()) }
+        }
+    }
+    out
+}
+
+@export("bristle_locate")
+pub fn ffi_locate(field:[f32],width:u64,ids:[u32],weights:[f32],mut out:[f32]) -> i32 {
+    if width==0 || ids.len()/3>4294967295u64/width || out.len()!=ids.len()/3*width { return -1 }
+    try {
+        let data=locate(field,width,ids,weights)?
+        for i in 0u64..data.len() { out[i]=data[i] }
+        1
+    } catch { e => e.code }
+}
