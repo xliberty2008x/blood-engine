@@ -330,3 +330,23 @@ test "engine: far away fewer and wider hairs are drawn, close by all of them, an
         assert !r.ok
     }
 }
+
+test "engine: a few hairs far away are all drawn, and a small tuft never goes bald" {
+    provide { bloodshot.FilmHost } {
+        // Five hairs on a small ball, seen from 6 m.
+        let small = r##"{"id":"ball","shape":{"kind":"sphere","radius":0.02},"material":"plush"}"##
+        for (dense, least) in [("0.1", 5u64), ("6", 50u64)] {
+            let coat = r##"{"length_mm":50,"per_cm2":DENSE,"min_px":0.4,"layers":[{"width_um":60}]}"##.replace("DENSE", dense)
+            let (d, w, r) = haired(scene_of(coat, small), ".", 1.0)?
+            assert r.ok && w.hides.len() == 1
+            let .Some(d) = d else { assert false; return }
+            let c = seen(d, 6.0)
+            c.fov_deg = 40.0
+            let (mesh, _, _) = w.hides[0].body(w, w.hides[0].share(w, c, 128))?
+            let hairs = mesh.positions.len() / (3 * w.hides[0].pelt.knots)
+            assert hairs >= least && hairs <= w.hides[0].pelt.count()
+            d.cameras[0] = c
+            assert w.shoot(d, Trial { scene: "", samples: 1 }, "tuft")?.len() > 0
+        }
+    }
+}

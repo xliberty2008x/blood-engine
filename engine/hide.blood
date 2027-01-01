@@ -21,6 +21,8 @@ struct Hide {
 const STOUT: f64 = 0.05
 /// Share of the hairs that is drawn however far away they are.
 const FEWEST: f64 = 0.001
+/// So many hairs of a part are always drawn, or all when it has no more: a share of a few could be none.
+const LEAST: f64 = 64.0
 
 /// What part of the hairs a camera needs, each drawn as much wider. Only the picture decides it, not the
 /// pictures before, and the nearest corner of the part counts: what is close keeps all its hairs.
@@ -31,7 +33,8 @@ fn Hide.share(h: Hide, w: World, c: CameraDoc, high: u64) -> f64 {
     let away = eye.sub(eye.max(b.lo).min(b.hi)).length().to_f64()
     let pixel = 2.0 * away * std.f64.tan(c.fov_deg * std.f64.PI / 360.0) / high.to_f64()
     let wide = std.f64.min(h.min_px * pixel, h.most)
-    if wide > h.thick { std.f64.max(FEWEST, h.thick / wide) } else { 1.0 }
+    if !(wide > h.thick) { return 1.0 }
+    std.f64.min(1.0, std.f64.max(h.thick / wide, std.f64.max(FEWEST, LEAST / h.pelt.count().to_f64())))
 }
 
 /// Hairs of a whole scene at most. One takes about three kilobytes while a frame is drawn.
