@@ -1,0 +1,77 @@
+namespace meshframe
+
+// Мінімальна схема для іменованих трикутних сіток з одного кадру.
+@derive(std.Json)
+struct Asset { version: str = "2.0" }
+@derive(std.Json)
+struct Roots { nodes: Vec<u64> = [] }
+@derive(std.Json)
+struct Node { name: str, mesh: u64 }
+@derive(std.Json)
+struct Attributes {
+    @std.Json(rename: "POSITION") position: u64
+    @std.Json(rename: "NORMAL") normal: u64
+    @std.Json(rename: "COLOR_0", omit_empty) color: Option<u64>
+    @std.Json(rename: "TEXCOORD_0", omit_empty) uv: Option<u64>
+}
+@derive(std.Json)
+struct Primitive { attributes: Attributes, indices: u64 }
+@derive(std.Json)
+struct Shape { primitives: Vec<Primitive> }
+@derive(std.Json)
+struct Buffer { @std.Json(rename: "byteLength") length: u64 }
+@derive(std.Json)
+struct Span {
+    buffer: u64 = 0
+    @std.Json(rename: "byteOffset") offset: u64
+    @std.Json(rename: "byteLength") length: u64
+    target: u64
+}
+@derive(std.Json)
+struct Stream {
+    @std.Json(rename: "bufferView") view: u64
+    @std.Json(rename: "componentType") component: u64
+    @std.Json(rename: "type") shape: str
+    count: u64
+    @std.Json(omit_empty) min: Vec<f32> = []
+    @std.Json(omit_empty) max: Vec<f32> = []
+}
+@derive(std.Json)
+struct Header {
+    asset: Asset = Asset {}
+    scene: u64 = 0
+    scenes: Vec<Roots> = []
+    nodes: Vec<Node> = []
+    meshes: Vec<Shape> = []
+    buffers: Vec<Buffer> = []
+    @std.Json(rename: "bufferViews") spans: Vec<Span> = []
+    accessors: Vec<Stream> = []
+}
+
+priv fn channel(mut doc: Header, offset: u64, count: u64, arity: u64) -> u64 {
+    let i = doc.spans.len()
+    doc.spans.push(Span { offset: offset, length: 4*count*arity, target: if arity == 1 {34963u64} else {34962u64} })
+    let kind = if arity == 1 {"SCALAR"} else if arity == 2 {"VEC2"} else {"VEC3"}
+    doc.accessors.push(Stream { view: i, count: count, shape: kind.clone(), component: if arity == 1 {5125u64} else {5126u64} })
+    i
+}
+
+priv fn container(mut doc: Header, payload: Vec<u8>) -> Vec<u8> fails { Problem } {
+    doc.buffers.push(Buffer { length: payload.len() })
+    let json: Vec<u8> = []
+    json.push_str(std.json.encode(doc))
+    while json.len()%4 != 0 { json.push(32u8) }
+    let size = 28+json.len()+payload.len()
+    if size > 4294967295u64 { fail problem("size", "parts", "розділи дані на менші моделі") }
+    let out: Vec<u8> = Vec.with_capacity(size)
+    out.push_u32_le(0x46546C67u32)
+    out.push_u32_le(2u32)
+    out.push_u32_le(size.to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_u32_le(0x4E4F534Au32)
+    out.append_copy(json)
+    out.push_u32_le(payload.len().to_u32())
+    out.push_u32_le(0x004E4942u32)
+    out.append_copy(payload)
+    out
+}
