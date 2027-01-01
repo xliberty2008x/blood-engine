@@ -129,6 +129,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
         if o.turn.len() > 0 { check_vec(mut r, "$at.turn", o.turn) }
         check_shape(mut r, "$at.shape", o.shape)
     }
+    d.check_bodies(mut r)
     d.check_cloths(looks, mut ids, mut r)
     for i in 0..d.lights.len() {
         let l = d.lights[i]

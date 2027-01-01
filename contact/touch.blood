@@ -61,21 +61,34 @@ pub fn Shape.touches(a: Shape, b: Shape, place: Place, reach: f64, mut out: Vec<
     others.sort()
     edges.sort()
     let arms: Vec<V> = []
-    for i in 0..mine.len() {
-        if i > 0 && mine[i] == mine[i - 1] { continue }
-        let p = place.put(a.points[mine[i].to_u64()])
-        a.arms(mine[i].to_u64(), mut arms)
+    // From the frame of `b` to that of `a`.
+    let back = Place {}.seen(place)
+    // A corner that cannot tell its side of something open waits for what the others say, and comes again.
+    let (mine, said, i) = (once(mine), Said {}, 0u64)
+    let first = mine.len()
+    while i < mine.len() {
+        let c = mine[i].to_u64()
+        said.last = i >= first
+        i += 1
+        let p = place.put(a.points[c])
+        a.arms(c, mut arms)
         for k in 0..arms.len() { arms[k] = place.turn(arms[k]) }
-        let walls = b.fronts(b.look(p, reach, mut hits), p, reach, arms)
+        let walls = b.fronts(b.look(p, reach, mut hits), p, reach, arms, a, c, back, mut said)
+        if said.waits { said.waits = false; mine.push(c.to_u32()); continue }
         for k in 0..walls.count { let w = walls.of[k]; out.push(Touch { of: p, on: w.at, out: w.out, apart: p.sub(w.at).dot(w.out) }) }
     }
-    for i in 0..others.len() {
-        if i > 0 && others[i] == others[i - 1] { continue }
-        let q = b.points[others[i].to_u64()]
+    let (others, said, i) = (once(others), Said {}, 0u64)
+    let first = others.len()
+    while i < others.len() {
+        let c = others[i].to_u64()
+        said.last = i >= first
+        i += 1
+        let q = b.points[c]
         let p = place.unput(q)
-        b.arms(others[i].to_u64(), mut arms)
+        b.arms(c, mut arms)
         for k in 0..arms.len() { arms[k] = place.unturn(arms[k]) }
-        let walls = a.fronts(a.look(p, reach, mut hits), p, reach, arms)
+        let walls = a.fronts(a.look(p, reach, mut hits), p, reach, arms, b, c, place, mut said)
+        if said.waits { said.waits = false; others.push(c.to_u32()); continue }
         for k in 0..walls.count { let w = walls.of[k]; out.push(Touch { of: place.put(w.at), on: q, out: place.turn(w.out).mul(-1.0), apart: p.sub(w.at).dot(w.out) }) }
     }
     for i in 0..edges.len() {
@@ -96,9 +109,23 @@ pub fn Shape.touches(a: Shape, b: Shape, place: Place, reach: f64, mut out: Vec<
         let way = way.mul(1.0 / long)
         let ends = [place.turn(r.sides[0]), place.turn(r.sides[1])]
         if apart(ends, s.sides, way) { out.push(Touch { of: p, on: q, out: way, apart: long }) }
-        else if long <= DEEP && apart(ends, s.sides, way.mul(-1.0)) { out.push(Touch { of: p, on: q, out: way.mul(-1.0), apart: -long }) }
+        // They have gone through each other if more of the two things lies past the other's edge than before
+        // it. The top edge of a thin card over the rim of a sheet has not: its card ends before the rim.
+        else if long <= DEEP && apart(ends, s.sides, way.mul(-1.0)) && a.runs(r, back.put(p), back.turn(way.mul(-1.0))) + b.runs(s, q, way) > 2.0 * long { out.push(Touch { of: p, on: q, out: way.mul(-1.0), apart: -long }) }
     }
 }
+
+/// A sorted list without what it has twice.
+priv fn once(sorted: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..sorted.len() { if i == 0 || sorted[i] != sorted[i - 1] { out.push(sorted[i]) } }
+    out
+}
+
+/// What the corners of one thing have said about the faces of something open that they are close to: on
+/// which side of such a plane the thing is. `to` leads there, one metre long, and the plane is `at` metres
+/// along it.
+struct Said { of: Vec<(V, f64)> = [], waits: bool = false, last: bool = false }
 
 /// Do the faces at an edge lead away from another edge, from where `way` comes, and do the faces there lead
 /// away too? Otherwise something else of the two shapes is nearer.
@@ -114,6 +141,64 @@ priv fn Shape.arms(s: Shape, k: u64, mut out: Vec<V>) {
     }
 }
 
+/// Where the outside is at a corner of something closed, one metre long. Nothing if it is open there.
+priv fn Shape.faces_out(s: Shape, k: u64) -> V {
+    let sum = vec(0.0, 0.0, 0.0)
+    for i in s.ways[k].to_u64()..s.ways[k + 1].to_u64() {
+        let f = s.faces[(s.fans[i] / 4).to_u64()]
+        if f.out == 0.0 { return vec(0.0, 0.0, 0.0) }
+        sum = sum.add(f.up().unit().mul(f.out))
+    }
+    if sum.dot(sum) > 0.0 { sum.unit() } else { sum }
+}
+
+/// How far a shape goes on from its corner `k` along `way`, which is one metre long: in metres, and `FAR` at
+/// most. Something closed is there up to the next of its faces. Something open has only its edges to say.
+priv fn Shape.goes(s: Shape, k: u64, way: V) -> f64 {
+    let (p, out) = (s.points[k], s.faces_out(k))
+    if out.dot(out) > 0.0 {
+        // Its inside begins the other way.
+        if out.dot(way) > TIPS { return 0.0 }
+        let from = p.sub(out.mul(INSET))
+        return if s.next(from, from.add(way.mul(FAR)), 0.0) is .Some(hit) { hit.0 } else { FAR }
+    }
+    let far = 0.0f64
+    for i in s.ways[k].to_u64()..s.ways[k + 1].to_u64() {
+        let (f, c) = (s.corners[(s.fans[i] / 4).to_u64()], (s.fans[i] % 4).to_u64())
+        far = std.f64.max(far, std.f64.max(s.points[f[(c + 1) % 3].to_u64()].sub(p).dot(way), s.points[f[(c + 2) % 3].to_u64()].sub(p).dot(way)))
+    }
+    std.f64.min(far, FAR)
+}
+
+/// On which side of a plane does a shape belong at its corner `k`, which is `high` metres over the plane
+/// along `up`: 1 on that side, -1 on the other one, and 0 if nothing at the corner tells. It is the side
+/// where more of the shape is, measured from the plane, as far as it goes on from the corner.
+priv fn Shape.belongs(s: Shape, k: u64, up: V, high: f64) -> f64 {
+    let (here, there) = (if high > 0.0 { 1.0f64 } else { -1.0 }, std.f64.abs(high))
+    let open = { let out = s.faces_out(k); !(out.dot(out) > 0.0) }
+    if there <= THROUGH || open {
+        let (over, under) = (s.goes(k, up), s.goes(k, up.mul(-1.0)))
+        // Right on the plane it belongs where its shape goes on.
+        if there <= THROUGH { return if over > under + THROUGH { 1.0 } else if under > over + THROUGH { -1.0 } else { 0.0 } }
+        let (past, stays) = if here > 0.0 { (under, over) } else { (over, under) }
+        if past <= THROUGH && stays <= THROUGH { return 0.0 }
+        return if past - there > std.f64.min(there, past) + stays + THROUGH { -here } else { here }
+    }
+    // Of something closed the second way is asked only if the first one goes far enough.
+    let past = s.goes(k, up.mul(-here))
+    if past > 2.0 * there && past - there > there + s.goes(k, up.mul(here)) + THROUGH { -here } else { here }
+}
+
+/// How far a shape goes on along `way` from a place `at` on one of its edges, as `goes` tells it for a corner.
+priv fn Shape.runs(s: Shape, r: Ridge, at: V, way: V) -> f64 {
+    if !r.solid { return std.f64.min(FAR, r.wide * std.f64.max(0.0, std.f64.max(r.sides[0].dot(way), r.sides[1].dot(way)))) }
+    let from = at.add(r.sides[0].add(r.sides[1]).unit().mul(INSET))
+    if s.next(from, from.add(way.mul(FAR)), 0.0) is .Some(hit) { hit.0 } else { FAR }
+}
+/// So far into a thing the search for its other side begins, and so far it looks, in metres.
+const INSET: f64 = 0.000005
+const FAR: f64 = 0.004
+
 /// Does a corner point against a plane? Its edges lead away from there. Otherwise something else of its
 /// shape comes first, and where two things stand side by side with their ends in line, their sides touch and
 /// not their ends.
@@ -125,21 +210,50 @@ priv fn points_at(arms: [V], out: V) -> bool {
 const TIPS: f64 = 0.1
 
 /// The planes that a corner at `p` may not cross, of those that it points at. If it is a little inside of
-/// something closed, or right at its surface, there is one, the nearest way out.
-priv fn Shape.fronts(s: Shape, near: Near, p: V, reach: f64, arms: [V]) -> Walls {
+/// something closed, or right at its surface, there is one, the nearest way out. The corner is number `k`
+/// of the shape `own`, and `back` leads from here into the frame of that. `said` is what the corners of
+/// that shape have told so far, and a corner that has to wait for them sets `waits`.
+priv fn Shape.fronts(s: Shape, near: Near, p: V, reach: f64, arms: [V], own: Shape, k: u64, back: Place, mut said: Said) -> Walls {
     let out = Walls {}
     if near.count == 0 { return out }
-    let (best, foot, side) = (1.0e30f64, p, vec(0.0, 0.0, 0.0))
+    let (best, foot, side, flat) = (1.0e30f64, p, vec(0.0, 0.0, 0.0), vec(0.0, 0.0, 0.0))
     for i in 0..near.count {
         let f = s.faces[near.faces[i].to_u64()]
         let at = f.nearest(p).at
         let far = p.sub(at).long()
         // Of all faces that meet at the nearest edge or corner each says where the outside is.
         let up = f.up().unit().mul(f.out)
-        if far < best - SAME * 0.01 { best = far; foot = at; side = up } else if far <= best + SAME * 0.01 { side = side.add(up) }
+        if far < best - SAME * 0.01 { best = far; foot = at; side = up; flat = f.up().unit() } else if far <= best + SAME * 0.01 { side = side.add(up) }
     }
     if !(side.dot(side) > 0.0) || (best > LIES && foot.sub(p).dot(side) < 0.0) {
-        let all = s.walls(near, p, reach)
+        let from = p
+        // Something open has no inside, and a point stays on the side of it where it is. But a corner that is
+        // right behind a face has come through there if more of its own thing lies past the face than before
+        // it. The top of a thin card that lies on a sheet has not: the card ends before the sheet.
+        let high = p.sub(foot).dot(flat)
+        let beside = p.sub(foot).sub(flat.mul(high)).long()
+        if !(side.dot(side) > 0.0) && best <= DEEP && beside <= SAME * 0.01 + 0.05 * best {
+            let way = own.belongs(k, back.turn(flat), high)
+            if way != 0.0 {
+                let (to, known) = (flat.mul(way), false)
+                for (was, at) in said.of { if was.dot(to) > 0.9999 && std.f64.abs(foot.dot(was) - at) <= SAME { known = true; break } }
+                if !known { said.of.push((to, foot.dot(to))) }
+            } else if best <= LIES {
+                // Nothing at the corner tells, as in the flat bottom of a basket of one skin. If it is as close
+                // to the plane as a model is exact, it goes with the other corners of its thing there.
+                if !said.last { said.waits = true; return out }
+                for (to, at) in said.of {
+                    let same = to.dot(flat)
+                    if std.f64.abs(same) < 0.9999 || std.f64.abs(foot.dot(to) - at) > SAME { continue }
+                    let now = if same > 0.0 { 1.0f64 } else { -1.0 }
+                    if way != 0.0 && way != now { way = 0.0; break }
+                    way = now
+                }
+            }
+            // Right on the face too: there nothing else says on which side of it a point is.
+            if way != 0.0 && !(high * way > THROUGH) { from = foot.add(flat.mul(way * THROUGH)) }
+        }
+        let all = s.walls(near, from, reach)
         for i in 0..all.count { if points_at(arms, all.of[i].out) { out.of[out.count] = all.of[i]; out.count += 1 } }
         return out
     }
@@ -160,6 +274,8 @@ priv fn Shape.fronts(s: Shape, near: Near, p: V, reach: f64, arms: [V]) -> Walls
 
 /// What goes no deeper than this into a face only lies on it, in metres.
 const LIES: f64 = 0.00002
+/// A corner that has come through a face of something open counts as being this far in front of it, in metres.
+const THROUGH: f64 = 0.000001
 
 /// Do two shapes go through each other, or is one of them inside of the other? Faces that only lie on each
 /// other don't.

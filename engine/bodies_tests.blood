@@ -1,0 +1,224 @@
+/// Things of a scene that weigh something or yield: laid once, kept beside the scene, seen by every command.
+namespace engine
+
+/// A shelf with what is given on it, and the bodies.
+priv fn shelf_with(objects: str, rows: str) -> str {
+    r##"{"format":"blood.scene/1","name":"shelf","materials":[{"id":"wood","recipe":"plain","color":"#8a6a4a"},{"id":"wool","recipe":"plain","color":"#c8c0b0"}],
+"objects":[{"id":"shelf","shape":{"kind":"box","size":[1,0.05,0.4]},"at":[0,-0.025,0],"material":"wood"},
+{"id":"far","shape":{"kind":"box","size":[0.2,0.2,0.2]},"at":[5,0.1,0],"material":"wood"}OBJECTS],
+"bodies":[ROWS],"roblox":{"max_error_mm":0.5,"texture_px":256},
+"lights":[{"id":"lamp","at":[1,2,1],"power":30,"kind":{"kind":"point"}}],"cameras":[{"id":"front","eye":[0.6,0.6,0.8],"target":[0,0,0]}]}"##.replace("OBJECTS", objects).replace("ROWS", rows)
+}
+/// A jar with its lid 10 cm over the shelf, and what it weighs.
+priv const JAR: str = r##",{"id":"jar_1__glass","shape":{"kind":"cylinder","radius":0.04,"height":0.1},"at":[-0.2,0.15,0],"material":"wood"},
+{"id":"jar_1__lid","shape":{"kind":"cylinder","radius":0.042,"height":0.02},"at":[-0.2,0.21,0],"material":"wood"}"##
+priv const JARS: str = r##"{"node":"jar_*","kind":"rigid","each":true,"mass_kg":0.4}"##
+/// A mat 1 cm thick and a leg over it that weighs 5 kg.
+priv const MAT: str = r##",{"id":"mat","shape":{"kind":"box","size":[0.3,0.01,0.3]},"at":[0.2,0.005,0],"material":"wool","color":"#406080"}"##
+priv const LEG: str = r##",{"id":"leg","shape":{"kind":"box","size":[0.03,0.3,0.03]},"at":[0.2,0.17,0],"material":"wood"}"##
+priv const PILE: str = r##"{"node":"mat","kind":"soft","depth_mm":10,"half_kpa":20}"##
+priv const LOAD: str = r##"{"node":"leg","kind":"rigid","mass_kg":5}"##
+
+priv fn named(w: World, id: str) -> Part { for p in w.parts { if p.id == id { return p.clone() } }; Part { id: "", look: 0, color: [] } }
+
+/// Do two parts have the same shape, bit for bit?
+priv fn as_it_was(a: Part, b: Part) -> bool {
+    if a.mesh.positions.len() != b.mesh.positions.len() || a.mesh.indices != b.mesh.indices { return false }
+    for i in 0..a.mesh.positions.len() { let (p, q) = (a.mesh.positions[i], b.mesh.positions[i]); if p.x != q.x || p.y != q.y || p.z != q.z { return false } }
+    true
+}
+
+priv fn kept_things(path: str) -> Vec<Settled> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    let (_, things) = read_rest(data) catch { NoRest { .. } => return [] }
+    things
+}
+
+test "engine: a jar with its lid comes down on the shelf as one thing" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("jar")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "shelf.rest.glb")
+        let scene = shelf_with(JAR, JARS)
+        assert worn(scene, path)?.1 == "not_settled $path"
+        assert settled(scene, path)? == ""
+        let first = std.sys.Fs.read(path)?
+        let (w, said) = worn(scene, path)?
+        assert said == ""
+        let (glass, lid, still) = (Bounds.of(named(w, "jar_1__glass").mesh.positions), Bounds.of(named(w, "jar_1__lid").mesh.positions), opened(scene)?.1)
+        assert glass.lo.y > 0.0 && glass.lo.y < 0.0005
+        assert std.f32.abs(lid.lo.y - glass.hi.y) < 0.00005 && std.f32.abs(glass.center().x + 0.2) < 0.0005
+        assert as_it_was(named(w, "shelf"), named(still, "shelf"))
+
+        // Again there is nothing to do, and from nothing it comes out the same.
+        assert settled(scene, path)? == "" && std.sys.Fs.read(path)? == first
+        std.sys.Fs.remove(path)?
+        assert settled(scene, path)? == "" && std.sys.Fs.read(path)? == first
+
+        // Looks, lamps and what is far away move nothing. Weight, shape, place and what is below do.
+        for (from, to, said) in [("#8a6a4a", "#806040", ""), ("\"power\":30", "\"power\":50", ""), ("[5,0.1,0]", "[4,0.1,0]", ""), ("jar_*", "jar*", "")
+            ("0.4}", "0.5}", "not_settled bodies[0]"), ("\"height\":0.02", "\"height\":0.03", "not_settled bodies[0]"), ("[-0.2,0.15,0]", "[-0.2,0.16,0]", "not_settled bodies[0]"), ("[1,0.05,0.4]", "[1,0.05,0.5]", "not_settled bodies[0]"), ("[5,0.1,0]", "[-0.4,0.1,0]", "not_settled bodies[0]")] {
+            let other = scene.replace(from, to)
+            assert other != scene
+            assert worn(other, path)?.1 == said
+        }
+    }
+}
+
+test "engine: a leg sinks into a mat, and without it the mat is as it was" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("mat")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "shelf.rest.glb")
+        let scene = shelf_with("$MAT$LEG", "$PILE,$LOAD")
+        assert settled(scene, path)? == ""
+        let (d, w) = opened(scene)?
+        let old = named(w, "mat")
+        let r = Report.new("export")
+        w.lay(d, path, mut r)
+        assert codes(r) == ""
+        // 5 kg on 3 by 3 cm press 54.5 kPa, and 20 kPa halve the 10 mm.
+        let (leg, mat) = (Bounds.of(named(w, "leg").mesh.positions), named(w, "mat"))
+        assert std.f32.abs(0.01 - leg.lo.y - 0.00732) < 0.00015
+        let low = 1.0f32
+        for p in mat.mesh.positions { if std.f32.abs(p.x - 0.2) < 0.012 && std.f32.abs(p.z) < 0.012 && p.y > 0.0005 { low = std.f32.min(low, p.y) } }
+        assert std.f32.abs(low - leg.lo.y) < 0.0001
+        // The finer mat knows at each point what the old one did, and its faces look the same way.
+        let n = mat.mesh.positions.len()
+        assert n > old.mesh.positions.len() && mat.mesh.normals.len() == n && mat.color.len() == n && mat.mesh.uvs.len() == (if old.mesh.uvs.len() > 0 { n } else { 0 })
+        for c in mat.color { assert c.sub(old.color[0]).length() < 0.0001 }
+        let (flat, room) = (0u64, 0.0f64)
+        for i in 0..n { if std.f32.abs(mat.mesh.positions[i].y - 0.01) < 0.000001 && mat.mesh.normals[i].y > 0.999 { flat += 1 } }
+        assert flat > 20
+        for t in 0..mat.mesh.indices.len() / 3 { let (a, b, c) = (mat.mesh.positions[mat.mesh.indices[3 * t].to_u64()], mat.mesh.positions[mat.mesh.indices[3 * t + 1].to_u64()], mat.mesh.positions[mat.mesh.indices[3 * t + 2].to_u64()]); room += solid(a).dot(solid(b).cross(solid(c))) / 6.0 }
+        // What the leg has pressed together is missing: 9 cm2, 7.3 mm deep, and a little at its rim.
+        assert room < 0.0009 - 0.0000065 && room > 0.0009 - 0.0000075
+
+        // The package has the dent, and its reader finds the same scene.
+        w.export(d, std.path.join(dir, "package"), mut r)?
+        w.audit(d, std.path.join(dir, "package"), mut r)?
+        assert codes(r) == "" && r.ok
+        let (e, bare) = opened(scene)?
+        let r = Report.new("audit")
+        bare.audit(e, std.path.join(dir, "package"), mut r)?
+        assert !r.ok
+
+        // Without a load nothing has to be laid, and the mat keeps its shape bit for bit.
+        std.sys.Fs.remove(path)?
+        let (w, said) = worn(shelf_with(MAT, PILE), path)?
+        assert said == "" && as_it_was(named(w, "mat"), old)
+    }
+}
+
+test "engine: things that cannot meet are laid apart, and only what changed is laid again" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("apart")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "shelf.rest.glb")
+        let scene = shelf_with("$JAR$MAT$LEG", "$PILE,$LOAD,$JARS")
+        assert settled(scene, path)? == ""
+        let before = kept_things(path)?
+        assert before.len() == 3
+        for t in before { assert t.with.len() == (if t.id == "jar_1" { 1u64 } else { 2u64 }) }
+        let heavier = scene.replace("\"mass_kg\":5", "\"mass_kg\":6")
+        assert worn(heavier, path)?.1 == "not_settled bodies[0], not_settled bodies[1]"
+        assert settled(heavier, path)? == ""
+        for t in kept_things(path)? { for o in before { if t.id == o.id { assert (t.hash == o.hash) == (t.id == "jar_1") } } }
+
+        // A brick that slides to the jar is laid together with it at the end.
+        let brick = r##",{"id":"brick","shape":{"kind":"box","size":[0.04,0.03,0.06]},"at":[0.07,0.072,0],"turn":[0,0,15],"material":"wood"},{"id":"ramp","shape":{"kind":"box","size":[0.3,0.01,0.2]},"at":[0,0.04,0],"turn":[0,0,15],"material":"wood"}"##
+        let row = r##"{"node":"brick","kind":"rigid","mass_kg":0.2,"friction":0.02}"##
+        let sliding = shelf_with("$JAR$brick", "$JARS,$row")
+        assert settled(sliding, path)? == ""
+        let after = kept_things(path)?
+        assert after.len() == 2 && after[0].with.len() == 2 && after[1].with.len() == 2
+        let (w, said) = worn(sliding, path)?
+        let (brick, jar) = (Bounds.of(named(w, "brick").mesh.positions), Bounds.of(named(w, "jar_1__glass").mesh.positions))
+        assert said == "" && brick.lo.x - jar.hi.x < 0.002 && brick.lo.x > jar.center().x
+    }
+}
+
+test "engine: a thing that falls over keeps its pattern, and what finds no ground is told" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("over")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "shelf.rest.glb")
+        let plank = r##",{"id":"plank","shape":{"kind":"box","size":[0.02,0.3,0.1]},"at":[0,0.16,0],"turn":[0,0,12],"material":"oak"}"##
+        let scene = shelf_with(plank, r##"{"node":"plank","kind":"rigid","density":700}"##).replace(r##"{"id":"wool""##, r##"{"id":"oak","recipe":"oak_quartersawn"},{"id":"wool""##)
+        assert settled(scene, path)? == "toppled bodies[0]"
+        let (w, said) = worn(scene, path)?
+        let (p, b) = (named(w, "plank"), Bounds.of(named(w, "plank").mesh.positions))
+        assert said == "" && b.hi.y < 0.021 && b.lo.y > 0.0 && p.metric_uv
+        // The pattern goes along: a metre of it is a metre of the plank, whatever way that lies.
+        for t in 0..p.mesh.indices.len() / 3 {
+            let (i, j) = (p.mesh.indices[3 * t].to_u64(), p.mesh.indices[3 * t + 1].to_u64())
+            let (u, v) = (p.mesh.uvs[i].u - p.mesh.uvs[j].u, p.mesh.uvs[i].v - p.mesh.uvs[j].v)
+            assert std.f32.sqrt(u * u + v * v) < p.mesh.positions[i].sub(p.mesh.positions[j]).length() * 1.0001
+        }
+        // Beside the shelf there is nothing to fall on.
+        let lost = scene.replace("[0,0.16,0]", "[0.8,0.16,0]")
+        assert settled(lost, path)? == "falls bodies[0]"
+        assert worn(lost, path)?.1 == "not_settled bodies[0]"
+    }
+}
+
+test "engine: a thing that begins a little way inside a long board comes out on top of it" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("sunk")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "shelf.rest.glb")
+        // Two cubes a thousandth of a millimetre and a millimetre deep, a tile that is wholly under the top, and
+        // a slab that is deeper in than out.
+        let things = r##",{"id":"cube_a","shape":{"kind":"box","size":[0.06,0.06,0.06]},"at":[-0.3,0.029999,0],"material":"wood"},
+{"id":"cube_b","shape":{"kind":"box","size":[0.06,0.06,0.06]},"at":[-0.1,0.029,0],"material":"wood"},
+{"id":"tile","shape":{"kind":"box","size":[0.06,0.003,0.06]},"at":[0.1,-0.0045,0],"material":"wood"},
+{"id":"slab","shape":{"kind":"box","size":[0.06,0.02,0.06]},"at":[0.3,0.004,0],"material":"wood"}"##
+        let rows = r##"{"node":"cube_*","kind":"rigid","each":true,"mass_kg":0.2},{"node":"tile","kind":"rigid","mass_kg":0.05},{"node":"slab","kind":"rigid","mass_kg":0.1}"##
+        // The solver gets the board without its ends when it is longer than the room around the things, and
+        // all of it when it is not. It has to be the same board to them.
+        // And all of it may stand in a room that is one closed box: what lies deep in that is held by it.
+        let room = r##",{"id":"room","shape":{"kind":"box","size":[3,2.4,3]},"at":[0,0.8,0],"material":"wood"}"##
+        for (long, around) in [("1", ""), ("6", ""), ("60", ""), ("1", room.clone()), ("6", room.clone())] {
+            let scene = shelf_with("${things}${around}", rows).replace("[1,0.05,0.4]", "[$long,0.05,0.4]")
+            assert settled(scene, path)? == ""
+            let (w, said) = worn(scene, path)?
+            assert said == ""
+            for (id, x) in [("cube_a", -0.3f32), ("cube_b", -0.1), ("tile", 0.1), ("slab", 0.3)] {
+                let b = Bounds.of(named(w, id).mesh.positions)
+                assert b.lo.y > 0.0 && b.lo.y < 0.0005
+                assert std.f32.abs(b.center().x - x) < 0.0005 && std.f32.abs(b.center().z) < 0.0005
+            }
+        }
+    }
+}
+
+test "engine: each mistake in a body has its own code" {
+    for (row, code) in [
+        (r##"{"node":"mat","kind":"liquid"}"##, "unknown_kind bodies[0].kind")
+        (r##"{"node":"mat","kind":"rigid"}"##, "no_mass bodies[0]")
+        (r##"{"node":"","kind":"rigid","mass_kg":1}"##, "bad_value bodies[0].node")
+        (r##"{"node":"mat","kind":"rigid","mass_kg":-1}"##, "bad_value bodies[0].mass_kg")
+        (r##"{"node":"mat","kind":"rigid","mass_kg":1,"density":500}"##, "bad_value bodies[0].density")
+        (r##"{"node":"mat","kind":"rigid","mass_kg":1,"friction":3}"##, "bad_value bodies[0].friction")
+        (r##"{"node":"mat","kind":"rigid","mass_kg":1,"depth_mm":3}"##, "bad_value bodies[0]")
+        (r##"{"node":"mat","kind":"soft","half_kpa":3}"##, "bad_value bodies[0].depth_mm")
+        (r##"{"node":"mat","kind":"soft","depth_mm":3}"##, "bad_value bodies[0].half_kpa")
+        (r##"{"node":"mat","kind":"soft","depth_mm":3,"half_kpa":3,"spread_mm":-1}"##, "bad_value bodies[0].spread_mm")
+    ] {
+        let r = Report.new("check")
+        let .Some(d) = SceneDoc.parse(shelf_with(MAT, row), mut r) else { assert false; return }
+        d.check(mut r)
+        assert codes(r) == code
+    }
+    provide { bloodshot.FilmHost } {
+        // A row that names nothing is worth a word, and one that names something with holes and a density too.
+        let (d, w) = opened(shelf_with(MAT, r##"{"node":"rug","kind":"soft","depth_mm":3,"half_kpa":3}"##))?
+        let r = Report.new("check")
+        assert w.lumps(d, mut r).len() == 0 && codes(r) == "unused_body bodies[0]"
+    }
+}

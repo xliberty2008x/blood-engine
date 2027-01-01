@@ -1,0 +1,106 @@
+namespace bodies
+
+fn thing(a: contact.V, b: contact.V) -> Thing { let (positions, indices) = box(a, b); Thing { positions, indices } }
+
+/// A ball around a point, made of rings.
+fn ball(at: contact.V, radius: f64, rings: u64) -> Thing {
+    let (p, t): (Vec<f32>, Vec<u32>) = ([], [])
+    let n = rings * 2
+    for i in 0..rings + 1 {
+        let a = i.to_f64() / rings.to_f64() * std.f64.PI
+        for k in 0..n {
+            let b = k.to_f64() / n.to_f64() * 2.0 * std.f64.PI
+            // The ends are one point each.
+            let r = if i == 0 || i == rings { 0.0 } else { radius * std.f64.sin(a) }
+            for x in [at.x + r * std.f64.cos(b), at.y - radius * std.f64.cos(a), at.z + r * std.f64.sin(b)] { p.push(x.to_f32()) }
+        }
+    }
+    for i in 0..rings { for k in 0..n {
+        let (a, b, c, d) = (i * n + k, i * n + (k + 1) % n, (i + 1) * n + k, (i + 1) * n + (k + 1) % n)
+        for q in [a, c, b, b, c, d] { t.push(q.to_u32()) }
+    } }
+    Thing { positions: p, indices: t }
+}
+/// Several things that move as one.
+fn joined(parts: [Thing], mass: f64) -> Thing {
+    let (positions, indices): (Vec<f32>, Vec<u32>) = ([], [])
+    for t in parts {
+        let from = (positions.len() / 3).to_u32()
+        for x in t.positions { positions.push(x) }
+        for k in t.indices { indices.push(from + k) }
+    }
+    Thing { positions, indices, mass }
+}
+
+/// How many faces the skin of a thing has now.
+fn Rest.cells(r: Rest, i: u64) -> u64 { if r.things[i].skin is .Some(s) { s.faces.len() } else { 0 } }
+
+/// How deep a load comes into a layer on the floor whose top is at 0, in metres.
+priv fn sunk(load: Thing, depth: f64, half: f64) -> (f64, Rest) fails { collide.Problem } {
+    let layer = thing(contact.vec(-0.5, -depth - 0.01, -0.5), contact.vec(0.5, 0.0, 0.5))
+    layer.soft = .Some(Layer { depth, half })
+    let r = settle([layer, load.clone()], 4.0)?
+    (-r.things[1].place.at.y, r)
+}
+
+test "bodies: flat loads and balls sink into a layer as deep as the pressure under them says" {
+    // 5 kg on 3 x 3 cm, 20 kg on 30 x 30 cm, a ball of 0.5 kg and 5 cm, one of 1 kg and 6 cm.
+    let block = thing(contact.vec(-0.015, 0.0, -0.015), contact.vec(0.015, 0.04, 0.015))
+    block.mass = 5.0
+    let board = thing(contact.vec(-0.15, 0.0, -0.15), contact.vec(0.15, 0.04, 0.15))
+    board.mass = 20.0
+    let small = ball(contact.vec(0.0, 0.05, 0.0), 0.05, 48)
+    small.mass = 0.5
+    let large = ball(contact.vec(0.0, 0.06, 0.0), 0.06, 48)
+    large.mass = 1.0
+    for (load, depth, half, want) in [(block, 0.01f64, 20000.0f64, 0.00732f64), (board, 0.06, 1500.0, 0.03554), (small, 0.02, 1000.0, 0.01618), (large, 0.03, 2000.0, 0.02065)] {
+        let t = std.perf.now_ns()
+        let (d, r) = sunk(load, depth, half)?
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("${d * 1000.0} mm of ${want * 1000.0}, ${r.steps} steps, drift ${r.drift}, ${r.cells(0)} faces, ${(std.perf.now_ns() - t) / 1000000} ms") }
+        assert near(d, want, want * 0.02)
+    }
+}
+
+test "bodies: four legs with a load at one side stand deeper there, and carry the weight together" {
+    let parts: Vec<Thing> = [thing(contact.vec(-0.25, 0.4, -0.25), contact.vec(0.25, 0.42, 0.25))]
+    for (x, z) in [(-0.23f64, -0.23f64), (0.23, -0.23), (-0.23, 0.23), (0.23, 0.23)] { parts.push(thing(contact.vec(x - 0.02, 0.001, z - 0.02), contact.vec(x + 0.02, 0.4, z + 0.02))) }
+    // The load stands on the seat, nearer to +x.
+    parts.push(thing(contact.vec(0.1, 0.42, -0.1), contact.vec(0.2, 0.5, 0.1)))
+    let stool = joined(parts, 12.0)
+    let layer = thing(contact.vec(-0.6, -0.02, -0.6), contact.vec(0.6, 0.0, 0.6))
+    layer.soft = .Some(Layer { depth: 0.012, half: 20000.0 })
+    let t = std.perf.now_ns()
+    let r = settle([layer, stool], 4.0)?
+    let p = r.things[1].place
+    let force = 0.0f64
+    let deep: Vec<f64> = []
+    for (x, z) in [(-0.23f64, -0.23f64), (0.23, -0.23), (-0.23, 0.23), (0.23, 0.23)] { deep.push(-p.put(contact.vec(x, 0.001, z)).y) }
+    let l = Layer { depth: 0.012, half: 20000.0 }
+    for d in deep { force += l.press(d).0 * 0.0016 }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("deep $deep force $force of ${12.0 * FALL}, ${r.steps} steps, drift ${r.drift}, ${r.cells(0)} faces, ${(std.perf.now_ns() - t) / 1000000} ms") }
+    assert near(deep[0], deep[2], 0.00002) && near(deep[1], deep[3], 0.00002) && deep[1] > deep[0] + 0.0005
+    assert near(force, 12.0 * FALL, 12.0 * FALL * 0.01)
+}
+
+test "bodies: a thing with three casters on a rug and two on the floor finds its height and its tilt" {
+    let parts: Vec<Thing> = [thing(contact.vec(-0.2, 0.3, -0.2), contact.vec(0.2, 0.34, 0.2)), thing(contact.vec(-0.03, 0.06, -0.03), contact.vec(0.03, 0.3, 0.03))]
+    let feet: Vec<contact.V> = []
+    for i in 0u64..5 {
+        let a = i.to_f64() * 2.0 * std.f64.PI / 5.0
+        let at = contact.vec(0.25 * std.f64.cos(a), 0.028, 0.25 * std.f64.sin(a))
+        feet.push(at)
+        parts.push(ball(at, 0.028, 24))
+    }
+    let chair = joined(parts, 9.25)
+    // The rug is 13 mm thick, 9 mm of it yield. It ends between the casters.
+    let floor = thing(contact.vec(-2.0, -0.1, -2.0), contact.vec(2.0, -0.013, 2.0))
+    let rug = thing(contact.vec(-0.1, -0.013, -1.0), contact.vec(1.0, 0.0, 1.0))
+    rug.soft = .Some(Layer { depth: 0.009, half: 22000.0 })
+    let t = std.perf.now_ns()
+    let r = settle([floor, rug, chair], 6.0)?
+    let p = r.things[2].place
+    let low: Vec<f64> = []
+    for f in feet { low.push(p.put(f).y - 0.028) }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("low $low, ${r.steps} steps, drift ${r.drift}, tilt ${std.f64.acos(p.y.y) * 57.3}, ${r.cells(1)} faces, ${(std.perf.now_ns() - t) / 1000000} ms") }
+    assert r.drift < 0.0005
+}

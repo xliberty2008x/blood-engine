@@ -13,7 +13,7 @@ priv const NAPKIN: str = r##"{"id":"napkin","material":"linen","size":[0.3,0.3],
 priv const RUNNER: str = r##"{"id":"runner","material":"wood","size":[0.1,0.4],"fabric":"terry","at":[0,0.33,0],"cell_mm":25}"##
 
 /// The scene and its world, as every command begins with them.
-priv fn opened(text: str) -> (SceneDoc, World) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+fn opened(text: str) -> (SceneDoc, World) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     let r = Report.new("test")
     let .Some(d) = SceneDoc.parse(text, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: "the test scene does not parse: ${codes(r)}" } }
     d.check(mut r)
@@ -22,14 +22,14 @@ priv fn opened(text: str) -> (SceneDoc, World) needs { std.sys.Fs } fails { bloo
     (d, w)
 }
 
-priv fn codes(r: Report) -> str {
+fn codes(r: Report) -> str {
     let out: Vec<str> = []
     for f in r.findings { out.push("${f.code} ${f.at}") }
     std.text.join(out, ", ")
 }
 
 /// What `settle` says about a scene.
-priv fn settled(text: str, path: str) -> str
+fn settled(text: str, path: str) -> str
 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { bloodshot.Error, std.sys.IoError } {
     let (d, w) = opened(text)?
     let r = Report.new("settle")
@@ -38,7 +38,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { bloodshot.Error, st
 }
 
 /// What the other commands say when they lay the cloths of a scene, and the world after that.
-priv fn worn(text: str, path: str) -> (World, str) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+fn worn(text: str, path: str) -> (World, str) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     let (d, w) = opened(text)?
     let r = Report.new("render")
     w.lay(d, path, mut r)
@@ -47,7 +47,8 @@ priv fn worn(text: str, path: str) -> (World, str) needs { std.sys.Fs } fails { 
 
 priv fn rests(path: str) -> Vec<Rested> needs { std.sys.Fs } fails { std.sys.IoError } {
     let data = std.sys.Fs.read(path)?
-    read_rest(data) catch { NoRest { .. } => [] }
+    let (cloths, _) = read_rest(data) catch { NoRest { .. } => return [] }
+    cloths
 }
 
 test "engine: a cloth is laid once and lies there until something that matters to it changes" {
@@ -77,6 +78,11 @@ test "engine: a cloth is laid once and lies there until something that matters t
         std.sys.Fs.remove(path)?
         assert settled(scene, path)? == ""
         assert std.sys.Fs.read(path)? == first
+        // A torn one from an older file is not taken, though nothing of the scene has changed.
+        let torn = Rested { stretch: 0.5, ..rests(path)?[0].clone() }
+        std.sys.Fs.write(path, write_rest([torn], []))?
+        assert worn(scene, path)?.1 == "not_settled cloths[0]"
+        std.sys.Fs.write(path, first)?
 
         // Looks, lamps, cameras and what doesn't stand right beside it don't bend a cloth.
         for (from, to) in [(r##""material":"linen","size""##, r##""material":"wood","color":"#ff0000","size""##), ("\"power\":30", "\"power\":50"), ("[0.6,0.6,0.8]", "[0.7,0.6,0.8]"), ("\"at\":[3,0.1,0]", "\"at\":[0.35,0.1,0]")] {
@@ -155,6 +161,11 @@ test "engine: a cloth that did not come to rest is in nobody's way, and the mess
         assert codes(r) == "falls cloths[0], restless cloths[1]"
         assert r.findings[0].message.contains("50.0 % too long at [0.1, 0.3, 0.0] beside block")
         assert r.findings[1].message.contains("7.1 mm/s at [1.0, 0.5, 0.0];")
+        // It may stand still and yet be torn between things. Then nobody takes it either.
+        let torn = Rested { stretch: 0.5, tight_at: contact.vec(0.104, 0.3, 0.0), ..square_at("napkin", 0.0, 0.31, 0.0) }
+        let r = Report.new("settle")
+        w.judge(plans, [.Some(torn), .None], 0, mut r)
+        assert codes(r) == "overstretched cloths[0]" && !r.ok
     }
 }
 

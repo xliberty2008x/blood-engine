@@ -15,11 +15,36 @@ pub struct SceneDoc {
     pub materials: Vec<MaterialDoc> = []
     pub bind: Vec<BindDoc> = []
     pub objects: Vec<ObjectDoc> = []
+    pub bodies: Vec<BodyDoc> = []
     pub cloths: Vec<ClothDoc> = []
     pub lights: Vec<LightDoc> = []
     pub cameras: Vec<CameraDoc> = []
     pub render: RenderDoc = RenderDoc {}
     pub roblox: RobloxDoc = RobloxDoc {}
+}
+
+/// What weighs something or yields. The first row that matches a part describes it, as in `bind`, and a part
+/// that none matches stays where it is.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct BodyDoc {
+    /// The name of a part, an object or a node, with `*` for any run of characters.
+    pub node: str
+    /// `fixed` stays where it is, `rigid` moves as a whole, `soft` yields at its surface.
+    pub kind: str = "fixed"
+    /// Each thing on its own: parts whose names are the same up to `__` are one thing. Without it all that the
+    /// row matches is one thing.
+    pub each: bool = false
+    /// What a thing weighs, or what a cubic metre of it does. Something soft without either stays in its place.
+    pub mass_kg: Option<f64>
+    pub density: Option<f64>
+    /// From 0 to 2. Two things rub on each other with the root of both numbers.
+    pub friction: f64 = 0.5
+    /// Only for something soft: how far it can yield, the pressure that presses it to half of that, and how far
+    /// beside a support a tight cover hands the dent on. At 0 it yields only under the support.
+    pub depth_mm: f64 = 0.0
+    pub half_kpa: f64 = 0.0
+    pub spread_mm: f64 = 0.0
 }
 
 /// Finished geometry from another tool. Node names decide the material through `bind`.

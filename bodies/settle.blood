@@ -1,0 +1,161 @@
+/// Heavy things find the place where they come to rest: on what doesn't yield, and in what does.
+namespace bodies
+
+/// Another number when the same things come to rest in other places than before. Who keeps places knows by it
+/// which of them are out of date.
+pub const VERSION: u64 = 3
+
+@derive(Show)
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+/// A thing as it was modelled, in metres of the world. Triangles that hang together or not: it moves as one.
+pub struct Thing {
+    pub positions: Vec<f32>
+    pub indices: Vec<u32>
+    /// In kilograms. A thing without a mass stays where it is.
+    pub mass: f64 = 0.0
+    /// How rough it is. Two things rub on each other with the root of both numbers.
+    pub friction: f64 = 0.5
+    /// It yields at its surface.
+    pub soft: Option<Layer> = .None
+    /// For triangles that were cut out of something larger: where the outside of each is, as `contact.sides`
+    /// found it on the whole thing. Without it, what is not closed as it is here has no inside.
+    pub outside: Vec<f32> = []
+}
+
+/// Where a thing has come to rest.
+pub struct Rested {
+    /// A point p of the model is at `place.put(p)` now.
+    pub place: contact.Place
+    /// Its skin, if something presses on it.
+    pub skin: Option<Dented> = .None
+    /// How fast its fastest point still went at the end, in m/s.
+    pub drift: f64 = 0.0
+    /// How deep its deepest dent is, in metres.
+    pub deep: f64 = 0.0
+}
+
+/// The skin of something soft with its dents, in the frame of the model.
+pub struct Dented {
+    pub points: Vec<contact.V>
+    pub faces: Vec<[u32; 3]>
+    /// Which triangle of the thing each face is a part of.
+    pub from: Vec<u32>
+    /// Faces with the same number go on into each other without an edge.
+    pub sheet: Vec<u32>
+    /// The same points before anything pressed on them.
+    pub before: Vec<contact.V>
+}
+
+pub struct Rest {
+    pub things: Vec<Rested>
+    /// The fastest point at the end, in m/s, and how many steps it took.
+    pub drift: f64
+    pub steps: u64
+    /// Pairs of things that are modelled so deep in each other that they found no way out.
+    pub jammed: Vec<(u64, u64)>
+}
+
+const STEP: f64 = 0.001
+/// Everything has come to rest when no point is faster than this, in m/s, for so many steps.
+const CALM: f64 = 0.0002
+const QUIET: u64 = 60
+/// A dent begins at this depth, in metres.
+const SEEN: f64 = 0.000001
+
+/// The things as the solver has them, each in a frame that begins at its middle.
+fn yard(things: [Thing]) -> Yard fails { collide.Problem } {
+    let y = Yard {}
+    for t in things {
+        let net = Net.build(t.positions, t.indices)
+        let at = net.middle
+        let own = t.around(at)
+        let wide = 0.0f64
+        for p in net.points { wide = std.f64.max(wide, p.sub(at).long()) }
+        let body = Body { place: contact.Place { at }, wide, grip: t.friction }
+        if t.mass > 0.0 {
+            body.light = 1.0 / t.mass
+            // The moments around its middle, as heavy as it is, and never quite without a width.
+            let (m, k) = (net.moments, t.mass / net.room)
+            let part = Six { xx: (m.xx - net.room * at.x * at.x) * k, yy: (m.yy - net.room * at.y * at.y) * k, zz: (m.zz - net.room * at.z * at.z) * k, xy: (m.xy - net.room * at.x * at.y) * k, yz: (m.yz - net.room * at.y * at.z) * k, zx: (m.zx - net.room * at.z * at.x) * k }
+            let least = t.mass * 0.000001
+            let turn = Six { xx: part.yy + part.zz + least, yy: part.zz + part.xx + least, zz: part.xx + part.yy + least, xy: -part.xy, yz: -part.yz, zx: -part.zx }
+            body.own = turn.undo()
+        }
+        y.shapes.push(contact.Shape.cut(own, t.indices, t.outside)?)
+        if t.soft is .Some(layer) {
+            for i in 0..net.points.len() { net.points[i] = net.points[i].sub(at) }
+            y.skins.push(Skin { layer, base: net })
+            body.skin = y.skins.len().to_u32()
+        }
+        y.bodies.push(body)
+        y.shells.push(.None)
+    }
+    y
+}
+
+/// The points of a thing in a frame that begins at a place.
+fn Thing.around(t: Thing, at: contact.V) -> Vec<f32> {
+    let own: Vec<f32> = Vec.with_capacity(t.positions.len())
+    for i in 0..t.positions.len() { own.push((t.positions[i].to_f64() - (if i % 3 == 0 { at.x } else if i % 3 == 1 { at.y } else { at.z })).to_f32()) }
+    own
+}
+
+pub fn settle(things: [Thing], seconds: f64) -> Rest fails { collide.Problem } {
+    let y = yard(things)?
+    let middles: Vec<contact.V> = []
+    for b in y.bodies { middles.push(b.place.at) }
+    y.free(things, middles)?
+    let (calm, steps, drift) = (0u64, 0u64, 0.0f64)
+    let last = (seconds / STEP).to_u64()
+    y.look(true, false)
+    let sure = false
+    while steps < last {
+        y.step(STEP, 6)
+        steps += 1
+        drift = 0.0
+        for b in y.bodies { if b.light > 0.0 { drift = std.f64.max(drift, b.quick()) } }
+        calm = if drift < CALM { calm + 1 } else { 0 }
+        if calm >= QUIET {
+            if sure { break }
+            // It has to hold as well when everything is looked at anew.
+            sure = true
+            calm = 0
+            y.look(true, true)
+            continue
+        }
+        y.look(false, sure)
+    }
+    let out: Vec<Rested> = []
+    for i in 0..y.bodies.len() {
+        let b = y.bodies[i]
+        let place = b.place
+        place.at = place.at.sub(place.turn(middles[i]))
+        let (skin, deep): (Option<Dented>, f64) = (.None, 0.0)
+        if b.skin > 0 {
+            let s = y.skins[(b.skin - 1).to_u64()]
+            for d in s.deep { deep = std.f64.max(deep, d) }
+            // An imprint that nobody could see is none, so a skin without a load keeps its bytes.
+            if deep < SEEN { deep = 0.0 } else { skin = .Some(s.dented(middles[i])) }
+        }
+        out.push(Rested { place, skin, drift: if b.light > 0.0 { b.quick() } else { 0.0 }, deep })
+    }
+    Rest { things: out, drift, steps, jammed: y.jammed.clone() }
+}
+
+/// The skin as it is pressed in now, moved by `at`.
+priv fn Skin.dented(s: Skin, at: contact.V) -> Dented {
+    let points: Vec<contact.V> = Vec.from_fn(s.net.points.len(), |i| s.net.points[i].add(at))
+    let before = points.clone()
+    for i in 0..s.foot.len() { let k = s.spot[i].to_u64(); points[k] = points[k].sub(s.up[i].mul(s.deep[i])) }
+    Dented { points, faces: s.net.faces.clone(), from: s.net.from.clone(), sheet: s.net.sheet.clone(), before }
+}
+
+/// Not less than the speed of its fastest point, in m/s.
+priv fn Body.quick(b: Body) -> f64 { b.v.add(b.lift).long() + b.w.add(b.tilt).long() * b.wide }
+
+/// How much room a thing takes, in m³, and whether its faces close. What is open is taken for a thin shell.
+pub fn room(positions: [f32], indices: [u32]) -> (f64, bool) {
+    let n = Net.build(positions, indices)
+    (n.room, n.whole)
+}

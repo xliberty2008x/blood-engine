@@ -1,0 +1,24 @@
+namespace bodies
+
+test "bodies: a layer yields by half under its pressure, and never to the end" {
+    let l = Layer { depth: 0.01, half: 20000.0 }
+    assert near(l.press(0.005).0, 20000.0, 0.001) && near(l.press(0.0).0, 0.0, 0.0) && l.press(-0.001).0 == 0.0
+    // 5 kg on 3 x 3 cm.
+    let p = 5.0 * 9.80665 / 0.0009
+    let (d, _) = l.yields(p)
+    assert near(d, 0.00732, 0.00001) && near(l.press(d).0, p, 0.01)
+    for d in [0.001f64, 0.004, 0.0096, 0.0099, 0.02] {
+        let (p, rate) = l.press(d)
+        assert near((l.press(d + 0.0000001).0 - p) / 0.0000001 / rate, 1.0, 0.001) && near(l.yields(p).0, d, 0.0000001)
+    }
+}
+
+test "bodies: two layers share a dent so that both feel the same pressure" {
+    let (a, b) = (Layer { depth: 0.06, half: 1500.0 }, Layer { depth: 0.02, half: 6000.0 })
+    for over in [0.0001f64, 0.01, 0.05, 0.075, 0.0799, 0.09] {
+        let (p, rate, own) = a.against(b, over)
+        assert near(a.press(own).0 / p, 1.0, 0.0001) && near(b.press(over - own).0 / p, 1.0, 0.0001)
+        assert near((a.against(b, over + 0.0000001).0 - p) / 0.0000001 / rate, 1.0, 0.01)
+    }
+    assert a.against(b, 0.0).0 == 0.0
+}

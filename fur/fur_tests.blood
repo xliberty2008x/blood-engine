@@ -264,7 +264,11 @@ test "fur: what cannot grow is named" {
     assert named(Skin {}, Coat { layers: [Layer { share: 0.0 }] }) == "positive layers[0].share"
     assert named(Skin { length: [1.0f32] }, Coat {}) == "count skin.length"
     assert named(Skin { lift: [0.5f32, 0.5, 0.5, 2.0] }, Coat {}) == "range skin.lift"
+    let lost = Vec.from_fn(12, |i| if i == 7 { std.f32.NAN } else { 0.5f32 })
+    assert named(Skin { lie: lost.clone() }, Coat {}) == "number skin.lie"
     let b = plate(0.1, 1)
+    let at = try { let _ = Pelt.grow(b.points, lost, b.faces, Skin {}, Coat {})?; "" } catch { Problem { code, at, .. } => "$code $at" }
+    assert at == "number normals"
     let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { density: 1000.0 })?
     let code = try { let _ = p.strands([0.0f32], [0.0f32], 0, 1)?; "" } catch { Problem { code, .. } => code }
     assert code == "count"

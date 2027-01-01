@@ -132,6 +132,25 @@ priv fn chosen(x: [f32], size: u64, from: [u32]) -> Vec<f32> {
     out
 }
 
+/// The same hair on points that are mixtures of three old ones each.
+fn mixed_hair(h: rigglb.Hair, from: [[u64; 3]], share: [(f32, f32)]) -> rigglb.Hair {
+    rigglb.Hair {
+        length: blended(h.length, 1, from, share), density: blended(h.density, 1, from, share), lift: blended(h.lift, 1, from, share), curl: blended(h.curl, 1, from, share)
+        lie: blended(h.lie, 3, from, share), root: blended(h.root, 3, from, share), tip: blended(h.tip, 3, from, share)
+    }
+}
+priv fn blended(x: [f32], size: u64, from: [[u64; 3]], share: [(f32, f32)]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if x.len() == 0 { return out }
+    for i in 0..from.len() {
+        for k in 0..size {
+            let a = x[size * from[i][0] + k]
+            out.push(a + (x[size * from[i][1] + k] - a) * share[i].0 + (x[size * from[i][2] + k] - a) * share[i].1)
+        }
+    }
+    out
+}
+
 /// One colour for each hair: the given one, or what the points of the surface have where the hair grows.
 priv fn dyed(given: Option<str>, pelt: fur.Pelt, own: [f32]) -> Vec<f32> {
     if given is .Some(text) && color(text) is .Some(c) {
