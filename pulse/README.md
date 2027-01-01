@@ -4,7 +4,7 @@
 
 ## Як підключити
 
-Для виклику з Blood додай `Dep { name: "pulse" }` і використовуй `pulse.clock` та `pulse.envelope`. Для C ті самі обчислення експортуються під назвами `pulse_clock` і `pulse_envelope`. З теки пакета з Blood 0.0.23 можна виконати
+Для виклику з Blood додай `Dep { name: "pulse" }` і використовуй `pulse.clock` та `pulse.envelope`. Для C ті самі обчислення експортуються під назвами `pulse_clock` і `pulse_envelope`. З теки пакета з Blood можна виконати
 
 ```sh
 blood check

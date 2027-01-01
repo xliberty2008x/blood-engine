@@ -1,6 +1,6 @@
 # Еталон світла на CPU
 
-Пакет [#41](https://github.com/xliberty2008x/blood-engine/issues/41) обчислює лінійну яскравість уздовж заданих променів. Для перевірки потрібен лише [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) з його штатним компілятором C.
+Пакет [#41](https://github.com/xliberty2008x/blood-engine/issues/41) обчислює лінійну яскравість уздовж заданих променів. Для перевірки потрібен лише [Blood](https://github.com/anomalyco/blood) з його штатним компілятором C.
 
 ```sh
 cd reference

@@ -53,6 +53,7 @@ done
 blood_test blood-engine/engine/scene_tests.blood -k "no test has this name" > /dev/null 2>&1
 
 part guard sh -c 'python3 "$0/scripts/guard.py" && python3 "$0/tests/guard_test.py"' "$REPO"
+part blood-skill "$REPO/scripts/blood-skill.sh" --check
 part packages python3 "$REPO/tests/packages_test.py"
 while IFS= read -r file; do
   name="${file#blood-engine/}"

@@ -1,6 +1,6 @@
 # Тканина
 
-Пакет для [#32](https://github.com/xliberty2008x/blood-engine/issues/32), Blood 0.0.23, стоїть на `contact` і `collide`. Рахує, як тканина падає, висить на карнизі, лягає на речі й на саму себе, доки не зупиниться.
+Пакет для [#32](https://github.com/xliberty2008x/blood-engine/issues/32), стоїть на `contact` і `collide`. Рахує, як тканина падає, висить на карнизі, лягає на речі й на саму себе, доки не зупиниться.
 
 ```blood
 let ground = contact.Shape.build(positions, indices)?        // те, на що вона лягає

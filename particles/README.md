@@ -46,7 +46,7 @@ let problem = state.step(1.0 / 60.0, mut frame)
 
 ## Перевірка
 
-У цій теці з [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
+У цій теці з [Blood](https://github.com/anomalyco/blood)
 запусти `blood check`, `blood test` і `blood test --release`.
 Тести звіряють контрольні числа з #42, геометрію удару, межі часу, помилки
 та біти кожного елемента вихідних масивів після відновлення.

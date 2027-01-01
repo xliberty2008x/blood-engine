@@ -10,7 +10,7 @@ source "$here/../../scripts/env.sh"
 engine_toolchain
 cp -R "$here/snow" "$REPO/sand" "$REPO/meshframe" "$here/scene.json" "$out/"
 cd "$out"
-echo 'Workspace { toolchain: "0.0.23", members: ["snow", "sand", "meshframe"] }' > workspace.blood
+echo 'Workspace { members: ["snow", "sand", "meshframe"] }' > workspace.blood
 "$BLOOD" build snow.main --release -o pack
 ./pack
 "$ENGINE_BIN" check scene.json

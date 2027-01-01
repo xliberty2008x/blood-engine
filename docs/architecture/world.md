@@ -49,7 +49,7 @@ flowchart LR
 
 ## Шлях на телефон
 
-`live/` уже малює через wgpu-native на Linux і macOS. Для закріпленої версії є [готові збірки для iOS та Android](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1), а Blood 0.0.23 [збирає бібліотеки](https://github.com/anomalyco/blood/blob/v0.0.23/docs/targets.md) для обох систем. Разом ми їх на телефоні не запускали.
+`live/` уже малює через wgpu-native на Linux і macOS. Для закріпленої версії є [готові збірки для iOS та Android](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1), а Blood [збирає бібліотеки](https://github.com/anomalyco/blood/blob/v0.0.30/docs/targets.md) для обох систем. Разом ми їх на телефоні не запускали.
 
 | Вихід | Для чого |
 | --- | --- |

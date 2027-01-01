@@ -77,7 +77,7 @@ test "engine: a package holds the scene and repeats byte for byte" {
         defer { std.sys.Fs.remove_tree(dir) ?? () }
         let (d, w) = shelf(dir)?
         let r = judged(w, w, d, dir)?
-        for f in r.findings { dbg(f.message) }
+        for f in r.findings { dbg(f.message.clone()) }
         assert r.ok
         let a = Report.new("export")
         let b = Report.new("export")

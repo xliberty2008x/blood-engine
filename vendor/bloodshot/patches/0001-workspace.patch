@@ -1,9 +1,9 @@
 diff --git a/workspace.blood b/workspace.blood
-index f53f423..b3f8f4f 100644
+index a5a5ade..783d195 100644
 --- a/workspace.blood
 +++ b/workspace.blood
-@@ -20,5 +20,6 @@ Workspace {
-         "pkg/motion",
+@@ -24,5 +24,6 @@ Workspace {
+         "pkg/xml",
          "src",
          "tools",
 +        "blood-engine/*",
