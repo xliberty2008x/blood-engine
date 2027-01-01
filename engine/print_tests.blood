@@ -383,14 +383,14 @@ test "engine: a picture stays where it is on a mat that a weight presses in, and
         let (d, w) = opened(scene.replace("FUR", ",\"fur\":{\"length_mm\":4,\"per_cm2\":5}"))?
         let r = Report.new("render")
         w.grow(d, 1.0, mut r)
-        let (hair, paint, _) = w.hides[0].body(w)?
-        let (step, seen) = (hair.positions.len() / w.hides[0].pelt.count(), 0u64)
+        let (hair, _) = w.hides[0].whole(w)?
+        let (step, side, seen) = (w.hides[0].step(), w.hides[0].dyed(), 0u64)
         for i in 0..w.hides[0].pelt.count() {
             let p = hair.positions[step * i]
             if p.y < -0.0002 || std.f32.abs(p.x) < 0.01 || std.f32.abs(p.z) < 0.01 || std.f32.abs(p.x) > 0.14 || std.f32.abs(p.z) > 0.14 { continue }
             let k = (if p.x < 0.0 { 0u64 } else { 1u64 }) + if p.z < 0.0 { 0u64 } else { 2u64 }
             let want = bloodshot.V3.srgb(FOUR[k][0], FOUR[k][1], FOUR[k][2])
-            for j in [step * i, step * i + step - 1] { assert paint[j].tint.sub(want).length() < 0.01 }
+            for j in [step * i, step * i + step - 1] { assert w.hides[0].told(side, hair.uvs[j]).sub(want).length() < 0.01 }
             seen += 1
         }
         assert seen > 3000

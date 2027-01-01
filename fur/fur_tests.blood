@@ -221,9 +221,10 @@ test "fur: a hair becomes a body with three sides that looks outward" {
     let b = plate(0.05, 2)
     let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { density: 40000.0, layers: [Layer { thick: 0.0002, ..EVEN }], curl: 0.0005, waves: 2.0 })?
     let x = p.strands(b.points, b.normals, 0, p.count())?
-    let t = tubes(x, p.knots)
-    assert t.points.len() == 9 * p.count() * p.knots && t.uvs.len() == 6 * p.count() * p.knots
-    assert t.faces.len() == 18 * p.count() * (p.knots - 1)
+    let t = tubes(x, p.knots, [], [], 0, p.count())
+    let step = 3 * p.knots - 1
+    assert t.hair.len() == step * p.count() && t.points.len() == 3 * t.hair.len() && t.uvs.len() == 2 * t.hair.len()
+    assert t.faces.len() == (18 * p.knots - 27) * p.count()
     for f in 0..t.faces.len() / 3 {
         let q: [u64; 3] = [t.faces[3 * f].to_u64(), t.faces[3 * f + 1].to_u64(), t.faces[3 * f + 2].to_u64()]
         let (a, c, d) = (spot(t.points, q[0]), spot(t.points, q[1]), spot(t.points, q[2]))
@@ -233,12 +234,59 @@ test "fur: a hair becomes a body with three sides that looks outward" {
         let (u, v) = ([t.uvs[2 * q[0]], t.uvs[2 * q[1]], t.uvs[2 * q[2]]], [t.uvs[2 * q[0] + 1], t.uvs[2 * q[1] + 1], t.uvs[2 * q[2] + 1]])
         assert (u[0] == u[1] || u[1] == u[2] || u[0] == u[2]) && (v[0] == v[1] || v[1] == v[2] || v[0] == v[2])
     }
-    // As thick as asked at the root and a twentieth of that at the tip.
-    for (j, wide) in [(0u64, 0.0001f64), (p.knots - 1, 0.000005)] {
-        let ring = 3 * j
-        let middle = spot(t.points, ring).add(spot(t.points, ring + 1)).add(spot(t.points, ring + 2)).mul(1.0 / 3.0)
-        for k in 0u64..3 { assert std.f64.abs(spot(t.points, ring + k).sub(middle).long() - wide) < 0.0000002 }
+    // As thick as asked at the root, and the two points of the tip are where the hair ends.
+    let root = spot(t.points, 0).add(spot(t.points, 1)).add(spot(t.points, 2)).mul(1.0 / 3.0)
+    for k in 0u64..3 { assert std.f64.abs(spot(t.points, k).sub(root).long() - 0.0001) < 0.0000006 }
+    for k in [step - 2, step - 1] { assert spot(t.points, k).sub(at_knot(x, p.knots, 0, p.knots - 1)).long() < 0.0000001 }
+    // In lots they are the same.
+    let some = tubes(x, p.knots, [], [], 7, 9)
+    assert some.hair.len() == 2 * step && some.hair[0] == 7u32 && some.hair[step] == 8u32
+    for i in 0..3 * some.hair.len() { assert some.points[i] == t.points[21 * step + i] && some.normals[i] == t.normals[21 * step + i] }
+}
+
+test "fur: points that nobody would miss are not drawn, and the hair covers as much" {
+    let b = plate(0.05, 2)
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { density: 40000.0, layers: [Layer { thick: 0.00008, ..EVEN }], curl: 0.0008, waves: 2.0 })?
+    let x = p.strands(b.points, b.normals, 0, p.count())?
+    let all = tubes(x, p.knots, [], [], 0, p.count()).hair.len()
+    let before = all + 1
+    for fine in [0.0001f64, 0.0003, 0.001, 0.1] {
+        let t = tubes(x, p.knots, [], Vec.filled(p.count(), fine.to_f32()), 0, p.count())
+        assert t.hair.len() < before
+        before = t.hair.len()
+        let at = 0u64
+        for h in 0..p.count() {
+            // The middle of each ring and how wide it is there. The tip is a ring of two without width.
+            let (line, wide): (Vec<contact.V>, Vec<f64>) = ([], [])
+            let end = at
+            while end < t.hair.len() && t.hair[end].to_u64() == h { end += 1 }
+            while at + 2 < end {
+                let middle = spot(t.points, at).add(spot(t.points, at + 1)).add(spot(t.points, at + 2)).mul(1.0 / 3.0)
+                line.push(middle)
+                wide.push(spot(t.points, at).sub(middle).long())
+                at += 3
+            }
+            line.push(spot(t.points, at))
+            wide.push(0.0)
+            at = end
+            let (drawn, whole) = (0.0f64, 0.0f64)
+            for i in 1..line.len() { drawn += 0.5 * (wide[i - 1] + wide[i]) * line[i].sub(line[i - 1]).long() }
+            for j in 1..p.knots { whole += 0.5 * (x[4 * (p.knots * h + j) + 3] + x[4 * (p.knots * h + j) - 1]).to_f64() * at_knot(x, p.knots, h, j).sub(at_knot(x, p.knots, h, j - 1)).long() }
+            assert std.f64.abs(drawn / whole - 1.0) < 0.002
+            // Each place where the hair was is near the line that is drawn.
+            for j in 0..p.knots {
+                let (q, near) = (at_knot(x, p.knots, h, j), 1.0f64)
+                for i in 1..line.len() {
+                    let along = line[i].sub(line[i - 1])
+                    let far = std.num.clamp(q.sub(line[i - 1]).dot(along) / along.dot(along), 0.0, 1.0)
+                    near = std.f64.min(near, q.sub(line[i - 1].add(along.mul(far))).long())
+                }
+                assert near < fine + 0.0000002
+            }
+        }
     }
+    // From very far away a hair is one cone.
+    assert before == 5 * p.count() && all > 6 * before
 }
 
 test "fur: each kind of hair gets its share" {

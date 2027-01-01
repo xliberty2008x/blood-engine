@@ -88,7 +88,7 @@ priv fn across(seed: u64, i: u64, k: u64) -> (f64, f64) {
     (far * std.f64.cos(round), far * std.f64.sin(round))
 }
 /// Where curve `c` ends in the list of points.
-priv fn Curves.end(c: Curves, k: u64) -> u64 { if k + 1 < c.first.len() { c.first[k + 1].to_u64() } else { c.points.len() } }
+fn Curves.end(c: Curves, k: u64) -> u64 { if k + 1 < c.first.len() { c.first[k + 1].to_u64() } else { c.points.len() } }
 
 /// A curve as it lies now: its points, how it goes on at each, a direction across it, the width of its
 /// tuft, and how far along the curve each point is.

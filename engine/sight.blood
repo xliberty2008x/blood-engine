@@ -102,11 +102,7 @@ pub fn World.check_sight(w: World, d: SceneDoc, mut r: Report) {
         if !(far > 0.0) { r.error("camera_blind", "cameras[$i]", "camera ${c.id} looks at its own place"); continue }
         // Something this near and this wide is an obstacle, not the subject.
         let reach = far * 0.1
-        let forward = lens.target.sub(lens.eye).unit()
-        let level = level_right(forward)
-        let lean = lens.roll_deg * std.f32.PI / 180.0
-        let right = level.mul(std.f32.cos(lean)).sub(level.cross(forward).mul(std.f32.sin(lean)))
-        let up = right.cross(forward)
+        let (forward, right, up) = axes(lens)
         let half = std.f32.tan(lens.fov_y_deg * std.f32.PI / 360.0)
         let rays: Vec<Probe> = []
         for y in 0u64..9 {

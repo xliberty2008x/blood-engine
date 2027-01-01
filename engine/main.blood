@@ -184,13 +184,17 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
 priv fn render_all(a: Args, doc: SceneDoc, world: World, mut r: Report)
 needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error, std.sys.IoError } {
     std.sys.Fs.make_dir_all(a.out)?
-    let samples = if a.samples > 0 { a.samples } else { doc.render.samples }
-    let seen = false
-    for c in doc.cameras {
-        if a.camera.len() > 0 && a.camera != c.id { continue }
-        seen = true
+    let chosen: Vec<CameraDoc> = []
+    for c in doc.cameras { if a.camera.len() == 0 || a.camera == c.id { chosen.push(c.clone()) } }
+    if chosen.len() == 0 { r.error("unknown_camera", "--camera", "no camera ${a.camera}"); return }
+    let opt = FrameOptions { samples: if a.samples > 0 { a.samples } else { doc.render.samples } }
+    let stage = Stage.new(world, doc, opt)?
+    for i in 0..chosen.len() {
+        let c = chosen[i]
+        if i > 0 { stage.let_go(world, c, HEAVY)? }
         let path = std.path.join(a.out, "${c.id}.png")
-        world.render(doc, c, FrameOptions { samples }, path)?
+        stage.shoot(world, doc, c, path)?
+        stage.tell(c.id, mut r)
         let img = bloodshot.load_rgb_image(path)?
         let s = frame_stats(img.rgb)
         r.at_least("${c.id}.mean_luma", s.mean, 0.02)
@@ -198,10 +202,11 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error, std
         r.at_most("${c.id}.crushed_share", s.crushed, 0.35)
         if a.noise {
             let again = std.path.join(a.out, "${c.id}.seed2.png")
-            world.render(doc, c, FrameOptions { samples, seed: 2 }, again)?
+            stage.scene.rig.trace.sample_key = .Some(opt.seed + 1)
+            stage.shoot(world, doc, c, again)?
+            stage.scene.rig.trace.sample_key = .Some(opt.seed)
             r.at_most("${c.id}.noise_steps", frame_noise(img.rgb, bloodshot.load_rgb_image(again)?.rgb), 6.0)
         }
         r.write(path, std.sys.Fs.read(path)?)?
     }
-    if !seen { r.error("unknown_camera", "--camera", "no camera ${a.camera}") }
 }

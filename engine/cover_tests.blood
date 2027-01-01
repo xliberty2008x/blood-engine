@@ -1,0 +1,61 @@
+/// Places behind something.
+namespace engine
+
+/// A camera that looks down a little.
+priv fn watcher() -> CameraDoc { CameraDoc { id: "any", eye: [0.3, 0.5, 2.0], target: [0.1, 0.0, 0.0], fov_deg: 40.0, focus_m: .None } }
+
+/// Number `k` of thing `i`, from 0 to 1 and without order.
+priv fn at(i: u64, k: u64) -> f32 {
+    let x = i.to_f64() * 0.6180339887 + k.to_f64() * 0.7548776662 + (i * i % 101 * (k + 1)).to_f64() * 0.5698402910
+    (x - std.f64.floor(x)).to_f32()
+}
+
+test "engine: what is called hidden is behind something, and most of what is behind something is found" {
+    let (c, wide, high) = (watcher(), 160u64, 90u64)
+    let v = c.view(wide, high)
+    let cover = Cover.new(v, wide, high)
+    // Thirty triangles here and there, one of them around the eye.
+    let m = bloodshot.Mesh3D {}
+    for i in 0u64..30 {
+        let middle = bloodshot.v3(at(i, 0) * 2.0 - 1.0, at(i, 1) * 1.2 - 0.6, at(i, 2) * 2.4 - 1.0)
+        for k in 0u64..3 {
+            m.indices.push(m.positions.len().to_u32())
+            m.positions.push(middle.add(bloodshot.v3(at(i, 3 + 3 * k) - 0.5, at(i, 4 + 3 * k) - 0.5, at(i, 5 + 3 * k) - 0.5).mul(0.7)))
+        }
+    }
+    cover.add(m)
+    let eye = bloodshot.v3(c.eye[0].to_f32(), c.eye[1].to_f32(), c.eye[2].to_f32())
+    let (hidden, found, free) = (0u64, 0u64, 0u64)
+    for i in 100u64..3100 {
+        let p = bloodshot.v3(at(i, 0) * 3.0 - 1.5, at(i, 1) * 2.0 - 1.0, at(i, 2) * 3.0 - 2.5)
+        let way = p.sub(eye)
+        let blocked = false
+        for t in 0..m.indices.len() / 3 {
+            if ray_triangle(eye, way, m.positions[3 * t], m.positions[3 * t + 1], m.positions[3 * t + 2]) is .Some(d) && d < 1.0 { blocked = true }
+        }
+        let said = cover.hides(solid(p))
+        assert !said || blocked
+        if blocked { hidden += 1; if said { found += 1 } } else { free += 1 }
+    }
+    assert hidden > 200 && free > 200
+    // Near the edges of the faces, of the picture and of the eye it is not sure.
+    assert found > hidden / 2
+}
+
+test "engine: a surface does not hide itself, and a thing hides what is right behind it" {
+    let (c, wide, high) = (watcher(), 320u64, 180u64)
+    let cover = Cover.new(c.view(wide, high), wide, high)
+    let nobody = cover.clone()
+    let ball = bloodshot.Mesh3D.sphere(0.3, 5)
+    cover.add(ball)
+    let (front, back) = (0u64, 0u64)
+    for i in 0..ball.positions.len() {
+        let (p, n) = (solid(ball.positions[i]), solid(ball.positions[i]).unit())
+        let looks = n.dot(contact.vec(c.eye[0], c.eye[1], c.eye[2]).sub(p).unit())
+        // A millimetre off the near side and on the far side.
+        if looks > 0.05 { front += 1; assert !cover.hides(p) && !cover.hides(p.add(n.mul(0.001))) }
+        if looks < -0.5 { back += 1; assert cover.hides(p) && cover.hides(p.add(n.mul(0.01))) }
+        assert !nobody.hides(p)
+    }
+    assert front > 100 && back > 100
+}

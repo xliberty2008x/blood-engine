@@ -42,7 +42,7 @@ pub struct Pelt {
 pub fn Pelt.count(p: Pelt) -> u64 { p.roots.len() + p.reeds.len() }
 
 /// Hairs of one surface at most.
-pub const LIMIT: u64 = 4000000
+pub const LIMIT: u64 = 12000000
 /// Hairs shorter than this are not worth drawing, in metres.
 const SHORTEST: f64 = 0.00005
 
@@ -62,7 +62,7 @@ fn usual(seed: u64, i: u64, k: u64) -> f64 {
 }
 
 /// A whole number as one that is not below zero.
-@inline priv fn count(x: f64) -> u64 { std.f64.max(0.0, x + 8388608.0).to_u64() }
+@inline fn count(x: f64) -> u64 { std.f64.max(0.0, x + 8388608.0).to_u64() }
 /// How much corner `i` counts at share `t` of the way from corner 0 to corner 1.
 @inline priv fn near(t: f64, i: u64) -> f64 { let s = t * t * (3.0 - 2.0 * t); if i == 0 { 1.0 - s } else { s } }
 
