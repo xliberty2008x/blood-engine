@@ -1,0 +1,176 @@
+namespace sand
+
+priv fn sum(v: [f32]) -> f64 { let s = 0.0f64; for x in v { s += x.to_f64() }; s }
+
+test "перепади ті самі на дрібнішій сітці й не вищі за задане" {
+    let coarse = Vec.filled(41*41, 0.2f32)
+    let fine = Vec.filled(81*81, 0.2f32)
+    let s = Swell { size: 0.3, height: 0.04, seed: 7u32 }
+    swell(41, 0.02, s, mut coarse)?
+    swell(81, 0.01, s, mut fine)?
+    let (lo, hi) = (1.0f32, 0.0f32)
+    for j in 0u64..41 {
+        for i in 0u64..41 {
+            let a = coarse[j*41+i]
+            assert std.f32.abs(a-fine[2*j*81+2*i]) < 0.00001
+            lo = std.num.min(lo, a)
+            hi = std.num.max(hi, a)
+        }
+    }
+    assert hi-lo > 0.01 && lo >= 0.16 && hi <= 0.24
+}
+
+test "частка грудок: нуль нічого не міняє, більша накриває більше, далі від місця їх немає" {
+    let covered: Vec<u64> = []
+    for cover in [0.0f32, 0.2, 0.8] {
+        let h = Vec.filled(100*100, 0.1f32)
+        scatter(100, 0.01, Clumps { size: 0.05, height: 0.02, cover }, mut h)?
+        let n = 0u64
+        for y in h { assert y >= 0.1 && y <= 0.12001; if y > 0.1 { n += 1 } }
+        covered.push(n)
+    }
+    assert covered[0] == 0 && covered[1] > 500 && covered[2] > 2*covered[1]
+    let h = Vec.filled(100*100, 0.1f32)
+    scatter(100, 0.01, Clumps { size: 0.05, height: 0.02, cover: 1.0, x: 0.2, z: 0.2, reach: 0.15 }, mut h)?
+    assert h[99*100+99] == 0.1f32 && h[20*100+60] == 0.1f32
+    let near = 0u64
+    for j in 10u64..30 { for i in 10u64..30 { if h[j*100+i] > 0.1 { near += 1 } } }
+    assert near > 200
+}
+
+test "слід: рівне дно, ущільнення й частка снігу на краю" {
+    for turn in [0.0f32, 37.0] {
+        let h = Vec.filled(160*160, 0.15f32)
+        let pack = Vec.filled(160*160, 0.0f32)
+        let before = h.clone()
+        tread(160, 0.005, Tread { x: 0.4, z: 0.4, turn, length: 0.28, width: 0.11, depth: 0.05, waist: 0.2, ragged: 0.008, spill: 0.3 }, mut h, mut pack)?
+        let middle = h[80*160+80]
+        assert middle > 0.093 && middle < 0.107
+        assert pack[80*160+80] > 0.85 && pack[0] == 0.0 && h[0] == 0.15f32
+        let (cut, up) = (0.0f64, 0.0f64)
+        for i in 0u64..h.len() {
+            let d = h[i].to_f64()-before[i].to_f64()
+            if d < 0.0 { cut -= d; assert pack[i] > 0.0 } else { up += d }
+        }
+        assert std.f64.abs(up-0.3*cut) < 0.001*cut
+    }
+}
+
+test "слід повертається за годинником разом із turn, а край рветься від ragged" {
+    // Після повороту на 90° довгий бік іде вздовж X.
+    let h = Vec.filled(161*161, 0.1f32)
+    let pack = Vec.filled(161*161, 0.0f32)
+    tread(161, 0.005, Tread { x: 0.4, z: 0.4, turn: 90.0, length: 0.3, width: 0.1, depth: 0.03 }, mut h, mut pack)?
+    assert pack[80*161+104] > 0.5 && pack[104*161+80] == 0.0
+    // Кругла лапа: без ragged край на сталій відстані, з ним відстань гуляє.
+    let wander: Vec<f64> = []
+    for ragged in [0.0f32, 0.012] {
+        let y = Vec.filled(161*161, 0.1f32)
+        let p = Vec.filled(161*161, 0.0f32)
+        tread(161, 0.0025, Tread { x: 0.2, z: 0.2, length: 0.2, width: 0.2, depth: 0.02, ragged }, mut y, mut p)?
+        let (lo, hi) = (1.0f64, 0.0f64)
+        for k in 0u64..72 {
+            let a = k.to_f64()*std.f64.PI/36.0
+            let r = 0.0f64
+            while r < 0.19 {
+                let (i, j) = ((80.5+r/0.0025*std.f64.cos(a)).to_u64(), (80.5+r/0.0025*std.f64.sin(a)).to_u64())
+                if p[j*161+i] <= 0.0 { break }
+                r += 0.0005
+            }
+            lo = std.num.min(lo, r)
+            hi = std.num.max(hi, r)
+        }
+        wander.push(hi-lo)
+    }
+    assert wander[0] < 0.005 && wander[1] > 0.01
+}
+
+test "слід на краю сітки й поза нею" {
+    let h = Vec.filled(20*20, 0.1f32)
+    let pack = Vec.filled(20*20, 0.0f32)
+    let t = Tread { x: 0.0, z: 0.0, length: 0.1, width: 0.1, depth: 0.05 }
+    tread(20, 0.01, t, mut h, mut pack)?
+    assert h[0] < 0.07
+    let same = h.clone()
+    tread(20, 0.01, Tread { x: 50.0, ..t }, mut h, mut pack)?
+    tread(20, 0.01, Tread { depth: 0.0, ..t }, mut h, mut pack)?
+    assert h == same
+}
+
+test "поверхня: нахил площини, сторона трикутників і колір" {
+    let h: Vec<f32> = []
+    for j in 0u64..4 { for i in 0u64..5 { h.push(0.1+0.03*i.to_f32()+0.02*j.to_f32()) } }
+    let pack = Vec.filled(20, 0.0f32)
+    pack[7] = 1.0
+    let s = sheet(5, 0.1, h, pack)?
+    assert s.positions.len() == 60 && s.normals.len() == 60 && s.colors.len() == 60 && s.indices.len() == 72
+    // Площина y = 0,3 x + 0,2 z має нормаль (-0,3, 1, -0,2), поділену на √1,13.
+    for v in 0u64..20 {
+        for (c, want) in [(0u64, -0.2822163f32), (1u64, 0.9407209f32), (2u64, -0.1881442f32)] {
+            assert std.f32.abs(s.normals[3*v+c]-want) < 0.00001
+        }
+    }
+    for t in 0u64..24 {
+        let p = [s.indices[3*t].to_u64(), s.indices[3*t+1].to_u64(), s.indices[3*t+2].to_u64()]
+        let (ax, az) = (s.positions[3*p[1]]-s.positions[3*p[0]], s.positions[3*p[1]+2]-s.positions[3*p[0]+2])
+        let (bx, bz) = (s.positions[3*p[2]]-s.positions[3*p[0]], s.positions[3*p[2]+2]-s.positions[3*p[0]+2])
+        assert az*bx-ax*bz > 0.0
+    }
+    assert s.colors[0] == FRESH[0] && std.f32.abs(s.colors[21]-PACKED[0]) < 0.000001
+}
+
+test "відмова нічого не міняє, коди сталі" {
+    let h = Vec.filled(100, 0.1f32)
+    let pack = Vec.filled(100, 0.0f32)
+    let short = Vec.filled(99, 0.0f32)
+    let good = [0.05f32, 0.05, 0.0, 0.06, 0.04, 0.02, 0.0, 0.0, 0.25]
+    assert ffi_tread(10, 0.01, good, 1u32, mut h, mut short) == -1
+    assert ffi_tread(10, 0.01, good[0..8], 1u32, mut h, mut pack) == -1
+    for (at, bad, code) in [(0u64, std.f32.NAN, -5i32), (2, std.f32.INFINITY, -4), (3, 0.0, -10), (4, -1.0, -10), (5, -0.1, -7), (6, 0.9, -11), (7, 0.02, -6), (8, 1.5, -11)] {
+        let v = good
+        v[at] = bad
+        assert ffi_tread(10, 0.01, v, 1u32, mut h, mut pack) == code
+    }
+    assert ffi_swell(10, 0.01, [0.0, 0.1], 1u32, mut h) == -10
+    assert ffi_swell(10, 0.01, [0.1, std.f32.NAN], 1u32, mut h) == -7
+    assert ffi_scatter(10, 0.01, [0.05, 0.01, 2.0, 0.0, 0.0, 0.0], 1u32, mut h) == -11
+    assert ffi_scatter(10, 0.01, [0.05, 0.01, 1.0, 0.0, 0.0, -1.0], 1u32, mut h) == -6
+    assert sum(pack) == 0.0
+    for y in h { assert y == 0.1f32 }
+    assert ffi_tread(10, 0.01, good, 1u32, mut h, mut pack) == 1 && sum(pack) > 1.0
+    assert ffi_swell(10, 0.01, [0.05, 0.01], 1u32, mut h) == 1
+    assert ffi_scatter(10, 0.01, [0.05, 0.01, 0.5, 0.0, 0.0, 0.0], 1u32, mut h) == 1
+}
+
+test "будь-яке seed годиться" {
+    for seed in [0u32, 4294967295u32] {
+        let h = Vec.filled(400, 0.2f32)
+        let pack = Vec.filled(400, 0.0f32)
+        assert ffi_swell(20, 0.01, [0.1, 0.02], seed, mut h) == 1
+        assert ffi_scatter(20, 0.01, [0.05, 0.01, 1.0, 0.0, 0.0, 0.0], seed, mut h) == 1
+        assert ffi_tread(20, 0.01, [0.1, 0.1, 0.0, 0.08, 0.06, 0.02, 0.1, 0.01, 0.3], seed, mut h, mut pack) == 1
+        for y in h { assert y >= 0.0 && y < 0.5 }
+    }
+}
+
+test "край за сіткою забирає свою частку, а не росте шпилем" {
+    let t = Tread { x: 0.38, z: 0.38, length: 1.06, width: 1.06, depth: 0.06 }
+    let h = Vec.filled(40*40, 0.18f32)
+    let pack = Vec.filled(40*40, 0.0f32)
+    tread(40, 0.02, t, mut h, mut pack)?
+    // Той самий слід посеред великої сітки, зсунутий на цілу кількість клітин.
+    let wide = Vec.filled(140*140, 0.18f32)
+    let all = Vec.filled(140*140, 0.0f32)
+    tread(140, 0.02, Tread { x: 1.38, z: 1.38, ..t }, mut wide, mut all)?
+    let (top, most) = (0.0f32, 0.0f32)
+    for y in h { top = std.num.max(top, y) }
+    for y in wide { most = std.num.max(most, y) }
+    assert top < 0.3 && most > 0.18 && most < 0.3
+}
+
+test "завеликий для кроку слід відмовляє одразу" {
+    let h = Vec.filled(100, 0.1f32)
+    let pack = Vec.filled(100, 0.0f32)
+    assert ffi_tread(10, 0.0001, [0.0, 0.0, 0.0, 900.0, 900.0, 0.02, 0.0, 0.0, 0.25], 1u32, mut h, mut pack) == -10
+    for y in h { assert y == 0.1f32 }
+}
