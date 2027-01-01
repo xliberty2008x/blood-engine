@@ -1,0 +1,141 @@
+namespace lamina
+
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Rib {
+    pub radius:f64
+    pub offset:f64=0.0
+    pub color:articulation.V
+}
+
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Filament {
+    pub t:f64
+    pub right:bool
+    pub width:f64
+    pub middle:f64=0.5
+    pub start:f64=0.0
+    pub start_height:f64=0.0
+    pub mid_height:f64=0.0
+    pub beyond:f64=0.0
+    pub along:f64=0.0
+    pub taper:f64=0.5
+    pub color:articulation.V
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Blade {
+    pub guide:articulation.Guide
+    pub shape:Vec<articulation.Section>
+    pub half:u64
+    pub skin:articulation.Bind
+    pub paint:Vec<articulation.V>
+    pub flatten:f64=0.0
+    pub tilt:Vec<f64>=[]
+    pub rib:Vec<Rib>=[]
+    pub sides:u64=6
+    pub fibers:Vec<Filament>=[]
+}
+
+fn issue(at:str,message:str) -> articulation.Problem {
+    articulation.Problem{code:"blade",at:at.clone(),message:message.clone()}
+}
+
+fn xyz(v:[f32],k:u64) -> articulation.V {
+    articulation.v(v[k].to_f64(),v[k+1].to_f64(),v[k+2].to_f64())
+}
+
+fn sample(grid:[f32],j:u64,k:u64,stride:u64,f:f64) -> articulation.V {
+    let i=6*(j*stride+k)
+    xyz(grid,i).mix(xyz(grid,i+6*stride),f)
+}
+
+// The inner control lies halfway across the chosen set of grid columns.
+// For an odd number of intervals this uses the lower of the central indices.
+fn filament(b:Blade,r:articulation.Strip,a:Filament,mut dst:articulation.Mesh)
+    fails {articulation.Problem} {
+    if !(a.t>=0.0 && a.t<=1.0 && a.start>=0.0 && a.start<=1.0 && a.middle>=0.0 &&
+         a.middle<=1.0 && a.width>0.0 && a.taper>0.0) {
+        fail issue("fibers","use parameters in [0,1] and positive width and taper")
+    }
+    for x in [a.start_height,a.mid_height,a.along,a.width,a.beyond,a.taper] {
+        if !std.f32.is_finite(x.to_f32()) {fail issue("fibers","supply finite distances and factors")}
+    }
+    let width=2*b.half+1
+    let end=if a.right {width-1} else {0u64}
+    let mid=(end+b.half)/2
+    let s=a.t*(r.axis.len()-1).to_f64()
+    let j=std.num.min(r.axis.len()-2,s.to_u64())
+    let f=s-j.to_f64()
+    let origin=r.axis[j].mix(r.axis[j+1],f)
+    let inner=sample(r.grid,j,mid,width,f)
+    let outer=sample(r.grid,j,end,width,f)
+    let n=r.normals[j]
+    let root=origin.mix(inner,a.start).add(n.mul(a.start_height))
+    let center=inner.mix(outer,a.middle).add(n.mul(a.mid_height))
+    let tip=outer.add(outer.sub(inner).mul(a.beyond)).add(b.guide.direction.norm().mul(a.along))
+    if !(center.sub(root).cross(n).len()>1.0e-16 && tip.sub(center).len()>1.0e-16) {
+        fail issue("fibers","separate the three controls and choose a tangent across the strip")
+    }
+    dst.ribbon(root,center,tip,n,a.width,a.color,b.skin,a.taper)
+}
+
+// Supply independent buffers for the sheet, optional centerline and edge strips.
+// Like Mesh.finish, discard the group after a failure.
+pub fn Blade.add(b:Blade,mut sheet:articulation.Mesh,mut spine:articulation.Mesh,mut edge:articulation.Mesh)
+    fails {articulation.Problem} {
+    let r=articulation.strip(b.guide,b.shape,b.half,sheet.points.len())?
+    let rows=b.shape.len()
+    let width=2*b.half+1
+    let n=width*rows
+    let count=b.paint.len()
+    if count!=1 && count!=rows && count!=n {
+        fail issue("paint","supply one colour, one per row, or one per vertex")
+    }
+    if !(b.flatten>=0.0 && b.flatten<=1.0) || (b.tilt.len()!=0 && b.tilt.len()!=n) {
+        fail issue("normal","use a mix in [0,1] and zero or one tilt per vertex")
+    }
+    let length=b.rib.len()
+    if length>0 && (length<3 || length>rows || b.sides<3) {
+        fail issue("rib","use a prefix of at least three rows and three sides or more")
+    }
+    if b.fibers.len()>0 && b.half<2 {
+        fail issue("fibers","supply at least two intervals per side")
+    }
+    for q in b.rib {
+        if !(q.radius.to_f32()>0.0f32 && std.f32.is_finite(q.radius.to_f32()) &&
+             std.f32.is_finite(q.offset.to_f32())) {
+            fail issue("rib","supply positive radii and finite offsets")
+        }
+    }
+    for j in 0u64..rows {
+        let t=j.to_f64()/(rows-1).to_f64()
+        for i in 0u64..width {
+            let id=j*width+i
+            let color=if count==1 {b.paint[0]} else if count==rows {b.paint[j]} else {b.paint[id]}
+            let bias=if b.tilt.len()==0 {0.0} else {b.tilt[id]}
+            let v=xyz(r.grid,id*6+3).mix(r.normals[j],b.flatten).add(r.across.mul(bias))
+            if !(v.len()>1.0e-16 && std.f64.is_finite(v.len())) {
+                fail issue("tilt[$id]","use a finite tilt and avoid cancelling the normal")
+            }
+            let u=i.to_f64()/b.half.to_f64()
+            sheet.pt(xyz(r.grid,id*6),v.norm(),color,b.skin,u*0.5,t)
+        }
+    }
+    for i in r.indices {sheet.indices.push(i)}
+    if length>0 {
+        let knots:Vec<articulation.Knot>=[]
+        for j in 0u64..length {
+            let q=b.rib[j]
+            let p=r.axis[j].add(r.normals[j].mul(q.offset))
+            knots.push(articulation.Knot{p,x:q.radius,z:q.radius,color:q.color,skin:b.skin})
+        }
+        spine.pipe(knots,r.across,b.sides,true)
+    }
+    for a in b.fibers {filament(b,r,a,mut edge)?}
+    for problem in [sheet.fault.clone(),spine.fault.clone(),edge.fault.clone()] {
+        if problem!="" {fail issue(problem,"check colours and local section dimensions")}
+    }
+}
