@@ -1,0 +1,122 @@
+/// Threads that go through something. Points never do, but between two of them a thread may get past an edge:
+/// another one lies there already, or the cells have just been halved. Such a thread gets a bead of its own,
+/// which brings it out the shortest way and holds it there.
+namespace cloth
+
+/// The threads are looked at again when a point may have gone this share of a cell.
+const EVERY: f64 = 0.125
+/// A thread gets out over or under what it goes through, by ways up to 60 degrees from square to the cloth, so
+/// many on each side. What sticks through between two threads is still in the cloth, so none leads along it.
+const WAYS: u64 = 9
+/// The longest way out, in cells.
+const LONGEST: f64 = 1.5
+
+/// How a piece of thread gets out of something: which way and how far, what is the last thing in its way, and
+/// how the edge goes there.
+@derive(Copy)
+priv struct Exit { way: contact.V, far: f64, at: contact.V, edge: contact.V }
+
+/// How far the way number `i` is turned from square to the cloth.
+priv fn askew(i: f64) -> f64 { (i / (WAYS - 1).to_f64() - 0.5) * 2.0 * std.f64.PI / 3.0 }
+
+/// A piece of thread: its two ends, and whether they are held.
+@derive(Copy)
+priv struct Stretch { p: contact.V, q: contact.V, firm: (bool, bool) }
+
+/// Where its ends are when it has gone `by`. What is held stays.
+priv fn Stretch.gone(c: Stretch, by: contact.V) -> (contact.V, contact.V) { (if c.firm.0 { c.p } else { c.p.add(by) }, if c.firm.1 { c.q } else { c.q.add(by) }) }
+
+/// Has it got out of everything then, without going through anything?
+priv fn Stretch.clears(c: Stretch, ground: contact.Shape, by: contact.V) -> bool {
+    let (a, b) = c.gone(by)
+    !ground.between(a, b) && !ground.between(c.p, a) && !ground.between(c.q, b)
+}
+
+/// The shortest way out for a piece of thread in a cloth that faces `up`. None if there is no short one, or if
+/// it is in there by less than `least` metres.
+priv fn Stretch.exit(c: Stretch, ground: contact.Shape, up: contact.V, least: f64, most: f64) -> Option<Exit> {
+    let along = c.q.sub(c.p).unit()
+    let over = up.sub(along.mul(up.dot(along))).unit()
+    if !(over.dot(over) > 0.5) { return .None }
+    let far = least
+    while far <= most {
+        // The middle of the most ways side by side that are free.
+        let (best, count) = (contact.vec(0.0, 0.0, 0.0), 0u64)
+        for sign in [1.0f64, -1.0] {
+            let run = 0u64
+            for i in 0..=WAYS {
+                if i < WAYS && c.clears(ground, turned(over, along, askew(i.to_f64())).mul(sign * far)) {
+                    if far == least { return .None }
+                    run += 1
+                    continue
+                }
+                if run > count {
+                    count = run
+                    best = turned(over, along, askew(i.to_f64() - 0.5 * (run + 1).to_f64())).mul(sign)
+                }
+                run = 0
+            }
+        }
+        if count > 0 {
+            let (in, out) = (0.5 * far, far)
+            for _ in 0u64..4 { let half = 0.5 * (in + out); if c.clears(ground, best.mul(half)) { out = half } else { in = half } }
+            let (a, b) = c.gone(best.mul(in))
+            let (first, last) = (ground.meets(a, b), ground.meets(b, a))
+            let (place, edge) = (a.add(b).mul(0.5), best.cross(along))
+            if first is .Some(f) { if last is .Some(l) {
+                place = f.at.add(l.at).mul(0.5)
+                // Two faces meet in the edge, unless they are the two sides of something thin.
+                let e = f.out.cross(l.out)
+                if e.long() > 0.2 && std.f64.abs(e.unit().dot(along)) < 0.7 { edge = e.unit() }
+            } }
+            return .Some(Exit { way: best.sub(edge.mul(best.dot(edge))).unit(), far: in, at: place, edge })
+        }
+        far *= 2.0
+    }
+    .None
+}
+
+/// Give a bead to every thread that goes through something and has none that brings it out. Returns how many got one.
+fn Sheet.rescue(mut s: Sheet, ground: contact.Shape) -> u64 {
+    let (cell, gap) = (std.f64.max(s.across(), s.along()), s.gap())
+    s.checks = s.gone + EVERY * cell
+    let helped: Vec<bool> = Vec.filled(s.weft.len() + s.warp.len(), false)
+    for n in s.busy {
+        let b = s.beads[n.to_u64()]
+        if b.part != .Spot && b.on && b.holds && b.high < -SLOP * gap { helped[s.slot(b)] = true }
+    }
+    let spare: Vec<u32> = []
+    for n in s.helpers { if !s.beads[n.to_u64()].on { spare.push(n) } }
+    let new = 0u64
+    for down in [false, true] {
+        let (lines, n, step) = if down { (s.cols, s.rows, s.cols) } else { (s.rows, s.cols, 1u64) }
+        for l in 0..lines {
+            for k in 0..n - 1 {
+                let a = if down { l + k * step } else { l * s.cols + k }
+                let (p, q) = (at(s.x, a), at(s.x, a + step))
+                if !s.near[a].maybe(p, q.sub(p).long()) || !ground.between(p, q) { continue }
+                let firm = (s.mass[a] >= FIRM, s.mass[a + step] >= FIRM)
+                if firm.0 && firm.1 { continue }
+                let bead = Bead { part: if down { .Warp } else { .Weft }, home: p, at: p, way: p, nose: p, mid: p, inner: 0.0, on: true, u: (if down { l } else { k }).to_f64(), v: (if down { k } else { l }).to_f64(), holds: true, own: true }
+                if helped[s.slot(bead)] { continue }
+                let up = if down { s.facing(l, k).add(s.facing(l, k + 1)) } else { s.facing(k, l).add(s.facing(k + 1, l)) }
+                let .Some(e) = (Stretch { p, q, firm }).exit(ground, up, 0.5 * gap, LONGEST * cell) else { continue }
+                let part = std.num.clamp(e.at.sub(p).dot(q.sub(p)) / q.sub(p).dot(q.sub(p)), 0.0, 1.0)
+                if down { bead.v += part } else { bead.u += part }
+                bead = Bead { home: e.at, at: e.at, way: e.edge, nose: e.way, mid: e.way, out: e.way, from: -0.5 * cell, to: 0.5 * cell, half: 0.5 * cell, reach: 0.5 * cell, high: -e.far - gap, ..bead }
+                new += 1
+                if new <= spare.len() { let i = spare[new - 1]; s.beads[i.to_u64()] = bead; s.busy.push(i); continue }
+                s.helpers.push(s.beads.len().to_u32())
+                s.busy.push(s.beads.len().to_u32())
+                s.beads.push(bead)
+                s.wakes.push(0.0)
+            }
+        }
+    }
+    new
+}
+
+/// The piece of thread that a bead holds, counted along all threads across and then along those that go down.
+priv fn Sheet.slot(s: Sheet, b: Bead) -> u64 {
+    if b.part == .Warp { s.weft.len() + b.u.to_u64() * (s.rows - 1) + std.num.min(b.v.to_u64(), s.rows - 2) } else { b.v.to_u64() * (s.cols - 1) + std.num.min(b.u.to_u64(), s.cols - 2) }
+}

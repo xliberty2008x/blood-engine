@@ -1,0 +1,59 @@
+/// Woven cloth that hangs, drapes and comes to rest under its own weight.
+namespace cloth
+
+/// What a cloth is made of, in metres, kilograms and seconds. Weight and bending are what one feels
+/// in the hand; the rest hardly changes how it hangs.
+@derive(Copy)
+pub struct Fabric {
+    /// Weight of a square metre, kg/m².
+    pub weight: f64
+    /// Stiffness against bending of a strip one metre wide, N·m.
+    pub bend: f64
+    /// How thick it is, m.
+    pub thickness: f64
+    /// Force that would stretch a strip one metre wide to twice its length, N/m.
+    pub stretch: f64 = 3000.0
+    /// Force of a square metre against the threads leaving their right angle, N/m.
+    pub shear: f64 = 40.0
+    /// How well it holds on to what it lies on: the push along that it stands, as a share of the weight.
+    pub grip: f64 = 0.4
+    /// How far its threads hold a bend, in 1/m, and a skew, in radians, by rubbing on each other. 20 keeps
+    /// a fold as wide as a hand where it is, with nothing else to hold it.
+    pub keeps: f64 = 20.0
+    pub keeps_skew: f64 = 0.02
+}
+
+/// Names that `Fabric.named` knows. The README says where the numbers are from.
+pub const FABRICS: [str; 7] = ["cotton", "jersey", "terry", "blanket", "tulle", "curtain", "fleece"]
+
+pub fn Fabric.named(name: str) -> Option<Fabric> {
+    .Some(match name {
+        "cotton" => COTTON
+        "jersey" => Fabric { weight: 0.1255, bend: 0.0000006472, thickness: 0.000919, stretch: 2363.0, shear: 26.4, grip: 0.205, keeps: 50.0, keeps_skew: 0.035 }
+        "terry" => Fabric { weight: 0.36145, bend: 0.00000776, thickness: 0.00404, grip: 0.5 }
+        "blanket" => Fabric { weight: 0.398, bend: 0.0000574, thickness: 0.00228, grip: 0.5 }
+        // Nobody measured these three. They are guessed from how large their folds are.
+        "tulle" => Fabric { weight: 0.045, bend: 0.0000008, thickness: 0.0003, shear: 10.0, grip: 0.3 }
+        "curtain" => Fabric { weight: 0.2, bend: 0.000015, thickness: 0.0006 }
+        "fleece" => Fabric { weight: 0.22, bend: 0.000008, thickness: 0.0025, grip: 0.5 }
+        _ => return .None
+    })
+}
+
+/// Plain cotton, as for sheets and shirts.
+pub const COTTON: Fabric = Fabric { weight: 0.081, bend: 0.000003825, thickness: 0.000285, stretch: 2641.5, shear: 31.538, grip: 0.45 }
+
+/// Length of an overhanging strip that its own weight bends down by about 7 degrees: how large the
+/// folds of a fabric are. Half the overhang in the test of ASTM D1388.
+pub fn Fabric.bending_length(f: Fabric) -> f64 { std.f64.cbrt(f.bend / (f.weight * GRAVITY)) }
+
+/// Why a cloth cannot be laid. `code` stays the same, `at` names the field.
+@derive(Show, std.Json)
+pub struct Problem { pub code: str, pub at: str, pub message: str, pub hint: str }
+
+fn problem(code: str, at: str, message: str, hint: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone(), hint: hint.clone() }
+}
+fn positive(x: f64, at: str) fails { Problem } {
+    if !(x > 0.0 && std.f64.is_finite(x)) { fail problem("positive", at, "$x is not a number above zero", "give a finite number above zero") }
+}

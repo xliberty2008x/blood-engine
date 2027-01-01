@@ -1,0 +1,79 @@
+/// The cloth as a body for a picture: two sides and a hem all around, closed like a very flat bag.
+namespace cloth
+
+pub struct Shell {
+    /// x, y, z of each point, and which way the surface looks there.
+    pub points: Vec<f32> = []
+    pub normals: Vec<f32> = []
+    /// Where on the pattern each point is, in metres: across the width, then along the length.
+    pub uvs: Vec<f32> = []
+    /// Three points each, counterclockwise from outside.
+    pub faces: Vec<u32> = []
+}
+
+/// A body `thickness` metres thick around the points of a cloth, which go row by row. `width` and
+/// `length` are the size of its pattern.
+pub fn shell(points: [f32], cols: u64, rows: u64, width: f64, length: f64, thickness: f64) -> Shell {
+    let n = cols * rows
+    let out = Shell {}
+    if cols < 2 || rows < 2 || points.len() != 3 * n { return out }
+    let (a, b) = (width / (cols - 1).to_f64(), length / (rows - 1).to_f64())
+    let ways: Vec<contact.V> = Vec.with_capacity(n)
+    for k in 0..n { ways.push(way(points, cols, rows, k)) }
+    for side in [1.0f64, -1.0] {
+        for k in 0..n { out.point(spot(points, k).add(ways[k].mul(0.5 * side * thickness)), ways[k].mul(side), ((k % cols).to_f64() * a, (k / cols).to_f64() * b)) }
+    }
+    let m = n.to_u32()
+    for j in 0..rows - 1 {
+        for i in 0..cols - 1 {
+            let k = (j * cols + i).to_u32()
+            let w = cols.to_u32()
+            // The shorter diagonal follows a fold better.
+            let cut = spot(points, j * cols + i).sub(spot(points, j * cols + i + cols + 1)).long() < spot(points, j * cols + i + 1).sub(spot(points, j * cols + i + cols)).long()
+            for f in (if cut { [[k, k + w, k + w + 1], [k, k + w + 1, k + 1]] } else { [[k, k + w, k + 1], [k + 1, k + w, k + w + 1]] }) {
+                for q in f { out.faces.push(q) }
+                for q in [f[2], f[1], f[0]] { out.faces.push(m + q) }
+            }
+        }
+    }
+    // The hem has points of its own, for it looks to the side. The rim goes around the pattern once.
+    let rim: Vec<u64> = []
+    for j in 0..rows - 1 { rim.push(j * cols) }
+    for i in 0..cols - 1 { rim.push((rows - 1) * cols + i) }
+    for j in 0..rows - 1 { rim.push((rows - 1 - j) * cols + cols - 1) }
+    for i in 0..cols - 1 { rim.push(cols - 1 - i) }
+    let first = (out.points.len() / 3).to_u32()
+    for q in 0..rim.len() {
+        let (k, before, after) = (rim[q], rim[(q + rim.len() - 1) % rim.len()], rim[(q + 1) % rim.len()])
+        let here = spot(points, k)
+        let side = spot(points, after).sub(here).unit().add(here.sub(spot(points, before)).unit()).cross(ways[k]).unit()
+        for up in [0.5f64, -0.5] { out.point(here.add(ways[k].mul(up * thickness)), side, ((k % cols).to_f64() * a, (k / cols).to_f64() * b)) }
+        let (p, r) = (first + 2 * q.to_u32(), first + 2 * ((q + 1) % rim.len()).to_u32())
+        for v in [p, p + 1, r + 1, p, r + 1, r] { out.faces.push(v) }
+    }
+    out
+}
+
+priv fn Shell.point(mut s: Shell, p: contact.V, way: contact.V, uv: (f64, f64)) {
+    for q in [p.x, p.y, p.z] { s.points.push(q.to_f32()) }
+    for q in [way.x, way.y, way.z] { s.normals.push(q.to_f32()) }
+    s.uvs.push(uv.0.to_f32())
+    s.uvs.push(uv.1.to_f32())
+}
+
+@inline priv fn spot(points: [f32], k: u64) -> contact.V { contact.vec(points[3 * k].to_f64(), points[3 * k + 1].to_f64(), points[3 * k + 2].to_f64()) }
+
+/// Which way the first side looks at a point: across its threads.
+priv fn way(points: [f32], cols: u64, rows: u64, k: u64) -> contact.V {
+    let (i, j) = (k % cols, k / cols)
+    let here = spot(points, k)
+    let sum = contact.vec(0.0, 0.0, 0.0)
+    // Around the point there are up to four corners. Large ones count more.
+    for (x, y) in [(true, true), (false, true), (false, false), (true, false)] {
+        if (if x { i + 1 == cols } else { i == 0 }) || (if y { j + 1 == rows } else { j == 0 }) { continue }
+        let p = spot(points, if x { k + 1 } else { k - 1 }).sub(here)
+        let q = spot(points, if y { k + cols } else { k - cols }).sub(here)
+        sum = sum.add(if x == y { q.cross(p) } else { p.cross(q) })
+    }
+    if sum.long() > 0.0 { sum.unit() } else { contact.vec(0.0, 1.0, 0.0) }
+}

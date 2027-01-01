@@ -1,0 +1,93 @@
+/// What a plan must have before a cloth can be laid by it.
+namespace cloth
+
+/// Points of a sheet at most, when the plan asks for the size of the cells itself.
+pub const LIMIT: u64 = 400000
+
+/// The first thing that is wrong with a plan. `at` names the field.
+pub fn Plan.check(p: Plan) fails { Problem } {
+    let f = p.fabric
+    for (x, name) in [(f.weight, "fabric.weight"), (f.bend, "fabric.bend"), (f.thickness, "fabric.thickness"), (f.stretch, "fabric.stretch"), (f.shear, "fabric.shear"), (p.width, "width"), (p.length, "length"), (p.pace, "pace")] { positive(x, name)? }
+    if !(f.grip >= 0.0 && f.grip <= 10.0) { fail problem("range", "fabric.grip", "${f.grip} is not a friction", "give a number from 0 to 10") }
+    if p.pace > 1.0 { fail problem("range", "pace", "${p.pace} is longer than the longest safe step", "give a number from 0 to 1") }
+    if !(p.cell >= 0.0) || !std.f64.is_finite(p.cell) { fail problem("positive", "cell", "${p.cell} is not a size", "give a finite number, or 0 to take it from the fabric") }
+    if p.cell > 0.0 && p.width / p.cell * (p.length / p.cell) > LIMIT.to_f64() {
+        fail problem("too_fine", "cell", "cells of ${p.cell} m make more than $LIMIT points", "take larger cells")
+    }
+    for (v, name) in [(p.at, "at"), (p.across, "across"), (p.along, "along")] { finite(v, name)? }
+    if std.f64.abs(p.across.long() - 1.0) > 0.001 || std.f64.abs(p.along.long() - 1.0) > 0.001 || std.f64.abs(p.across.dot(p.along)) > 0.001 {
+        fail problem("direction", "across", "the ways of the width and the length are not square to each other and one metre long", "turn both by the same angles")
+    }
+    for i in 0..p.holds.len() { p.holds[i].check(p, "holds[$i]")? }
+    for i in 0..p.ties.len() {
+        let t = p.ties[i]
+        finite(t.at, "ties[$i].at")?
+        positive(t.radius, "ties[$i].radius")?
+        positive(t.height, "ties[$i].height")?
+    }
+    // A cloth that is held farther apart than it is long would tear.
+    let spots: Vec<(u64, (f64, f64), contact.V)> = []
+    for i in 0..p.holds.len() {
+        let h = p.holds[i]
+        if h.on.len() == 1 { spots.push((i, h.on[0], h.at[0])); continue }
+        let r = h.rail(1.0)
+        for k in 0u64..=8 {
+            let s = r.long * k.to_f64() / 8.0
+            spots.push((i, (r.from.0 + r.way.0 * s, r.from.1 + r.way.1 * s), r.place(s)))
+        }
+    }
+    for i in 0..spots.len() {
+        for j in 0..i {
+            let (a, b) = (spots[i], spots[j])
+            let (dx, dy) = (a.1.0 - b.1.0, a.1.1 - b.1.1)
+            let (cloth, world) = (std.f64.sqrt(dx * dx + dy * dy), a.2.sub(b.2).long())
+            if world > cloth * 1.001 + 0.0005 {
+                fail problem("too_far", "holds[${a.0}].at", "$world m from holds[${b.0}], and there are only $cloth m of cloth between them", "bring the places closer or take a larger cloth")
+            }
+        }
+    }
+}
+
+priv fn Hold.check(h: Hold, p: Plan, at: str) fails { Problem } {
+    if h.on.len() == 0 || h.on.len() > 2 { fail problem("count", "$at.on", "${h.on.len()} points of the pattern", "give one point or the two ends of a line") }
+    if (h.on.len() == 1) != (h.at.len() == 1) || h.at.len() == 0 { fail problem("count", "$at.at", "${h.at.len()} places", "give one place for a point, and two or more for a line") }
+    for (x, y) in h.on {
+        if !(x >= -0.0001 && x <= p.width + 0.0001 && y >= -0.0001 && y <= p.length + 0.0001) { fail problem("range", "$at.on", "[$x, $y] is not on a cloth of ${p.width} x ${p.length} m", "count from its corner, across and then along") }
+    }
+    for v in h.at { finite(v, "$at.at")? }
+    if !(h.uneven >= 0.0 && h.uneven <= 1.0) { fail problem("range", "$at.uneven", "${h.uneven} is not a share", "give a number from 0 to 1") }
+    if h.on.len() == 1 { return }
+    let (dx, dy) = (h.on[1].0 - h.on[0].0, h.on[1].1 - h.on[0].1)
+    let (line, way) = (std.f64.sqrt(dx * dx + dy * dy), h.way())
+    if !(line > 0.0) || !(way > 0.0) { fail problem("positive", "$at.on", "the line has no length", "give two different ends") }
+    if way > line * 1.001 { fail problem("too_far", "$at.at", "the way is $way m long, and the line only $line m", "shorten the way or hold more of the cloth") }
+    if h.rings == 1 || h.rings > 10000 { fail problem("count", "$at.rings", "${h.rings} rings", "give 2 or more, or 0 to hold the whole line") }
+}
+
+priv fn finite(v: contact.V, at: str) fails { Problem } {
+    if !std.f64.is_finite(v.x + v.y + v.z) { fail problem("number", at, "[${v.x}, ${v.y}, ${v.z}] is not a place", "give three finite numbers") }
+}
+
+/// Does the cloth begin hanging from a line? Otherwise it falls flat.
+pub fn Plan.hangs(p: Plan) -> bool { p.hang(0.1, contact.Shape {}).is_some() }
+
+/// The space in which a cloth can come to lie that begins turned by up to `tilt` radians to either side:
+/// its lowest and its highest corner, without an end below. Only what is in there has to be in the ground.
+pub fn Plan.room(p: Plan, tilt: f64) -> (contact.V, contact.V) {
+    let points: Vec<contact.V> = []
+    let n = std.f64.ceil(std.f64.abs(tilt) / TRY - 0.001).to_u64()
+    for k in 0..=2 * n {
+        let s = p.start((9, 9), 0.1, Begin { tilt: (k.to_f64() - n.to_f64()) * TRY }, contact.Shape {})
+        for i in 0..s.mass.len() { points.push(at(s.x, i)) }
+    }
+    for h in p.holds { for v in h.at { points.push(v) } }
+    for t in p.ties { points.push(t.at) }
+    let (lo, hi) = (points[0], points[0])
+    for v in points {
+        lo = contact.vec(std.f64.min(lo.x, v.x), 0.0, std.f64.min(lo.z, v.z))
+        hi = contact.vec(std.f64.max(hi.x, v.x), std.f64.max(hi.y, v.y), std.f64.max(hi.z, v.z))
+    }
+    // What hangs on a line only swings a little. What falls may slide away by half of its size.
+    let far = if p.hangs() { 0.3 } else { 0.1 + 0.5 * std.f64.sqrt(p.width * p.width + p.length * p.length) }
+    (contact.vec(lo.x - far, -1.0e30, lo.z - far), contact.vec(hi.x + far, hi.y + 0.1, hi.z + far))
+}

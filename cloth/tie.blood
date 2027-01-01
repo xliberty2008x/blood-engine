@@ -1,0 +1,151 @@
+/// A band around a hanging cloth. It draws together until it is as narrow as asked, and the cloth slips
+/// through it until its threads hang tight.
+namespace cloth
+
+@derive(Copy)
+pub struct Tie {
+    /// Middle of the band.
+    pub at: contact.V
+    pub radius: f64
+    /// How high the band is, in metres.
+    pub height: f64 = 0.02
+}
+
+/// The band as it is now.
+struct Band {
+    tie: Tie
+    at: contact.V
+    radius: f64
+    grips: Vec<Grip> = []
+    looks: u64 = 0
+}
+
+/// Where a thread goes through one of the levels of the band: between point `i` and the next one down.
+@derive(Copy)
+struct Grip { i: u64, level: f64, push: contact.V = contact.V { x: 0.0, y: 0.0, z: 0.0 } }
+
+/// A band draws together at this speed, in m/s.
+const DRAW: f64 = 0.25
+/// Steps after which it is looked for threads that came into the band.
+const SCANS: u64 = 16
+/// A band pulls with a hand's strength and no more, in Pa.
+const HAND: f64 = 300.0
+
+/// A band around everything that hangs at its height now.
+fn Sheet.band(s: Sheet, tie: Tie) -> Band {
+    let (sum, n) = (contact.vec(0.0, 0.0, 0.0), 0u64)
+    let (lo, hi) = (contact.vec(1.0e30, 0.0, 1.0e30), contact.vec(-1.0e30, 0.0, -1.0e30))
+    for i in 0..s.cols * (s.rows - 1) {
+        let (a, b) = (at(s.x, i), at(s.x, i + s.cols))
+        if (a.y - tie.at.y) * (b.y - tie.at.y) > 0.0 || a.y == b.y { continue }
+        let p = a.add(b.sub(a).mul((tie.at.y - a.y) / (b.y - a.y)))
+        n += 1
+        lo = contact.vec(std.f64.min(lo.x, p.x), 0.0, std.f64.min(lo.z, p.z))
+        hi = contact.vec(std.f64.max(hi.x, p.x), 0.0, std.f64.max(hi.z, p.z))
+    }
+    if n == 0 { return Band { tie, at: tie.at, radius: 1.0e30 } }
+    let middle = contact.vec(0.5 * (lo.x + hi.x), tie.at.y, 0.5 * (lo.z + hi.z))
+    let half = hi.sub(lo).mul(0.5)
+    Band { tie, at: middle, radius: std.f64.max(tie.radius, half.long() * 1.02) }
+}
+
+/// Layers fill no more than this share of a band.
+const FILL: f64 = 0.4
+
+/// How narrow a band can be while the layers in it keep as far apart as they do now.
+fn Sheet.narrow(s: Sheet, tie: Tie) -> f64 { std.f64.max(tie.radius, std.f64.sqrt(s.width * s.apart() / (FILL * std.f64.PI))) }
+
+/// What layers fill of a band, in m².
+fn filled(radius: f64) -> f64 { FILL * std.f64.PI * radius * radius }
+
+/// Is the band where it has to be, and as narrow as it may be now?
+fn Band.done(b: Band, least: f64) -> bool { b.radius >= 1.0e29 || (b.at.sub(b.tie.at).long() < 1.0e-9 && b.radius <= least * 1.0001) }
+
+/// Draw the band together by one step, not narrower than `least`.
+fn Band.draw(mut b: Band, least: f64, dt: f64) {
+    if b.radius >= 1.0e29 { return }
+    if b.radius > least { b.radius = std.f64.max(least, b.radius - DRAW * dt) } else { b.radius = std.f64.min(least, b.radius + DRAW * dt) }
+    let way = b.tie.at.sub(b.at)
+    let long = way.long()
+    b.at = if long > PULL * dt { b.at.add(way.mul(PULL * dt / long)) } else { b.tie.at }
+}
+
+/// Threads that cross the levels of the band. The ones that are known stay.
+priv fn Sheet.grip(mut s: Sheet, band: u64) {
+    let cell = s.along()
+    let tie = s.bands[band].tie
+    let n = std.f64.ceil(tie.height / cell).to_u64()
+    let out: Vec<Grip> = []
+    let known: Map<u64, contact.V> = Map.new()
+    for g in s.bands[band].grips { known.insert(g.i * 64 + level(g, tie, n), g.push) }
+    for l in 0..=n {
+        let high = tie.at.y + tie.height * (l.to_f64() / n.to_f64() - 0.5)
+        for i in 0..s.cols * (s.rows - 1) {
+            let (y, z) = (s.x[3 * i + 1] - high, s.x[3 * (i + s.cols) + 1] - high)
+            if (y > 0.0) == (z > 0.0) { continue }
+            out.push(Grip { i, level: high, push: known.get_cloned(i * 64 + l) ?? contact.vec(0.0, 0.0, 0.0) })
+        }
+    }
+    s.bands[band].grips = move out
+}
+priv fn level(g: Grip, t: Tie, n: u64) -> u64 { ((g.level - t.at.y) / t.height * n.to_f64() + 0.5 * n.to_f64() + 0.5).to_u64() }
+
+/// The forces of the band as the last step left them, where the threads go through it now.
+fn Sheet.bind(mut s: Sheet, band: u64, dt: f64) {
+    let least = s.narrow(s.bands[band].tie)
+    s.bands[band].draw(least, dt)
+    if s.bands[band].looks == 0 { s.grip(band); s.bands[band].looks = SCANS }
+    s.bands[band].looks -= 1
+    let last = s.cols * (s.rows - 1)
+    for k in 0..s.bands[band].grips.len() {
+        let g = s.bands[band].grips[k]
+        // The cloth slips through, so the next piece of the thread may be in the band now.
+        let (y, z) = (s.x[3 * g.i + 1] - g.level, s.x[3 * (g.i + s.cols) + 1] - g.level)
+        if (y > 0.0) == (z > 0.0) {
+            let up = std.f64.abs(y) < std.f64.abs(z)
+            if up && g.i >= s.cols { g.i -= s.cols } else if !up && g.i + s.cols < last { g.i += s.cols } else { g.push = contact.vec(0.0, 0.0, 0.0) }
+            s.bands[band].grips[k] = g
+        }
+        let f = through(s.x, g, s.cols)
+        plus(mut s.force, g.i, g.push.mul(1.0 - f))
+        plus(mut s.force, g.i + s.cols, g.push.mul(f))
+    }
+}
+
+/// How far down its piece the thread meets the level.
+@inline priv fn through(x: [f64], g: Grip, cols: u64) -> f64 {
+    let (y, z) = (x[3 * g.i + 1], x[3 * (g.i + cols) + 1])
+    if y == z { 0.5 } else { std.num.clamp((g.level - y) / (z - y), 0.0, 1.0) }
+}
+
+/// Keep the threads inside the band.
+fn Sheet.tighten(mut s: Sheet, band: u64, dt: f64) {
+    let square = dt * dt
+    let (middle, radius) = (s.bands[band].at, s.bands[band].radius - s.fabric.thickness * 0.5)
+    let most = HAND * s.across() * std.f64.min(s.along(), s.bands[band].tie.height)
+    for k in 0..s.bands[band].grips.len() {
+        let g = s.bands[band].grips[k]
+        let (a, c) = (g.i, g.i + s.cols)
+        let f = through(s.x, g, s.cols)
+        let give = square * ((1.0 - f) * (1.0 - f) * s.light[a] + f * f * s.light[c])
+        if !(give > 0.0) { continue }
+        let was = at(s.x, a).mul(1.0 - f).add(at(s.x, c).mul(f))
+        let now = at(s.next, a).mul(1.0 - f).add(at(s.next, c).mul(f)).sub(g.push.mul(give))
+        let away = contact.vec(now.x - middle.x, 0.0, now.z - middle.z)
+        let long = away.long()
+        let new = contact.vec(0.0, 0.0, 0.0)
+        if long > radius && long > 0.0 {
+            let push = std.f64.min(long - radius, most * give)
+            let out = away.mul(-1.0 / long)
+            let slid = now.add(out.mul(push)).sub(was)
+            let rub = slid.sub(out.mul(slid.dot(out))).mul(-1.0)
+            let (far, hold) = (rub.long(), if s.slick { 0.0 } else { s.fabric.grip * push })
+            if far > hold { rub = rub.mul(hold / far) }
+            new = out.mul(push).add(rub).mul(1.0 / give)
+        }
+        let more = new.sub(g.push).mul(square)
+        s.bands[band].grips[k].push = new
+        plus(mut s.next, a, more.mul((1.0 - f) * s.light[a]))
+        plus(mut s.next, c, more.mul(f * s.light[c]))
+    }
+}

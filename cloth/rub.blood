@@ -1,0 +1,309 @@
+/// How a cloth lies on itself. Each point knows the few other parts of the cloth that are nearest to it,
+/// and stays on its side of them.
+namespace cloth
+
+/// A point and a spot of the same sheet that it may touch.
+@derive(Copy)
+struct Touch {
+    i: u64
+    /// The middle of the way to the next point down, instead of the point itself.
+    half: bool = false
+    /// The spot, in cells across and along.
+    u: f64, v: f64
+    /// The way from the spot to the point, one metre long. What was on one side a moment ago still is.
+    out: contact.V
+    /// The nearest spot may slide along the cloth to the point itself. Then there is nothing to touch.
+    on: bool = true
+    /// How hard the spot pushes the point, in newtons.
+    push: contact.V = contact.V { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+/// While the cloth falls, layers keep this share of a cell between them: no point finds a way between
+/// four others then. At rest they come closer.
+const LOOSE: f64 = 0.7
+const CLOSE: f64 = 0.2
+/// In a band they are pressed so hard that they need more.
+const PRESSED: f64 = 0.5
+/// Layers are looked for this share of a cell farther than they keep apart.
+const AROUND: f64 = 0.4
+/// Other parts of the cloth that one point knows.
+const PARTS: u64 = 4
+/// Two layers push each other as hard as this, in Pa, when they are half as far apart as they should be.
+const PRESS: f64 = 100.0
+/// Parts of a cloth that are this many cells from each other along it may already touch. There they
+/// keep this share of the distance, and all of it so many cells farther.
+const NEXT: f64 = 1.6
+const SHARE: f64 = 0.5
+const GROWS: f64 = 0.8
+/// Where the cloth turns towards a point by more than this, the sine of 25 degrees, the point is in a corner
+/// and touches both sides of it. A single spot would jump to and fro between them.
+const RISES: f64 = 0.42
+/// Two spots with ways out that are turned from each other by more are on two parts too: the cosine.
+const SAME: f64 = 0.9
+/// The last bit of a cell before the next one begins.
+const HERE: f64 = 1.0e-9
+
+fn Sheet.apart(s: Sheet) -> f64 { std.f64.max(s.fabric.thickness + 2.0 * AIRY, s.loose * std.f64.min(s.across(), s.along())) }
+
+/// How far two spots of the pattern are from each other along the cloth, in cells, or in distances of two
+/// layers where those are larger.
+@inline priv fn Sheet.along_cloth(s: Sheet, u: f64, v: f64, p: f64, q: f64) -> f64 {
+    let (a, b, apart) = (s.across(), s.along(), s.apart())
+    let (x, y) = ((u - p) * a / std.f64.max(a, apart), (v - q) * b / std.f64.max(b, apart))
+    std.f64.sqrt(x * x + y * y)
+}
+@inline priv fn Sheet.kin(s: Sheet, u: f64, v: f64, p: f64, q: f64, cells: f64) -> bool { s.along_cloth(u, v, p, q) < cells }
+
+/// How far apart two parts of a cloth are that has so little between them. Where the cloth folds they
+/// come together, little by little.
+@inline priv fn Sheet.room(s: Sheet, t: Touch, apart: f64) -> f64 {
+    let (cu, cv) = s.place(t)
+    let far = s.along_cloth(t.u, t.v, cu, cv)
+    apart * std.num.clamp(SHARE + (1.0 - SHARE) * (far - NEXT) / GROWS, 0.0, 1.0)
+}
+
+/// The ways across and along a cell at a spot of it, and the spot.
+@inline priv fn Sheet.ways(s: Sheet, i: u64, j: u64, u: f64, v: f64) -> (contact.V, contact.V, contact.V) {
+    let a = j * s.cols + i
+    let (pa, pb, pc, pd) = (at(s.x, a), at(s.x, a + 1), at(s.x, a + s.cols), at(s.x, a + s.cols + 1))
+    let (fu, fv) = (std.num.clamp(u - i.to_f64(), 0.0, 1.0), std.num.clamp(v - j.to_f64(), 0.0, 1.0))
+    let across = pb.sub(pa).mul(1.0 - fv).add(pd.sub(pc).mul(fv))
+    (across, pc.sub(pa).mul(1.0 - fu).add(pd.sub(pb).mul(fu)), pa.add(pc.sub(pa).mul(fv)).add(across.mul(fu)))
+}
+
+/// Where a cell is nearest to a place, by one step of Newton's from a spot of it.
+@inline priv fn Sheet.nearest(s: Sheet, i: u64, j: u64, u: f64, v: f64, to: contact.V) -> (f64, f64) {
+    let (across, along, here) = s.ways(i, j, u, v)
+    let (left, top) = (i.to_f64(), j.to_f64())
+    let (right, foot) = (left + 1.0 - HERE, top + 1.0 - HERE)
+    let away = to.sub(here)
+    let (aa, ab, bb) = (across.dot(across), across.dot(along), along.dot(along))
+    let (ra, rb) = (across.dot(away), along.dot(away))
+    let det = aa * bb - ab * ab
+    let (p, q) = (std.num.clamp(u, left, right), std.num.clamp(v, top, foot))
+    if det <= 1.0e-6 * aa * bb { return (p, q) }
+    let (x, y) = (p + (ra * bb - rb * ab) / det, q + (rb * aa - ra * ab) / det)
+    // At an edge of the cell only the way along it is left.
+    if x < left || x > right {
+        x = std.num.clamp(x, left, right)
+        y = q + (rb - ab * (x - p)) / bb
+    }
+    if y < top || y > foot {
+        y = std.num.clamp(y, top, foot)
+        x = std.num.clamp(p + (ra - ab * (y - q)) / aa, left, right)
+    }
+    (x, y)
+}
+
+/// The cell on the other side of the thread that a spot of cell `i` lies on, if there are both.
+@inline priv fn beyond(u: f64, i: u64, points: u64) -> Option<u64> {
+    if u - i.to_f64() < 1.0e-6 && i > 0 { return .Some(i - 1) }
+    if u - i.to_f64() > 1.0 - 1.0e-6 && i + 2 < points { return .Some(i + 1) }
+    .None
+}
+
+/// Does the cell (`x`, `y`) beside (`i`, `j`) rise towards the side `out` at a spot on the thread between them?
+@inline priv fn Sheet.rises(s: Sheet, i: u64, j: u64, x: u64, y: u64, u: f64, v: f64, out: contact.V) -> bool {
+    let (across, along, _) = s.ways(i, j, u, v)
+    let (right, down, _) = s.ways(x, y, u, v)
+    let go = if x > i { right } else if x < i { right.mul(-1.0) } else if y > j { down } else { down.mul(-1.0) }
+    let up = along.cross(across)
+    let high = go.dot(up)
+    (if up.dot(out) < 0.0 { -high } else { high }) > RISES * go.long() * up.long()
+}
+
+/// Where the part of the cloth that was nearest to a point at a spot is nearest to it now. `out` is the
+/// side of the cloth that the point is on.
+@inline priv fn Sheet.trail(s: Sheet, u: f64, v: f64, to: contact.V, out: contact.V) -> (f64, f64) {
+    let (i, j) = (std.num.min(u.to_u64(), s.cols - 2), std.num.min(v.to_u64(), s.rows - 2))
+    let (p, q) = s.nearest(i, j, u, v, to)
+    if beyond(p, i, s.cols) is .Some(x) {
+        if !s.rises(i, j, x, j, p, q, out) { let (a, b) = s.nearest(x, j, p, q, to); p = a; q = b; i = x }
+    }
+    if beyond(q, j, s.rows) is .Some(y) {
+        if !s.rises(i, j, i, y, p, q, out) { let (a, b) = s.nearest(i, y, p, q, to); p = a; q = b }
+    }
+    (p, q)
+}
+
+/// Is a spot of cell (`i`, `j`), the nearest one there, the nearest of all around it as well? What the next
+/// cell comes closer with is that cell's.
+@inline priv fn Sheet.lowest(s: Sheet, i: u64, j: u64, u: f64, v: f64, to: contact.V) -> bool {
+    let (_, _, here) = s.ways(i, j, u, v)
+    let out = to.sub(here)
+    if beyond(u, i, s.cols) is .Some(x) {
+        if !s.rises(i, j, x, j, u, v, out) && std.f64.abs(s.nearest(x, j, u, v, to).0 - u) > 1.0e-6 { return false }
+    }
+    if beyond(v, j, s.rows) is .Some(y) {
+        if !s.rises(i, j, i, y, u, v, out) && std.f64.abs(s.nearest(i, y, u, v, to).1 - v) > 1.0e-6 { return false }
+    }
+    true
+}
+
+/// Does a point touch the same part of the cloth twice? Two sides of a corner are not the same, although they
+/// are near each other. But nothing is on both faces of the cloth at one place: there the first touch knows best.
+@inline priv fn Sheet.same(s: Sheet, a: Touch, b: Touch, cells: f64) -> bool {
+    s.kin(a.u, a.v, b.u, b.v, cells) && (a.out.dot(b.out) > SAME || s.front(a) != s.front(b))
+}
+@inline priv fn Sheet.front(s: Sheet, t: Touch) -> bool {
+    let (across, along, _) = s.ways(std.num.min(t.u.to_u64(), s.cols - 2), std.num.min(t.v.to_u64(), s.rows - 2), t.u, t.v)
+    along.cross(across).dot(t.out) > 0.0
+}
+
+/// Where on the grid the touching point is.
+@inline priv fn Sheet.place(s: Sheet, t: Touch) -> (f64, f64) { ((t.i % s.cols).to_f64(), (t.i / s.cols).to_f64() + (if t.half { 0.5 } else { 0.0 })) }
+@inline priv fn Touch.of(t: Touch, x: [f64], cols: u64) -> contact.V { if t.half { at(x, t.i).add(at(x, t.i + cols)).mul(0.5) } else { at(x, t.i) } }
+
+/// The faces of the sheet as they are now, to look for what is near.
+fn Sheet.grow(mut s: Sheet) -> bool {
+    let points: Vec<f32> = Vec.with_capacity(s.x.len())
+    for i in 0..3 * s.cols * s.rows { points.push(s.x[i].to_f32()) }
+    if s.tree.len() > 0 { s.tree[0].refit(points) catch { _ => return false }; return true }
+    let cells: Vec<u32> = Vec.with_capacity((s.cols - 1) * (s.rows - 1) * 6)
+    for j in 0..s.rows - 1 {
+        for i in 0..s.cols - 1 {
+            let k = (j * s.cols + i).to_u32()
+            for q in [k, k + s.cols.to_u32(), k + 1, k + 1, k + s.cols.to_u32(), k + s.cols.to_u32() + 1] { cells.push(q) }
+        }
+    }
+    let t = collide.build(points, cells) catch { _ => return false }
+    s.tree.push(move t)
+    true
+}
+
+/// Find the parts of the cloth around each point. What it touches already stays.
+fn Sheet.meet(mut s: Sheet) {
+    let reach = s.apart() + AROUND * std.f64.min(s.across(), s.along())
+    let crowded = s.crowded(reach)
+    let any = false
+    for c in crowded { if c { any = true } }
+    if !any { s.touch.clear(); return }
+    if !s.grow() { return }
+    let hits: Vec<collide.Hit> = []
+    let seen: Vec<(f64, Touch)> = []
+    let out: Vec<Touch> = Vec.with_capacity(s.touch.len())
+    let old = 0u64
+    let (n, twice) = (s.cols * s.rows, s.long())
+    for q in 0..(if twice { 2 * n - s.cols } else { n }) {
+        // The points in their order, and then the middles between them.
+        let one = Touch { i: if q < n { q } else { q - n }, half: q >= n, u: 0.0, v: 0.0, out: contact.vec(0.0, 0.0, 0.0) }
+        if !crowded[one.i] && !(one.half && crowded[one.i + s.cols]) {
+            while old < s.touch.len() && s.touch[old].i == one.i && s.touch[old].half == one.half { old += 1 }
+            continue
+        }
+        let first = out.len()
+        let (cu, cv) = s.place(one)
+        let p = one.of(s.x, s.cols)
+        while old < s.touch.len() && s.touch[old].i == one.i && s.touch[old].half == one.half {
+            let t = s.touch[old]
+            old += 1
+            if !t.on || p.sub(s.spot(t.u, t.v).of(s.x)).long() > reach { continue }
+            let known = false
+            for k in first..out.len() { if s.same(out[k], t, 1.0) { known = true } }
+            if !known { out.push(t) }
+        }
+        s.tree[0].near([p.x.to_f32(), p.y.to_f32(), p.z.to_f32()], reach.to_f32(), mut hits) catch { _ => continue }
+        seen.clear()
+        for h in hits {
+            let cell = h.triangle / 2
+            let on = if h.triangle % 2 == 0 { 0.333f64 } else { 0.667f64 }
+            let (a, b) = ((cell % (s.cols - 1)).to_f64(), (cell / (s.cols - 1)).to_f64())
+            // The cells around the point itself.
+            if std.f64.abs(a + 0.5 - cu) < 1.0 && std.f64.abs(b + 0.5 - cv) < 1.0 { continue }
+            let (i, j) = (cell % (s.cols - 1), cell / (s.cols - 1))
+            let (u, v) = s.nearest(i, j, a + on, b + on, p)
+            let (nu, nv) = s.nearest(i, j, u, v, p)
+            u = nu
+            v = nv
+            if s.kin(cu, cv, u, v, NEXT) { continue }
+            let way = p.sub(s.spot(u, v).of(s.x))
+            let long = way.long()
+            if long > 1.0e-9 && long <= reach && s.lowest(i, j, u, v, p) { seen.push((long, Touch { u, v, out: way.mul(1.0 / long), ..one })) }
+        }
+        while out.len() - first < PARTS {
+            let best = 1.0e30f64
+            let which = 0u64
+            for q in 0..seen.len() {
+                let (long, t) = seen[q]
+                if long >= best { continue }
+                let known = false
+                for k in first..out.len() { if s.same(out[k], t, 2.0) { known = true } }
+                if !known { best = long; which = q }
+            }
+            if best > reach { break }
+            out.push(seen[which].1)
+        }
+    }
+    s.touch = move out
+}
+
+/// Keep the layers apart.
+fn Sheet.rub(mut s: Sheet, dt: f64) {
+    let (all, square) = (s.apart(), dt * dt)
+    let reach = all + AROUND * std.f64.min(s.across(), s.along())
+    for k in 0..s.touch.len() {
+        let t = s.touch[k]
+        if !t.on { continue }
+        let apart = s.room(t, all)
+        let p = s.spot(t.u, t.v)
+        let light = if t.half { 0.25 * (s.light[t.i] + s.light[t.i + s.cols]) } else { s.light[t.i] }
+        let give = square * (light + p.wa * p.wa * s.light[p.a] + p.wb * p.wb * s.light[p.b] + p.wc * p.wc * s.light[p.c] + p.wd * p.wd * s.light[p.d])
+        if !(give > 0.0) { continue }
+        let was = t.of(s.x, s.cols).sub(p.of(s.x))
+        let far = was.long()
+        let new = contact.vec(0.0, 0.0, 0.0)
+        let old = t.push
+        if far < reach {
+            // A point that slipped through goes back the way it came.
+            let high = if was.dot(t.out) < 0.0 { -far } else { far }
+            if far > 1.0e-9 { t.out = was.mul(1.0 / high) }
+            let out = t.out
+            let now = t.of(s.next, s.cols).sub(p.of(s.next)).sub(old.mul(give))
+            // The nearer the layers, the harder they push, and never through.
+            let hard = give * PRESS * s.across() * s.along() / std.f64.max(high, 0.05 * apart)
+            let push = std.f64.max(0.0, apart - now.dot(out)) * hard / (1.0 + hard)
+            if push > 0.0 {
+                now = now.add(out.mul(push))
+                let slid = now.sub(was)
+                let rub = slid.sub(out.mul(slid.dot(out))).mul(-1.0)
+                let (long, most) = (rub.long(), if s.slick { 0.0 } else { s.fabric.grip * push })
+                if long > most { rub = rub.mul(most / long) }
+                new = out.mul(push).add(rub).mul(1.0 / give)
+            }
+        }
+        t.push = new
+        s.touch[k] = t
+        let f = new.sub(old).mul(square)
+        if t.half {
+            plus(mut s.next, t.i, f.mul(0.5 * s.light[t.i]))
+            plus(mut s.next, t.i + s.cols, f.mul(0.5 * s.light[t.i + s.cols]))
+        } else { plus(mut s.next, t.i, f.mul(light)) }
+        plus(mut s.next, p.a, f.mul(-p.wa * s.light[p.a]))
+        plus(mut s.next, p.b, f.mul(-p.wb * s.light[p.b]))
+        plus(mut s.next, p.c, f.mul(-p.wc * s.light[p.c]))
+        plus(mut s.next, p.d, f.mul(-p.wd * s.light[p.d]))
+    }
+}
+
+/// The forces between the layers as the last step left them, at the spots that are nearest now.
+fn Sheet.press(mut s: Sheet) {
+    for k in 0..s.touch.len() {
+        let t = s.touch[k]
+        if !t.on { continue }
+        let (u, v) = s.trail(t.u, t.v, t.of(s.x, s.cols), t.out)
+        let (cu, cv) = s.place(t)
+        if s.kin(cu, cv, u, v, NEXT) { s.touch[k].on = false; continue }
+        s.touch[k].u = u
+        s.touch[k].v = v
+        if t.push.dot(t.push) == 0.0 { continue }
+        let q = s.spot(u, v)
+        if t.half {
+            plus(mut s.force, t.i, t.push.mul(0.5))
+            plus(mut s.force, t.i + s.cols, t.push.mul(0.5))
+        } else { plus(mut s.force, t.i, t.push) }
+        plus(mut s.force, q.a, t.push.mul(-q.wa))
+        plus(mut s.force, q.b, t.push.mul(-q.wb))
+        plus(mut s.force, q.c, t.push.mul(-q.wc))
+        plus(mut s.force, q.d, t.push.mul(-q.wd))
+    }
+}
