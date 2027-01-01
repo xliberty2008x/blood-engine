@@ -1,0 +1,131 @@
+{
+ "format": "blood.piece/1",
+ "name": "table",
+ "version": 1,
+ "about": "Дерев'яний стіл на чотирьох ніжках",
+ "params": {
+  "width": {
+   "default": 1.4,
+   "min": 0.5,
+   "max": 3,
+   "about": "ширина, м"
+  },
+  "depth": {
+   "default": 0.7,
+   "min": 0.4,
+   "max": 1.5,
+   "about": "глибина, м"
+  },
+  "height": {
+   "default": 0.75,
+   "min": 0.4,
+   "max": 1.1,
+   "about": "висота стільниці, м"
+  },
+  "color": {
+   "default": "#a9805a",
+   "about": "колір дерева"
+  }
+ },
+ "materials": [
+  {
+   "id": "wood",
+   "recipe": "oak_quartersawn",
+   "color": "=color",
+   "contrast": 0.45,
+   "roughness": 0.45
+  }
+ ],
+ "objects": [
+  {
+   "id": "top",
+   "shape": {
+    "kind": "box",
+    "size": [
+     "=width",
+     0.04,
+     "=depth"
+    ],
+    "round": 0.006
+   },
+   "at": [
+    0,
+    "=height - 0.02",
+    0
+   ],
+   "material": "wood"
+  },
+  {
+   "id": "leg_a",
+   "shape": {
+    "kind": "box",
+    "size": [
+     0.06,
+     "=height - 0.04",
+     0.06
+    ],
+    "round": 0.004
+   },
+   "at": [
+    "=1 * (width / 2 - 0.08)",
+    "=(height - 0.04) / 2",
+    "=1 * (depth / 2 - 0.08)"
+   ],
+   "material": "wood"
+  },
+  {
+   "id": "leg_b",
+   "shape": {
+    "kind": "box",
+    "size": [
+     0.06,
+     "=height - 0.04",
+     0.06
+    ],
+    "round": 0.004
+   },
+   "at": [
+    "=-1 * (width / 2 - 0.08)",
+    "=(height - 0.04) / 2",
+    "=1 * (depth / 2 - 0.08)"
+   ],
+   "material": "wood"
+  },
+  {
+   "id": "leg_c",
+   "shape": {
+    "kind": "box",
+    "size": [
+     0.06,
+     "=height - 0.04",
+     0.06
+    ],
+    "round": 0.004
+   },
+   "at": [
+    "=1 * (width / 2 - 0.08)",
+    "=(height - 0.04) / 2",
+    "=-1 * (depth / 2 - 0.08)"
+   ],
+   "material": "wood"
+  },
+  {
+   "id": "leg_d",
+   "shape": {
+    "kind": "box",
+    "size": [
+     0.06,
+     "=height - 0.04",
+     0.06
+    ],
+    "round": 0.004
+   },
+   "at": [
+    "=-1 * (width / 2 - 0.08)",
+    "=(height - 0.04) / 2",
+    "=-1 * (depth / 2 - 0.08)"
+   ],
+   "material": "wood"
+  }
+ ]
+}

@@ -42,6 +42,8 @@ pub struct UseDoc {
     pub scale: f64 = 1.0
     /// Clips for the character instead of those that its file names.
     pub play: Vec<CueDoc> = []
+    /// Choices of a file that is a recipe, such as `{"height": 12}`. The names are those of its `params`.
+    pub set: std.json.Value = std.json.Value.Null
 }
 
 /// What weighs something or yields. The first row that matches a part describes it, as in `bind`, and a part
@@ -364,11 +366,13 @@ pub struct WoodsDoc {
     /// `pine`: bare trunk below, needles above. `bare`: a tree without leaves. `bush`: many thin stems.
     pub kind: str
     /// Corners [x, z] of the ground where they grow, in order around it.
-    pub area: Vec<Vec<f64>>
+    pub area: Vec<Vec<f64>> = []
+    /// One plant at this [x, z] instead of many over an area: a tree by the door.
+    pub stem: Vec<f64> = []
     /// Height of the ground.
     pub y: f64 = 0.0
     /// One plant for each square of this size, somewhere in it.
-    pub spacing: f64
+    pub spacing: f64 = 0.0
     /// The lowest and the highest plant.
     pub height: Vec<f64>
     pub bark: str
