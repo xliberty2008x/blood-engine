@@ -143,3 +143,53 @@ test "останню висоту не розмиває округлення о�
     let (_,g) = advance(b,[a],0.0,src)?
     assert g[0]==0.0625
 }
+
+test "відбиток між вузлами не запускає осипання" {
+    let bed=test_bed()
+    let src=Vec.filled(1681,0.125f32)
+    src[840]=0.25
+    let l=load()
+    l.x=bed.pitch*0.5
+    l.z=bed.pitch*0.5
+    l.pads[0].radius=bed.pitch*0.25
+    bed.passes=2
+    let (out,gaps)=advance(bed,[l],0.25,src)?
+    assert out[840]==0.25 && gaps[0]== -0.046875
+    for i in 0u64..src.len() { assert out[i]==src[i] }
+    // Точка атаки на вузлі, але зсув менший за крок f32.
+    l=load()
+    let (tiny,_)=advance(bed,[l.clone()],1.0e-12,src)?
+    for i in 0u64..src.len() { assert tiny[i]==src[i] }
+    // Порожній вузол за додатного запиту також не зрушує сусідів.
+    src[840]=0.0
+    src[841]=0.25
+    l.pads[0].radius=bed.pitch*0.25
+    l.pads[0].target=16.0
+    let (empty,_)=advance(bed,[l],0.25,src)?
+    for i in 0u64..src.len() { assert empty[i]==src[i] }
+}
+
+test "внутрішні вузли після перенесення читаються без домішки сусідів" {
+    let b=test_bed()
+    b.width=8
+    b.pitch=0.01
+    let a=load()
+    a.gap=0.0
+    let src=Vec.filled(32,0.125f32)
+    src[17]=0.0625
+    for x0 in [1.0e6f64,35184372088832.0] {
+        b.x0=x0
+        b.z0= -x0
+        a.x=b.x0+b.pitch
+        a.z=b.z0+2.0*b.pitch
+        let (_,g)=advance(b,[a.clone()],0.0,src)?
+        assert g[0]==0.0625
+    }
+    // Поза точним вузлом інтерполяцію зберігаємо.
+    b.x0=0.0
+    b.z0=0.0
+    a.x=b.pitch*1.25
+    a.z=b.pitch*2.0
+    let (_,g)=advance(b,[a],0.0,src)?
+    assert g[0]==0.046875
+}

@@ -66,14 +66,22 @@ priv fn valid(b: Bed, dt: f64, h: [f32]) fails { Problem } {
     }
 }
 
+// Віднімання далекого початку може зсунути навіть внутрішній вузол.
+// Належність до вузла звіряємо за вихідною координатою, без допуску.
+priv fn coordinate(x: f64, origin: f64, pitch: f64, inv: f64, last: f64) -> f64 {
+    if x==origin { return 0.0 }
+    if x==origin+last*pitch { return last }
+    let u=(x-origin)*inv
+    let m=std.f64.floor(u+0.5)
+    if m>0.0 && m<last && x==origin+m*pitch { m } else { u }
+}
+
 priv fn cell(b: Bed, rows: u64, x: f64, z: f64) -> (f64,f64) fails { Problem } {
     let inv = 1.0/b.pitch
     let xmax = (b.width-1).to_f64()
     let zmax = (rows-1).to_f64()
-    // Спершу звіряємо кінець у вихідних координатах. Після віднімання
-    // далекого початку похибка в одиницях кроку може перевищити кілька ULP.
-    let u = if x!=b.x0 && x==b.x0+xmax*b.pitch { xmax } else { (x-b.x0)*inv }
-    let v = if z!=b.z0 && z==b.z0+zmax*b.pitch { zmax } else { (z-b.z0)*inv }
+    let u=coordinate(x,b.x0,b.pitch,inv,xmax)
+    let v=coordinate(z,b.z0,b.pitch,inv,zmax)
     // Наприклад, (0.4−0.1)·10 може дати сусіднє число після 3.
     let eps = 8.0*2.220446049250313e-16
     if !std.f64.is_finite(u) || !std.f64.is_finite(v) || u<0.0 || v<0.0 ||
@@ -109,6 +117,16 @@ priv fn imprint(b: Bed, u: f64, v: f64, radius: f64, cut: f64, mut h: Vec<f32>) 
     let z = ((v-top.to_f64())*b.pitch).to_f32()
     try {
         sand.stamp(cols,b.pitch.to_f32(),x,z,radius.to_f32(),cut.to_f32(),mut buf)?
+        // Мала пляма між вузлами чи зсув нижче точності f32 можуть
+        // залишити всі товщини незмінними. Тоді немає нового осипання.
+        let changed=false
+        for i in 0u64..buf.len() {
+            if buf[i]!=h[(top+i/cols)*b.width+left+i%cols] {
+                changed=true
+                break
+            }
+        }
+        if !changed { return }
         sand.settle(cols,b.pitch.to_f32(),b.slope,b.passes,mut buf)?
     } catch { e => fail why(e.code,e.at,e.message) }
     for i in 0u64..buf.len() { h[(top+i/cols)*b.width+left+i%cols] = buf[i] }
