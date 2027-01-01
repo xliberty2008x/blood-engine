@@ -181,6 +181,7 @@ priv fn World.check_parts(w: World, d: SceneDoc, doc: PackageDoc, back: [Loaded]
     let painted = Held { name: "paint_steps_p99", limit: PAINTED_STEPS }
     for part in w.parts {
         let look = w.looks[part.look]
+        if look.bare { continue }
         let before = Surface {}
         let wanted: Vec<bloodshot.V3> = []
         for c in part.color { wanted.push(look.paint(c)) }

@@ -52,7 +52,7 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     std.sys.Fs.make_dir_all(if keep { folder } else { dir })?
     let path = std.path.join(dir, "$name.mp4")
     let stage = Stage.new(w, d, opt)?
-    let video = bloodshot.Encoder.open(path, bloodshot.CanvasSpec { fps: bloodshot.Fps(k.fps.to_u32()), ..stage.scene.spec }, [], bloodshot.RenderOptions {})?
+    let video = bloodshot.Encoder.open(path, bloodshot.CanvasSpec { fps: bloodshot.Fps(k.fps.to_u32()), ..stage.canvas }, [], bloodshot.RenderOptions {})?
     let hash = std.crypto.Sha256.new()
     let bytes = 0u64
     let (dark, clipped, crushed) = (Worst { value: 1.0, frame: 0 }, Worst { value: -1.0, frame: 0 }, Worst { value: -1.0, frame: 0 })

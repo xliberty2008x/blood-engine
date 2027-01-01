@@ -75,6 +75,8 @@ pub fn srgb(x: f32) -> f32 {
     let c = std.f32.clamp(x, 0.0, 1.0)
     if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }
 }
+/// And back: the light that an sRGB value from 0 to 1 stands for.
+pub fn linear(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
 
 /// Each row stores its differences to the row above, which suits smooth maps.
 pub fn Pixels.png(p: Pixels) -> Vec<u8> {
