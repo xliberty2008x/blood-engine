@@ -11,7 +11,7 @@ scripts/setup.sh --install
 scripts/blood-engine render examples/workbench/scene.json --out out --samples 16
 ```
 
-> **Перший зріз.** Працюють опис сцени, кадр, експорт і перевірка пакета. Анімації, фізики та запуску в самій Studio ще немає. [Що далі](docs/product/roadmap.md) · [Як користуватися](docs/agents/engine.md) · [Чому так побудовано](docs/decisions/DEC-002.md)
+> **Куди йдемо.** Великі сюжетні ігри, зокрема для телефонів, які роблять агенти. Зараз працюють опис сцени, кадр, відео, скелет, тканина, більярдні кулі й пакет для Roblox. Сцену наживо на телефоні й у самій Studio ще не запускали. [Шість етапів](docs/product/roadmap.md) · [Як користуватися](docs/agents/engine.md) · [Чому так побудовано](docs/decisions/DEC-002.md)
 
 ## Питання, з якого все почалося
 
