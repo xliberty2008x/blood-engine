@@ -1,0 +1,85 @@
+namespace pile
+
+@derive(Show, std.Json)
+pub struct PileProblem {
+    pub code: i32
+    pub index: u64
+    pub message: str
+}
+
+/// Unit direction in the plane of bending, normal component first.
+/// All distances share a unit. Band is a fraction of the link length.
+pub fn pile_contact(rise: f32, height: f32, span: f32, radius: f32, band: f32) -> [f32;2] {
+    let limit=(radius-height)/span
+    let k=std.num.min(band,1.0f32-limit)
+    let d=rise-limit
+    let y=if d>=k {rise} else if d<= -k {limit} else {
+        let w=d+k
+        limit+0.25f32*w*(w/k)
+    }
+    let c=std.f32.clamp(y,-1.0f32,1.0f32)
+    [c,std.f32.sqrt((1.0f32-c)*(1.0f32+c))]
+}
+
+/// Validate the full batch before writing any results.
+pub fn pile_rows(rows: [f32], mut out: [f32]) fails { PileProblem } {
+    if rows.len()%5!=0 || out.len()!=rows.len()/5*2 {
+        fail PileProblem {code:-1,index:out.len(),message:"Give five inputs and two outputs per link."}
+    }
+    for i in 0u64..rows.len() {
+        let x=rows[i]
+        let j=i%5
+        if !std.f32.is_finite(x) || (j==0 && std.f32.abs(x)>1.0) || (j!=0 && x<0.0) ||
+           (j==2 && x==0.0) || (j==3 && x>rows[i-1]) || (j==4 && x>1.0) {
+            fail PileProblem {code:-2,index:i,message:"Check direction, height, length, radius and transition band."}
+        }
+    }
+    for i in 0u64..rows.len()/5 {
+        let a=pile_contact(rows[5*i],rows[5*i+1],rows[5*i+2],rows[5*i+3],rows[5*i+4])
+        out[2*i]=a[0]
+        out[2*i+1]=a[1]
+    }
+}
+
+@export("pile_sample")
+pub fn pile_sample(rows: [f32], mut out: [f32]) -> i32 {
+    try { pile_rows(rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "pile: vertical compression, grazing and detachment" {
+    let v=pile_contact(-1.0,0.25,1.0,0.0,0.125)
+    assert v[0]== -0.25f32 && std.f32.abs(v[1]-std.f32.sqrt(0.9375f32))<1e-6
+    assert pile_contact(-0.5,0.6,1.0,0.1,0.25)[0]== -0.4375f32
+    let free=pile_contact(-1.0,1.375,1.0,0.125,0.25)
+    assert free[0]== -1.0f32 && free[1]==0.0f32
+}
+
+test "pile: length and clearance at three scales through lift and touchdown" {
+    for span in [0.02f32,1.0,3.75] {
+        for rise in [-1.0f32,-0.61,0.0,0.35,1.0] {
+            let prev=1.0f32
+            for i in 0u64..129 {
+                let h=span*i.to_f32()/64.0f32
+                let r=span*0.13f32
+                let a=pile_contact(rise,h,span,r,0.2)
+                assert h+a[0]*span>=r-1e-5f32
+                assert a[0]<=prev+1e-6f32 && a[0]>=rise-1e-6f32
+                assert std.f32.abs(a[0]*a[0]+a[1]*a[1]-1.0f32)<1e-6
+                prev=a[0]
+            }
+            assert prev==rise
+        }
+    }
+}
+
+test "pile: bad rows fail atomically" {
+    let x=[0.0f32,0.0,1.0,1.0,0.0, 0.0,0.0,1.0,0.5,0.0]
+    let a=[2.0f32;4]
+    assert pile_sample(x[0..9],mut a)== -1
+    assert pile_sample(x,mut a[0..3])== -1
+    for bad in [-1.0f32,1.01,std.f32.from_bits(0x7fc00000u32)] {
+        x[8]=bad
+        assert pile_sample(x,mut a)== -2
+    }
+    for i in 0u64..4 {assert a[i]==2.0f32}
+}
