@@ -1,0 +1,150 @@
+namespace facebind
+
+priv fn sheet(name:str,height:f32) -> meshframe.Part {
+    meshframe.Part {name:name.clone(), indices:[0,1,2,1,3,2],
+        positions:[0.0,0.0,0.0, 0.0,0.0,4.0, 2.0,height,0.0, 2.0,0.0,4.0],
+        normals:[0.0,1.0,0.0, 0.0,1.0,0.0, 0.0,1.0,0.0, 0.0,1.0,0.0]}
+}
+
+priv fn cross_section(w:f32) -> Section {
+    Section { half_width:w, normal:[0.0,0.0,1.0], color:[1.0,0.5,0.25] }
+}
+
+priv fn sample() -> Profile {
+    Profile { source:"plate", name:"tab", weights:[0.25,0.25,0.5], faces:[0],
+        start:cross_section(0.125), axis:[0.0,0.0,1.0], fallback:[1.0,0.0,0.0],
+        links:[Link{length:0.5,tip:cross_section(0.0)}] }
+}
+
+priv fn rejected(p:Profile,a:[meshframe.Part],b:[meshframe.Part],kind:str) -> bool {
+    try {
+        let binding=bind(p,a)?
+        let _=place(binding,b)?
+        false
+    }
+    catch { e => e.code==kind }
+}
+
+test "зміна пози та порядку імен, незмінна прив'язка" {
+    let p=std.json.decode<Profile>(std.json.encode(sample()))?
+    let a=[sheet("plate",0.0),sheet("other",2.0)]
+    let b=[sheet("other",3.0),sheet("plate",0.5)]
+    let saved=meshframe.encode(b)?
+    let r=bind(p,a)?
+    let first=place(r,a)?
+    let last=place(r,b)?
+    assert first.lines==[1.0f32,0.0,1.0,1.0,0.5,1.0]
+    assert last.lines==[1.0f32,0.25,1.0,1.0,0.75,1.0]
+    assert last.part.name=="tab" && last.part.indices.len()==3
+    assert meshframe.encode(b)?==saved
+}
+
+test "байти GLB як у прямого виклику bristle з готовими масивами" {
+    let a=[sheet("plate",0.5)]
+    let r=bind(sample(),a)?
+    let out=place(r,a)?
+    let q=bristle.grow(
+        [0.0f32,0.0,0.0,0.0,1.0,0.0, 0.0,0.0,4.0,0.0,1.0,0.0,
+         2.0,0.5,0.0,0.0,1.0,0.0, 2.0,0.0,4.0,0.0,1.0,0.0],
+        [0u32,1,2],[0.25f32,0.25,0.5],[0.0f32,0.0,0.0,0.0,0.0,0.0,0.0,1.0],
+        [1u32],[0.0f32,1.0,0.0,0.0,0.5,0.0,0.0],[],[],
+        [0.0f32,0.0,1.0,1.0,0.0,0.0,0.0],
+        [0.125f32,0.0,0.0,1.0,1.0,0.5,0.25, 0.0,0.0,0.0,1.0,1.0,0.5,0.25])?
+    let target=meshframe.Part {name:"tab",positions:q.mesh.positions,normals:q.mesh.normals,
+                               colors:q.mesh.colors,indices:q.mesh.indices}
+    assert out.lines==q.lines
+    assert meshframe.encode([out.part])?==meshframe.encode([target])?
+}
+
+test "окремі ваги, дві опори і по дві ланки" {
+    let p=sample()
+    p.faces=[0,1]
+    p.weights=[0.25,0.25,0.5, 1.0,0.0,0.0]
+    p.links[0].tip.half_width=0.0625
+    p.links.push(Link{direction:[0.0,2.0,0.0],length:0.25,tip:cross_section(0.0)})
+    let a=[sheet("plate",0.0)]
+    let r=bind(p,a)?
+    let out=place(r,a)?
+    assert out.lines.len()==18 && out.part.positions.len()==30 && out.part.indices.len()==18
+    assert out.lines[7]==0.75 && out.lines[9]==0.0 && out.lines[11]==4.0
+    assert out.lines[16]==0.75 && out.lines[17]==4.0
+}
+
+test "перестановка індексів у вибраній грані потребує нової прив'язки" {
+    let a=[sheet("plate",0.0)]
+    let b=[sheet("plate",0.0)]
+    b[0].indices=[0,2,1,1,3,2]
+    assert rejected(sample(),a,b,"topology")
+    assert b[0].indices[1]==2 && a[0].indices[1]==1
+    b[0].indices=[0,1,2,1,2,3]
+    let r=bind(sample(),a)?
+    assert place(r,b)?.lines==place(r,a)?.lines
+}
+
+test "відсутня чи неоднозначна основа, збіг з назвою результату" {
+    let a=[sheet("plate",0.0)]
+    assert rejected(sample(),a,[sheet("other",0.0)],"missing")
+    assert rejected(sample(),a,[sheet("plate",0.0),sheet("plate",1.0)],"duplicate")
+    assert rejected(sample(),a,[sheet("plate",0.0),sheet("tab",1.0)],"taken")
+    let p=sample()
+    p.name="plate"
+    assert rejected(p,a,a,"name")
+}
+
+test "зміна розміру та пошкодження останньої вибраної грані" {
+    let p=sample()
+    p.faces=[0,1]
+    let a=[sheet("plate",0.0)]
+    let b=[sheet("plate",0.5)]
+    b[0].indices[5]=4294967295u32
+    assert rejected(p,a,b,"index")
+    b[0].indices=[0,1,2]
+    assert rejected(p,a,b,"face")
+    b[0].normals.pop()?
+    assert rejected(p,a,b,"surface")
+    assert a[0].indices[5]==2 && a[0].positions[7]==0.0
+}
+
+test "помилкові параметри відхиляються до повернення сітки" {
+    let a=[sheet("plate",0.0)]
+    let p=sample()
+    p.links[0].direction=[1.0]
+    assert rejected(p,a,a,"link")
+    p=sample()
+    p.start.color=[0.5,0.5]
+    assert rejected(p,a,a,"layout")
+    p=sample()
+    p.weights[2]=0.0
+    assert rejected(p,a,a,"anchors")
+    p=sample()
+    p.links[0].length= -0.2
+    assert rejected(p,a,a,"layer")
+    p=sample()
+    p.faces=[]
+    assert rejected(p,a,a,"count")
+}
+
+test "після взаємного скорочення нормалей напрямок існує до звуження у f32" {
+    let p=sample()
+    p.weights=[0.375,0.375,0.25]
+    let a=[sheet("plate",0.0)]
+    a[0].normals=[1.0,0.0,0.0, -1.0,0.0,0.0, 0.0,std.f32.from_bits(1u32),0.0, 0.0,1.0,0.0]
+    let r=bind(p,a)?
+    let q=place(r,a)?
+    assert q.lines[4]==0.5 && q.lines[0]==q.lines[3] && q.lines[2]==q.lines[5]
+    a[0].normals[7]=0.0
+    assert rejected(p,a,a,"anchors")
+}
+
+test "рядки прив’язки використовують ваги у вихідному порядку" {
+    let p=sample()
+    p.faces=[0,0,0]
+    p.weights=[1.0,0.0,0.0, 0.0,1.0,0.0, 0.0,0.0,1.0]
+    let a=[sheet("plate",0.25)]
+    let q=place(bind(p,a)?,a)?
+    assert q.lines[0]==0.0 && q.lines[2]==0.0
+    assert q.lines[6]==0.0 && q.lines[8]==4.0
+    assert q.lines[12]==2.0 && q.lines[13]==0.25
+    p.weights[8]=std.f32.from_bits(0x7fc00000u32)
+    assert rejected(p,a,a,"anchors")
+}

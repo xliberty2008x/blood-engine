@@ -1,0 +1,169 @@
+namespace facebind
+
+pub struct Problem { pub code:str, pub at:u64, pub message:str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Section {
+    pub half_width:f32
+    pub normal:Vec<f32>
+    pub color:Vec<f32>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Link {
+    pub length:f32
+    pub direction:Vec<f32> = []
+    pub tip:Section
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Profile {
+    pub source:str
+    pub name:str
+    pub faces:Vec<u32>
+    pub weights:Vec<f32>
+    pub start:Section
+    pub links:Vec<Link>
+    pub axis:Vec<f32>
+    pub fallback:Vec<f32>
+    pub roll:f32 = 0.0
+}
+
+pub struct Binding {
+    profile:Profile
+    indices:Vec<u32>
+}
+
+pub struct Layer {
+    pub part:meshframe.Part
+    pub lines:Vec<f32>
+}
+
+priv fn issue(code:str,at:u64,message:str) -> Problem {
+    Problem{code:code.clone(),at,message:message.clone()}
+}
+
+priv fn valid(s:Section) -> bool { s.color.len()==3 && s.normal.len()==3 }
+
+priv fn shapes(p:Profile) fails {Problem} {
+    let n=p.faces.len()
+    let m=p.links.len()
+    if p.name=="" || p.source=="" || p.source==p.name {
+        fail issue("name",0,"вкажи різні імена опори та нового вузла")
+    }
+    if n==0 || n>4294967295u64/6 || m==0 || m>2147483647u64 || n>4294967295u64/(2*m+1) {
+        fail issue("count",0,"потрібні грані та ланки в межах індексів u32")
+    }
+    if (p.weights.len()!=3 && p.weights.len()!=n*3) ||
+       !valid(p.start) || p.axis.len()!=3 || p.fallback.len()!=3 {
+        fail issue("layout",0,"перевір розмір ваг, перерізів і напрямків")
+    }
+    for i in 0u64..m {
+        let step=p.links[i]
+        if !valid(step.tip) || (step.direction.len()!=0 && step.direction.len()!=3) {
+            fail issue("link",i,"вкажи напрямок із трьох чисел або порожній та кінцевий переріз")
+        }
+    }
+}
+
+priv fn source(p:Profile,parts:[meshframe.Part]) -> u64 fails {Problem} {
+    let found=parts.len()
+    for i in 0u64..parts.len() {
+        if parts[i].name==p.name { fail issue("taken",i,"назву нового вузла вже зайнято") }
+        if parts[i].name==p.source {
+            if found!=parts.len() { fail issue("duplicate",i,"ім’я опори неоднозначне") }
+            found=i
+        }
+    }
+    if found==parts.len() { fail issue("missing",0,"потрібна іменована опора") }
+    found
+}
+
+priv fn corners(p:Profile,part:meshframe.Part) -> Vec<u32> fails {Problem} {
+    let n=part.positions.len()/3
+    if n==0 || part.positions.len()!=n*3 || part.normals.len()!=n*3 || part.indices.len()%3!=0 {
+        fail issue("surface",0,"узгодь масиви положень, нормалей та індексів опори")
+    }
+    let ids=Vec.with_capacity(p.faces.len()*3)
+    for i in 0u64..p.faces.len() {
+        let j=p.faces[i].to_u64()*3
+        if j>=part.indices.len() { fail issue("face",i,"обери наявну грань") }
+        for k in j..j+3 {
+            let id=part.indices[k]
+            if id==0xffffffffu32 || id.to_u64()>=n { fail issue("index",i,"індекс виходить за межі сітки") }
+            ids.push(id)
+        }
+    }
+    ids
+}
+
+/// Зафіксувати вибрані трійки. Імена та порядок решти частин не зберігаються.
+pub fn bind(p:Profile,parts:[meshframe.Part]) -> Binding fails {Problem} {
+    shapes(p)?
+    let at=source(p,parts)?
+    Binding { profile:p.clone(),indices:corners(p,parts[at])? }
+}
+
+priv fn append_section(mut data:Vec<f32>,s:Section) {
+    data.push(s.half_width)
+    for v in s.normal { data.push(v) }
+    for v in s.color { data.push(v) }
+}
+
+/// Повторно знайти опору за іменем. Перестановка вибраної трійки
+/// змінила б значення ваг, тому вимагає нової явної прив'язки.
+pub fn place(b:Binding,parts:[meshframe.Part]) -> Layer fails {Problem} {
+    let p=b.profile
+    let slot=source(p,parts)?
+    let mesh=parts[slot]
+    let ids=corners(p,mesh)?
+    if ids!=b.indices { fail issue("topology",slot,"змінилися вершини обраної грані") }
+    let field=Vec.with_capacity(mesh.positions.len()*2)
+    for i in 0u64..mesh.positions.len()/3 {
+        for j in 0u64..3 { field.push(mesh.positions[3*i+j]) }
+        for j in 0u64..3 { field.push(mesh.normals[3*i+j]) }
+    }
+    let n=p.faces.len()
+    let weights=Vec.with_capacity(3*n)
+    for k in 0u64..3*n { weights.push(p.weights[k%p.weights.len()]) }
+    let l=n*p.links.len()
+    let ends=Vec.with_capacity(n)
+    let links=Vec.with_capacity(7*l)
+    let frames=Vec.with_capacity(7*n)
+    let look=Vec.with_capacity(7*(n+l))
+    // Основу вже переміщено. Додаткова сила та радіус дорівнюють нулю.
+    let response=Vec.filled(8*n,0.0f32)
+    for i in 0u64..n {
+        response[8*i+7]=1.0
+        ends.push(((i+1)*p.links.len()).to_u32())
+        for v in p.axis { frames.push(v) }
+        for v in p.fallback { frames.push(v) }
+        frames.push(p.roll)
+        append_section(mut look,p.start)
+        for item in p.links {
+            // Межа косинуса 1 у filament означає точний напрямок нормалі
+            // після інтерполяції у f64. Не звужуємо її перед нормуванням.
+            let fixed=item.direction.len()==0
+            if fixed {
+                for v in item.tip.normal { links.push(v) }
+            } else {
+                for v in item.direction { links.push(v) }
+            }
+            let cosine=if fixed {1.0f32} else {0.0f32}
+            for v in [0.0f32,item.length,cosine,0.0] { links.push(v) }
+            append_section(mut look,item.tip)
+        }
+    }
+    let q=try { bristle.grow(field,ids,weights,response,ends,links,[],[],frames,look)? }
+        catch { e => {
+            if e.code>= -5 { fail issue("anchors",e.at,e.message) }
+            fail issue("layer",e.at,e.message)
+        } }
+    if q.mesh.positions.len()==0 { fail issue("empty",slot,"потрібна видима сітка") }
+    let part=meshframe.Part {name:p.name.clone(),positions:q.mesh.positions,normals:q.mesh.normals,
+                             colors:q.mesh.colors,indices:q.mesh.indices}
+    Layer{part,lines:q.lines}
+}
