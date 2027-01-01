@@ -398,7 +398,7 @@ priv fn Steady.read(s: Steady, knots: [f32], x: f64, y: f64) -> (f64, f64, f64) 
 }
 
 /// Frame `o` laid over frame `k`: three numbers for each pixel, and minus one where it does not show the same place.
-priv fn Steady.lay(s: Steady, k: u64, o: u64, knots: [f32]) -> Vec<f32> {
+fn Steady.lay(s: Steady, k: u64, o: u64, knots: [f32]) -> Vec<f32> {
     let m = s.frames[k]
     let n = s.wide * s.high
     let way: Vec<(f32, f32, f32)> = Vec.with_capacity(n)
@@ -431,6 +431,8 @@ priv fn Steady.lay(s: Steady, k: u64, o: u64, knots: [f32]) -> Vec<f32> {
 /// it is not in sight there.
 priv fn Steady.light_there(s: Steady, k: u64, o: u64, z: u64, with: u64, way: (f32, f32, f32), knots: [f32]) -> (f32, f32, f32) {
     let none = (-1.0f32, -1.0f32, -1.0f32)
+    // The camera has gone past it, or has not come to it yet.
+    if !(way.2 > 0.0f32) { return none }
     let m = s.frames[k]
     let to = s.frames[o]
     let (u, v) = ((z % s.wide).to_f64() + 0.5 + way.0.to_f64(), (z / s.wide).to_f64() + 0.5 + way.1.to_f64())

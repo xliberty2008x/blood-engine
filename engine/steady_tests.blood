@@ -105,6 +105,31 @@ test "neighbouring frames are averaged where they show the same, and nothing lea
     }
 }
 
+/// A card in the open, and a camera that has gone past it a moment later.
+priv const GONE_BY: str = r##"{"format":"blood.scene/1","name":"past","materials":[{"id":"plain","color":"#808080"}],"objects":[
+{"id":"card","shape":{"kind":"box","size":[0.5,0.5,0.01]},"at":[0,0,-1],"material":"plain"}],
+"moves":[{"id":"eye","keys":[{"t":0,"at":[0,0,0],"target":[0,0,-10]},{"t":1,"at":[0,0,-2],"target":[0,0,-12]}]}],
+"lights":[{"id":"lamp","at":[0,3,1],"power":10,"kind":{"kind":"point"}}],
+"cameras":[{"id":"eye","eye":[0,0,0],"target":[0,0,-10],"fov_deg":50}],"render":{"width":160,"height":90,"samples":4}}"##
+
+test "what the camera has gone past takes nothing from the next frame" {
+    provide { bloodshot.FilmHost } {
+        let r = Report.new("test")
+        let .Some(doc) = SceneDoc.parse(GONE_BY, mut r) else { assert false; return }
+        doc.check(mut r)
+        let w = World.load(doc, ".", 256, mut r)?
+        assert r.ok
+        let steady = Steady.new(w, 160, 90, 1)?
+        for t in [0.0f64, 1.0] { w.pose(t); steady.take(w, w.motion.freeze(doc, t).cameras[0], Vec.filled(3 * 160 * 90, 128u8))? }
+        let laid = steady.lay(0, 1, steady.frames[1].knots)
+        let (card, sky) = (0u64, 0u64)
+        for z in 0u64..160 * 90 {
+            if steady.frames[0].of[z] == NO_PIECE { assert laid[3 * z] >= 0.0; sky += 1 } else { assert laid[3 * z] < 0.0; card += 1 }
+        }
+        assert card > 1000 && sky > 5000
+    }
+}
+
 /// Two pines, one of them far away, and a camera that goes to the right past them.
 priv const PINES: str = r##"{"format":"blood.scene/1","name":"pines","materials":[{"id":"plain","color":"#808080"}],"woods":[
 {"id":"near","kind":"pine","stem":[-2,-12],"height":[6,6],"bark":"plain","needles":"plain","seed":3},
