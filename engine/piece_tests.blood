@@ -102,6 +102,14 @@ test "piece: what the character wears follows its joint in its own size" {
         // The friend stays beside it: half a metre, twice.
         let friend = Bounds.of(w.parts[w.part("pet.friend/body/fur")].mesh.positions)
         assert std.f32.abs(friend.center().x - 2.0) < 0.00001
+        // Its coat too: hairs twice as long and as thick, and as many as there were.
+        let .Some(coat) = d.materials[1].fur else { assert false; return }
+        assert coat.length_mm == 20.0 && coat.per_cm2 == 2.5 && coat.layers[0].width_um == 160.0
+        let (_, small, _) = staged(dir.path(), scene_with(r##","use":[{"id":"pet","file":"pieces/pup.json"}]"##))?
+        for k in 0..small.hides.len() {
+            let (a, b) = (small.hides[k].pelt.count().to_f64(), w.hides[k].pelt.count().to_f64())
+            assert std.f64.abs(a - b) <= 2.0 + 0.1 * a
+        }
         for m in d.models { assert m.play.len() == (if m.id == "pet" { 1 } else { 0 }) }
         // The clip that the scene asked for turns the hand down, and the collar goes with it.
         w.pose(1.0)

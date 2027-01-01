@@ -113,8 +113,11 @@ priv fn SnowDoc.lay(s: SnowDoc, part: u64) -> Snow fails { sand.Problem } {
     }
     let size = (s.crumb_mm * 0.001).to_f32()
     if s.crumbs > 0.0 { sand.scatter(w, pitch, sand.Clumps { size, height: 0.35 * size, cover: s.crumbs.to_f32(), seed: seed + 5u32 }, mut h)? }
+    // Snow has no edges as sharp as a stone.
+    round_off(mut h, [], w, std.num.max(1, (0.006 / step).to_u64()))
     let broken: Vec<f32> = Vec.filled(n, 0.0)
     sand.scatter(w, pitch, sand.Clumps { size: std.num.max(0.03f32, 3.0 * pitch), height: 1.0, cover: 0.55, seed: seed + 9u32 }, mut broken)?
+    heap_up(mut broken, w, std.num.max(1, (0.008 / step).to_u64()))
     sand.settle(w, pitch, SLOPE, 4u32, mut h)?
     // All of this ends before the edge, where the smooth snow goes on.
     let band = std.num.min(0.8, 0.2 * std.num.min(s.size[0], s.size[1]))
@@ -197,6 +200,19 @@ priv fn heap_up(mut v: Vec<f32>, wide: u64, reach: u64) {
     } }
 }
 
+/// Take the sharp edges off, `times` over. Where something stands, in `held`, nothing changes.
+priv fn round_off(mut h: Vec<f32>, held: [f32], wide: u64, times: u64) {
+    let long = h.len() / wide
+    for _ in 0..times {
+        let old = h.clone()
+        for j in 1..long - 1 { for i in 1..wide - 1 {
+            let k = j * wide + i
+            if held.len() > 0 && held[k] > 0.0 { continue }
+            h[k] = 0.5 * old[k] + 0.125 * (old[k - 1] + old[k + 1] + old[k - wide] + old[k + wide])
+        } }
+    }
+}
+
 /// The snow as it is at `t`.
 priv fn World.trod(w: World, mut s: Snow, t: f64) -> (Vec<f32>, Vec<f32>) {
     let due = std.f64.floor(t * PACE + 0.000001).to_u64() + 1
@@ -218,14 +234,20 @@ priv fn World.trod(w: World, mut s: Snow, t: f64) -> (Vec<f32>, Vec<f32>) {
     if !any { return (h, pack) }
     let rim = gone.clone()
     heap_up(mut rim, s.wide, std.num.max(1, (0.3 * s.doc.depth / s.step).to_u64()))
+    let most = (0.5 * s.doc.depth).to_f32()
     for k in 0..h.len() {
         if gone[k] > 0.0 {
             h[k] = low[k]
             pack[k] = std.num.max(pack[k], std.num.clamp(gone[k] / (0.8 * s.doc.depth).to_f32(), 0.0, 1.0))
-        } else { h[k] += rim[k] * (0.25 + 1.1 * s.broken[k]) }
+        } else {
+            // Four feet close together throw up no mountain between them.
+            let up = rim[k] * (0.25 + 1.1 * s.broken[k])
+            h[k] += up * most / (up + most)
+        }
     }
     // The only thing that could be wrong here has been checked when the snow was laid.
     try { sand.settle(s.wide, s.step.to_f32(), SLOPE, 3u32, mut h)? } catch { sand.Problem { .. } => () }
+    round_off(mut h, gone, s.wide, (0.0121 / s.step).to_u64())
     (h, pack)
 }
 

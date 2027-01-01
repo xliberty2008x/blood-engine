@@ -102,6 +102,14 @@ priv fn ShapeDoc.sized(s: ShapeDoc, k: f64) -> ShapeDoc {
     }
 }
 
+/// A character twice as large has hairs twice as long and as thick, and as many of them.
+priv fn FurDoc.sized(f: FurDoc, k: f64) -> FurDoc {
+    if k == 1.0 { return f.clone() }
+    let layers: Vec<HairDoc> = []
+    for l in f.layers { layers.push(HairDoc { width_um: l.width_um * k, ..l.clone() }) }
+    FurDoc { length_mm: f.length_mm * k, per_cm2: f.per_cm2 / (k * k), curl_mm: f.curl_mm * k, flow_mm: f.flow_mm * k, lock_mm: f.lock_mm * k, layers, ..f.clone() }
+}
+
 /// Take in every piece that the scene uses. Returns where the new rows were written.
 pub fn SceneDoc.gather(mut d: SceneDoc, dir: str, mut r: Report) -> Vec<Origin> needs { std.sys.Fs } {
     let origins: Vec<Origin> = []
@@ -221,7 +229,7 @@ priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut 
     for i in 0..p.materials.len() {
         origins.push(Origin { row: "materials[${d.materials.len()}]", from: "$file: materials[$i]" })
         let m = p.materials[i]
-        d.materials.push(MaterialDoc { id: "${u.id}/${m.id}", image: u.picture(m.image), image_surface: u.picture(m.image_surface), ..m.clone() })
+        d.materials.push(MaterialDoc { id: "${u.id}/${m.id}", image: u.picture(m.image), image_surface: u.picture(m.image_surface), fur: if m.fur is .Some(c) { .Some(c.sized(u.scale)) } else { .None }, ..m.clone() })
     }
     for i in 0..p.models.len() {
         let m = p.models[i]
