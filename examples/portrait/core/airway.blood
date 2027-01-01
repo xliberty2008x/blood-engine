@@ -1,0 +1,62 @@
+namespace portrait
+
+// Make the fully dilated endpoint once in bind space. The cartilage
+// swings up and outward; the septum, bridge and buried side stay put.
+// Compute normals at the endpoint, including lateral folds and poles.
+@export("portrait_nose_open")
+pub fn nasal_target(cols: u64, rows: u64, mut p: [f32]) -> i32 {
+    if cols<8 || rows<5 || cols>p.len()/14 || rows!=p.len()/(14*cols) || p.len()!=14*cols*rows {return -1}
+    for i in 0u64..p.len()/14 {
+        let k=i*14
+        let x=p[k]
+        let y=p[k+1]-9.9f32
+        let z=p[k+2]-5.335f32
+        let h=y*0.9781476f32-z*0.2079117f32
+        let f=y*0.2079117f32+z*0.9781476f32
+        let dh=h+0.590f32
+        let wing=step(0.086f32,0.338f32,std.f32.abs(x))*step(3.90f32,4.07f32,f)
+        let gain=wing*std.f32.exp(-36.0f32*dh*dh)
+        let lift=gain*(0.004f32+0.026f32*step(-0.08f32,0.1f32,dh))
+        let tip=0.009f32*gain
+        p[k]=x+gain*(if x<0.0f32 {-0.030f32} else {0.030f32})
+        p[k+1]=p[k+1]+0.9781476f32*lift+0.2079117f32*tip
+        p[k+2]=p[k+2]-0.2079117f32*lift+0.9781476f32*tip
+    }
+    ring_normals(cols,rows,3u32,14,mut p)
+}
+
+// Drive from the paired respiratory muscles. A short intake from the
+// clip or a vocal effort can open the remaining travel, never overshoot.
+@export("portrait_airway")
+pub fn airway(inhale: f32, exhale: f32, sniff: f32, effort: f32) -> f32 {
+    let tidal=0.34f32*step(-0.54f32,0.66f32,inhale-exhale)
+    let active=std.f32.clamp(0.92f32*sniff,0.0f32,1.0f32)
+    let voice=std.f32.clamp(0.75f32*effort,0.0f32,1.0f32)
+    1.0f32-(1.0f32-tidal)*(1.0f32-active)*(1.0f32-voice)
+}
+
+// Blend only xyz and normals. Bind weights are common to both shapes.
+@export("portrait_nose_pose")
+pub fn nasal_pose(a: [f32], b: [f32], w: f32, mut dst: [f32]) -> i32 {
+    if a.len()%14!=0 || a.len()!=b.len() || b.len()!=dst.len() ||
+        !std.f32.is_finite(w) || w<0.0f32 || w>1.0f32 {return -1}
+    for i in 0u64..a.len()/14 {
+        let k=14*i
+        for j in 0u64..6 {dst[k+j]=a[k+j]+w*(b[k+j]-a[k+j])}
+        let u=dst[k+3]
+        let v=dst[k+4]
+        let t=dst[k+5]
+        let norm=std.f32.sqrt(u*u+v*v+t*t)
+        if !(norm>0.0f32) {return -2}
+        for j in 3u64..6 {dst[k+j]=dst[k+j]/norm}
+    }
+    1
+}
+
+test "airway recruits the remaining range" {
+    let low=airway(0.0f32,1.0f32,0.0f32,0.0f32)
+    let high=airway(1.0f32,0.0f32,0.0f32,0.0f32)
+    assert low==0.0f32 && high>0.33f32 && high<0.35f32
+    assert airway(0.0f32,1.0f32,1.0f32,0.0f32)>0.9f32
+    assert airway(1.0f32,0.0f32,1.0f32,1.0f32)<1.0f32
+}

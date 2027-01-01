@@ -87,7 +87,7 @@ pub fn Coat.check(c: Coat) fails { Problem } {
         for (x, name) in [(l.spread.length, "length"), (l.spread.thick, "thick"), (l.spread.turn, "turn"), (l.spread.lift, "lift")] { not_below(x, "layers[$i].spread.$name")? }
     }
 }
-priv fn above(x: f64, at: str) fails { Problem } {
+fn above(x: f64, at: str) fails { Problem } {
     if !(x > 0.0 && std.f64.is_finite(x)) { fail problem("positive", at, "$x is not a number above zero", "give a finite number above zero") }
 }
 priv fn not_below(x: f64, at: str) fails { Problem } {

@@ -10,6 +10,31 @@ struct Hide {
     root: Vec<f32>
     tip: Vec<f32>
     look: bloodshot.Material3D
+    /// Thinnest that a hair may be drawn, in pixels, and how thick the hairs are, in metres.
+    min_px: f64 = 0.0
+    thick: f64 = 0.0
+    /// No hair is drawn thicker than this, however far it is.
+    most: f64 = 0.0
+}
+
+/// A hair drawn thicker than this share of the length of the coat would look like a scale.
+const STOUT: f64 = 0.05
+/// Share of the hairs that is drawn however far away they are.
+const FEWEST: f64 = 0.001
+/// So many hairs of a part are always drawn, or all when it has no more: a share of a few could be none.
+const LEAST: f64 = 64.0
+
+/// What part of the hairs a camera needs, each drawn as much wider. Only the picture decides it, not the
+/// pictures before, and the nearest corner of the part counts: what is close keeps all its hairs.
+fn Hide.share(h: Hide, w: World, c: CameraDoc, high: u64) -> f64 {
+    if !(h.min_px > 0.0) { return 1.0 }
+    let b = Bounds.of(w.parts[h.part].mesh.positions)
+    let eye = vec3(c.eye) ?? bloodshot.v3(0.0, 0.0, 0.0)
+    let away = eye.sub(eye.max(b.lo).min(b.hi)).length().to_f64()
+    let pixel = 2.0 * away * std.f64.tan(c.fov_deg * std.f64.PI / 360.0) / high.to_f64()
+    let wide = std.f64.min(h.min_px * pixel, h.most)
+    if !(wide > h.thick) { return 1.0 }
+    std.f64.min(1.0, std.f64.max(h.thick / wide, std.f64.max(FEWEST, LEAST / h.pelt.count().to_f64())))
 }
 
 /// Hairs of a whole scene at most. One takes about three kilobytes while a frame is drawn.
@@ -44,6 +69,7 @@ fn FurDoc.check(f: FurDoc, at: str, mut r: Report) {
     check_range(mut r, "$at.lock_mm", f.lock_mm, 0.0, 1000.0)
     check_range(mut r, "$at.gather", f.gather, 0.0, 1.0)
     check_range(mut r, "$at.roughness", f.roughness, 0.0, 1.0)
+    check_range(mut r, "$at.min_px", f.min_px, 0.0, 1.0)
     check_color(mut r, "$at.root", f.root)
     check_color(mut r, "$at.tip", f.tip)
     if f.layers.len() == 0 { r.error("bad_value", "$at.layers", "expected at least one kind of hair") }
@@ -87,7 +113,7 @@ pub fn World.grow(mut w: World, d: SceneDoc, share: f64, mut r: Report) {
         let root = dyed(f.root, pelt, if p.hair.root.len() > 0 { p.hair.root } else { own })
         let tip = dyed(f.tip, pelt, if p.hair.tip.len() > 0 { p.hair.tip } else if p.hair.root.len() > 0 { p.hair.root } else { own })
         let look = bloodshot.Material3D { fiber: true, roughness: f.roughness.to_f32() }
-        w.hides.push(Hide { part: i, pelt, root, tip, look })
+        w.hides.push(Hide { part: i, thick: pelt.thick(), pelt, root, tip, look, min_px: f.min_px, most: STOUT * f.length_mm * 0.001 })
     }
 }
 
@@ -175,9 +201,9 @@ priv fn Part.goes_with(p: Part, q: Part) -> bool {
 /// The hairs of a part where the part is now, as `fur` gives them, and the room that they can reach. They lie
 /// down on the things that they meet. The part itself and what moves with it are nothing to meet: the hair
 /// already grows as it lies there.
-priv fn Hide.strands(h: Hide, w: World) -> (Vec<f32>, (contact.V, contact.V)) fails { bloodshot.Error } {
+priv fn Hide.strands(h: Hide, pelt: fur.Pelt, w: World) -> (Vec<f32>, (contact.V, contact.V)) fails { bloodshot.Error } {
     let p = w.parts[h.part]
-    let strands = try { h.pelt.strands(numbers(p.mesh.positions), numbers(p.mesh.normals), 0, h.pelt.count())? } catch {
+    let strands = try { pelt.strands(numbers(p.mesh.positions), numbers(p.mesh.normals), 0, pelt.count())? } catch {
         fur.Problem { message, .. } => fail bloodshot.err(bloodshot.ErrorKind.Verify, message)
     }
     let room = fur.room(strands, h.pelt.knots)
@@ -200,10 +226,16 @@ fn World.stirs(w: World, room: (contact.V, contact.V)) -> bool {
     false
 }
 
-/// The hair of a part where the part is now, and the room in which a thing may make it lie differently.
-fn Hide.body(h: Hide, w: World) -> (bloodshot.Mesh3D, Vec<bloodshot.Paint3D>, (contact.V, contact.V)) fails { bloodshot.Error } {
-    let n = h.pelt.count()
-    let (strands, room) = h.strands(w)?
+/// The hair of a part where the part is now, and the room in which a thing may make it lie differently. With
+/// a `share` below 1 fewer hairs cover as much.
+fn Hide.body(h: Hide, w: World, share: f64 = 1.0) -> (bloodshot.Mesh3D, Vec<bloodshot.Paint3D>, (contact.V, contact.V)) fails { bloodshot.Error } {
+    let some: Option<fur.Fewer> = if share < 1.0 {
+        try { Option.Some(h.pelt.fewer(share)?) } catch { fur.Problem { message, .. } => fail bloodshot.err(bloodshot.ErrorKind.Verify, message) }
+    } else { .None }
+    let (n, (strands, room)) = match some {
+        .Some(f) => (f.pelt.count(), h.strands(f.pelt, w)?)
+        .None => (h.pelt.count(), h.strands(h.pelt, w)?)
+    }
     let t = fur.tubes(strands, h.pelt.knots)
     let points = t.points.len() / 3
     let mesh = bloodshot.Mesh3D {}
@@ -217,7 +249,8 @@ fn Hide.body(h: Hide, w: World) -> (bloodshot.Mesh3D, Vec<bloodshot.Paint3D>, (c
         mesh.positions.push(at)
         mesh.normals.push(bloodshot.v3(t.normals[3 * i], t.normals[3 * i + 1], t.normals[3 * i + 2]))
         mesh.uvs.push(bloodshot.UV3D { u: t.uvs[2 * i], v: t.uvs[2 * i + 1] })
-        let k = 3 * (i / (h.pelt.knots * around))
+        let hair = i / (h.pelt.knots * around)
+        let k = 3 * if some is .Some(f) { f.hairs[hair].to_u64() } else { hair }
         let far = t.uvs[2 * i + 1]
         let a = bloodshot.v3(h.root[k], h.root[k + 1], h.root[k + 2])
         let b = bloodshot.v3(h.tip[k], h.tip[k + 1], h.tip[k + 2])

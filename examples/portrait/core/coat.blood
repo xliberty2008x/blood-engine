@@ -1,0 +1,128 @@
+namespace portrait
+
+// Stable per-vertex coat guides in object space. The renderer interpolates
+// these vectors over each skinned triangle and instantiates tapered fibers.
+// Fields: direction, length, droop, zone. Coordinates and lengths are studs.
+priv fn step(lo: f32, hi: f32, x: f32) -> f32 {
+    let v = std.f32.clamp((x-lo)/(hi-lo),0.0f32,1.0f32)
+    v*v*(3.0f32-2.0f32*v)
+}
+
+@export("portrait_coat")
+pub fn coat(src: [f32], uv: [f32], coat_vertices: u64, mut guide: [f32]) -> i32 {
+    let count = src.len()/14
+    if src.len() != count*14 || guide.len() != count*6 || uv.len() != count*2 { return -1 }
+    for i in 0u64..count {
+        let offset = 14*i
+        let x = src[offset]
+        let y = src[offset+1]
+        let z = src[offset+2]
+        let u = uv[2*i]
+        let v = uv[2*i+1]
+        let ax = std.f32.abs(x)
+        let g = 6*i
+        let side = if x<0.0f32 { -1.0f32 } else { 1.0f32 }
+        let dx = 0.06f32*side
+        let dy = -0.6f32
+        let dz = -0.31f32
+        let len = 0.0f32
+        let sag = 0.28f32
+        let zone = 0.0f32
+        if i < coat_vertices || v>=0.5f32 {
+            let face = step(4.15f32,6.9f32,z)*step(7.35f32,9.25f32,y)
+            let center = 1.0f32-step(1.25f32,3.02f32,ax)
+            let mask = face*center
+            // Short crown, fan-shaped cheek, longer ruff below the chin.
+            let cheek = step(0.76f32,2.85f32,ax)
+            let fan = step(8.65f32,10.42f32,y)
+            let chin = step(6.8f32,8.72f32,z)*(1.0f32-step(7.4f32,9.11f32,y))
+            len = (0.52f32+0.31f32*face)*(1.0f32-0.55f32*mask)
+            len *= 0.67f32+0.33f32*step(3.12f32,5.3f32,y)
+            dx = side*(0.14f32+face*(0.48f32+0.21f32*fan))*step(0.01f32,0.55f32,ax)
+            dy = -0.93f32+face*(0.72f32*fan+step(10.15f32,11.73f32,y)*(1.05f32-0.59f32*cheek))
+            dz = -0.33f32+0.29f32*step(3.2f32,6.5f32,z)+chin*0.47f32
+            sag = 0.25f32-0.16f32*face
+            zone = 1.0f32
+            // Round scissor cut. Fan the inner fur outwards, roll the
+            // underside back in, taper the overhang at the centre.
+            let trim=step(3.2f32,6.41f32,-z)*step(2.64f32,4.18f32,y)*(1.0f32-step(7.83f32,9.87f32,y))
+            let part=1.0f32-step(0.0f32,0.95f32,ax)
+            dx+=side*trim*(part*0.30f32-0.32f32*step(1.65f32,3.81f32,ax))*step(0.0f32,0.45f32,ax)
+            dz+=trim*(0.72f32*(1.0f32-step(3.38f32,5.43f32,y))-0.035f32)
+            len*=1.0f32-trim*(0.17f32+part*0.13f32)
+            sag*=1.0f32-trim*0.5f32
+            if v<0.25f32 && u<0.25f32 {
+                // The plume sweeps across the back, up from the rump and down at the tip.
+                zone = 2.0f32
+                dx = 0.48f32
+                dy = -std.f32.clamp(x*0.35f32,-1.0f32,1.0f32)
+                dz = 0.64f32
+                len = 1.06f32
+                sag = 0.43f32
+            } else if y<3.3f32 || (v<0.125f32 && u>=0.25f32) {
+                zone = 3.0f32
+                len = (0.11f32+0.22f32*step(0.6f32,3.4f32,y))*step(0.02f32,0.33f32,y)
+                dx = 0.055f32*side
+                dy = -0.48f32
+                dz = 0.085f32
+                // Soft transition into each clipped trouser. Keep the toe
+                // guides fixed and shorten the coat below the hock.
+                let rear = step(1.9f32,3.65f32,-z)
+                let upper = step(2.14f32,3.92f32,y)
+                len *= 1.0f32+rear*(0.71f32*upper-0.17f32)
+                dz -= rear*upper*0.24f32
+                sag = 0.12f32
+            }
+        } else if v<0.125f32 && ((u>0.375f32 && u<0.5f32) || (u>0.625f32 && u<0.6875f32)) {
+            // Short down on the muzzle and on the chin. Blend out before
+            // the lip, leaving the wet edge and nostrils unobstructed.
+            let h=(y-9.9f32)*0.9781476f32-(z-5.335f32)*0.2079117f32
+            let chin=u>0.625f32
+            let fade=if chin {1.0f32-step(-1.58f32,-1.32f32,h)} else {step(-1.38f32,-1.16f32,h)}
+            zone=4.0f32
+            let sideburn=step(0.13f32,1.04f32,ax)
+            len=(0.084f32+0.105f32*sideburn)*fade
+            dx=side*0.73f32*step(0.02f32,0.36f32,ax)
+            dy=if chin {-0.58f32} else {-0.26f32}
+            dz=0.11f32
+            sag=0.075f32
+        } else if v>0.25f32 && v<0.5f32 && u<0.75f32 {
+            // Brow, cheek and ears. Avoid the wet nose, mouth, eyelids and cornea.
+            len = if u>=0.5f32 { 0.13f32 } else { 0.148f32 }
+            zone = 4.0f32
+            dx = side*0.69f32*step(0.0f32,0.14f32,ax)
+            dy = if u>=0.5f32 { 0.37f32 } else { -0.15f32 }
+            dz = 0.18f32
+            sag = 0.085f32
+            if u>=0.5f32 {
+                // Short pale down over ear skin. Leave the central concha exposed.
+                zone = 5.0f32
+                len = 0.035f32+0.133f32*step(0.045f32,0.104f32,std.f32.sqrt((u-0.625f32)*(u-0.625f32)+(v-0.375f32)*(v-0.375f32)))
+            }
+        }
+        guide[g] = dx
+        guide[g+1] = dy
+        guide[g+2] = dz
+        guide[g+3] = len
+        guide[g+4] = sag
+        guide[g+5] = zone
+    }
+    1
+}
+
+// Map a continuous frame cursor to the controller displacement and the two
+// GLB poses that bracket it, using the same timeline as the audio clock.
+@export("portrait_time")
+pub fn time(root: [f32], start: u64, count: u64, clock: f32, mut state: [f32]) -> i32 {
+    if state.len() < 5 || start >= root.len()/2 || count >= root.len()/2-start || count==0 { return -1 }
+    let frame = std.f32.clamp(clock,0.0f32,count.to_f32())
+    let a = std.f32.floor(frame).to_u64()
+    let b = if a<count { a+1 } else { a }
+    let frac = frame-a.to_f32()
+    state[0]=(a+start).to_f32()
+    state[1]=(b+start).to_f32()
+    state[2]=frac
+    state[3]=interpolate(root[2*(start+a)],root[2*(start+b)],frac)
+    state[4]=interpolate(root[2*(start+a)+1],root[2*(start+b)+1],frac)
+    1
+}

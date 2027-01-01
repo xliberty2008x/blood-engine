@@ -1,0 +1,313 @@
+/// One plant grown from a number: a pine, a bare tree or a bush, with the snow that lies on it.
+/// It stands on the origin. The same number always grows the same plant.
+namespace engine
+
+/// Three surfaces, because each has a material of its own.
+pub struct Plant {
+    pub wood: Painted = Painted {}
+    pub needles: Painted = Painted {}
+    pub snow: Painted = Painted {}
+}
+
+pub fn Plant.triangles(p: Plant) -> u64 { p.wood.triangles() + p.needles.triangles() + p.snow.triangles() }
+
+/// Numbers that look random and depend on nothing but the seed (SplitMix64).
+pub struct Dice { state: u64 }
+
+@overflow(wrap)
+pub fn scramble(x: u64) -> u64 {
+    let z = x + 0x9E37_79B9_7F4A_7C15u64
+    z = (z ^ (z >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    z = (z ^ (z >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    z ^ (z >> 31u64)
+}
+
+/// From 0 up to 1, which is never reached.
+pub fn Dice.roll(mut d: Dice) -> f32 {
+    d.state = scramble(d.state)
+    (d.state >> 40u64).to_f32() / 16777216.0
+}
+pub fn Dice.between(mut d: Dice, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * d.roll() }
+
+const UP: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 1.0, z: 0.0 }
+const TURN: f32 = 6.2831855
+/// The angle between neighbours around a stem. Any number of them stays evenly spread.
+const GOLDEN: f32 = 2.3999632
+
+/// A point of a stem and how thick it is there.
+@derive(Copy)
+priv struct Joint { at: bloodshot.V3, radius: f32 }
+
+/// How the stems of one order grow out of the order before.
+@derive(Copy)
+priv struct Habit {
+    /// Children on one parent and the share of the parent below the first of them.
+    count: u64
+    bare: f32
+    /// Length as a share of the parent, and the angle away from it in radians.
+    length: f32
+    lean: f32
+    /// How far a stem wanders, and how much it bends towards the sky.
+    wander: f32
+    lift: f32
+    sides: u64
+}
+
+/// Directions around `axis`, one right angle apart.
+priv fn sideways(axis: bloodshot.V3) -> (bloodshot.V3, bloodshot.V3) {
+    let other = if std.f32.abs(axis.y) < 0.9 { UP } else { bloodshot.v3(1.0, 0.0, 0.0) }
+    let a = other.cross(axis).unit()
+    (a, axis.cross(a))
+}
+
+/// The way of a stem from `from` along `dir`, thinning from `thick` to `thin`.
+priv fn stem(mut d: Dice, from: bloodshot.V3, dir: bloodshot.V3, length: f32, thick: f32, thin: f32, steps: u64, wander: f32, lift: f32) -> Vec<Joint> {
+    let out: Vec<Joint> = [Joint { at: from, radius: thick }]
+    let at = from
+    let way = dir.unit()
+    for i in 1..=steps {
+        let stray = bloodshot.v3(d.between(-1.0, 1.0), d.between(-1.0, 1.0), d.between(-1.0, 1.0)).mul(wander)
+        way = way.add(stray).add(UP.mul(lift / steps.to_f32())).unit()
+        at = at.add(way.mul(length / steps.to_f32()))
+        let share = i.to_f32() / steps.to_f32()
+        out.push(Joint { at, radius: thick + (thin - thick) * share })
+    }
+    out
+}
+
+/// A place along a stem, from 0 at its root to 1 at its tip, and the way it goes there.
+priv fn along(way: [Joint], share: f32) -> (Joint, bloodshot.V3) {
+    let last = way.len() - 1
+    let x = std.f32.clamp(share, 0.0, 1.0) * last.to_f32()
+    let i = std.num.min(x.to_u64(), last - 1)
+    let (a, b, f) = (way[i], way[i + 1], x - i.to_f32())
+    (Joint { at: a.at.add(b.at.sub(a.at).mul(f)), radius: a.radius + (b.radius - a.radius) * f }, b.at.sub(a.at).unit())
+}
+
+/// Which way the stem goes at a joint, and how level it is there: 1 lies flat, 0 stands upright.
+priv fn heading(way: [Joint], i: u64) -> bloodshot.V3 { way[std.num.min(i + 1, way.len() - 1)].at.sub(way[if i == 0 { 0 } else { i - 1 }].at).unit() }
+priv fn level_at(way: [Joint], i: u64) -> f32 {
+    let y = heading(way, i).y
+    std.f32.sqrt(std.num.max(0.0, 1.0 - y * y))
+}
+
+/// Bark around a stem. `dye` gives the colour at each joint.
+priv fn Painted.tube(mut p: Painted, way: [Joint], sides: u64, dye: [bloodshot.V3]) { p.ridged(way, sides, dye, []) }
+
+/// The same with plates of bark: `plates` holds a number around 1 for each corner, in rows, that
+/// makes the place both thicker and lighter.
+priv fn Painted.ridged(mut p: Painted, way: [Joint], sides: u64, dye: [bloodshot.V3], plates: [f32]) {
+    let (a, b) = sideways(way[1].at.sub(way[0].at).unit())
+    let first = p.mesh.positions.len().to_u32()
+    for i in 0..way.len() {
+        let axis = heading(way, i)
+        // Carried along the stem, so the sides never twist.
+        a = a.sub(axis.mul(a.dot(axis))).unit()
+        b = axis.cross(a)
+        for k in 0..sides {
+            let turn = k.to_f32() / sides.to_f32() * TURN
+            let out = a.mul(std.f32.cos(turn)).add(b.mul(std.f32.sin(turn)))
+            let plate = if plates.len() > 0 { plates[i * sides + k] } else { 1.0 }
+            let _ = p.vertex(way[i].at.add(out.mul(way[i].radius * (0.9 + 0.1 * plate))), out, dye[i].mul(plate))
+        }
+    }
+    let n = sides.to_u32()
+    for i in 0u32..way.len().to_u32() - 1u32 {
+        for k in 0u32..n {
+            let (here, next) = (first + i * n + k, first + i * n + (k + 1u32) % n)
+            p.face(here, next, next + n)
+            p.face(here, next + n, here + n)
+        }
+    }
+}
+
+priv fn Painted.face(mut p: Painted, a: u32, b: u32, c: u32) {
+    p.mesh.indices.push(a)
+    p.mesh.indices.push(b)
+    p.mesh.indices.push(c)
+}
+
+/// Snow lies on the upper side of whatever is close to level, in patches with soft ends.
+priv fn Painted.cover(mut p: Painted, mut d: Dice, way: [Joint], amount: f32, wide: f32) {
+    if !(amount > 0.0) { return }
+    let white = bloodshot.v3(1.0, 1.0, 1.0)
+    let lies: Vec<bool> = Vec.from_fn(way.len(), |i| level_at(way, i) > 0.55)
+    for x in mut lies { if d.roll() > 0.35 + amount * 0.65 { x = false } }
+    let back: Option<u32> = .None
+    for i in 0..way.len() {
+        // A patch of one joint has no length.
+        let (before, after) = (i > 0 && lies[i - 1], i + 1 < way.len() && lies[i + 1])
+        if !lies[i] || !(before || after) { back = .None; continue }
+        let axis = heading(way, i)
+        let side = axis.cross(UP).unit()
+        // Both ends of a patch run out to a point.
+        let share = if before && after { 1.0f32 } else { 0.12f32 }
+        let half = (way[i].radius + wide) * share
+        let high = half * amount * d.between(0.7, 1.8)
+        let base = way[i].at.add(UP.mul(way[i].radius * 0.5))
+        let top = base.add(UP.mul(way[i].radius * 0.6 + high * 0.8))
+        let id = p.vertex(base.sub(side.mul(half)), side.mul(-1.0).add(UP.mul(0.2)).unit(), white)
+        let _ = p.vertex(top.sub(side.mul(half * 0.6)), UP.sub(side.mul(0.6)).unit(), white)
+        let _ = p.vertex(top.add(side.mul(half * 0.6)), UP.add(side.mul(0.6)).unit(), white)
+        let _ = p.vertex(base.add(side.mul(half)), side.add(UP.mul(0.2)).unit(), white)
+        if back is .Some(from) {
+            for k in 0u32..3u32 {
+                p.face(from + k, from + k + 1u32, id + k + 1u32)
+                p.face(from + k, id + k + 1u32, id + k)
+            }
+        }
+        back = .Some(id)
+    }
+}
+
+/// Needles around the end of a twig. Each is a thin blade of its own, so against the sky a branch
+/// ends in a fringe and not in a plate.
+priv fn Painted.tuft(mut p: Painted, mut d: Dice, way: [Joint], count: u64, length: f32, width: f32) {
+    let shade = d.between(0.65, 1.15)
+    for k in 0..count {
+        let (root, axis) = along(way, 0.25 + 0.75 * (k.to_f32() + d.roll()) / count.to_f32())
+        let (a, b) = sideways(axis)
+        let turn = k.to_f32() * GOLDEN + d.roll()
+        let out = a.mul(std.f32.cos(turn)).add(b.mul(std.f32.sin(turn)))
+        let dir = axis.mul(d.between(0.5, 1.1)).add(out).unit()
+        let side = dir.cross(out).add(a.mul(0.01)).unit()
+        let c = bloodshot.v3(shade, shade, shade).mul(d.between(0.8, 1.2))
+        let n = side.cross(dir).unit()
+        let i = p.vertex(root.at.sub(side.mul(width * 0.5)), n, c)
+        let _ = p.vertex(root.at.add(side.mul(width * 0.5)), n, c)
+        let _ = p.vertex(root.at.add(dir.mul(length * d.between(0.75, 1.1))), n, c)
+        p.face(i, i + 1u32, i + 2u32)
+    }
+}
+
+/// Bark is never one colour: each stem has its own shade, which drifts along it.
+priv fn shades(mut d: Dice, n: u64, lo: f32, hi: f32) -> Vec<bloodshot.V3> {
+    let out: Vec<bloodshot.V3> = []
+    let now = d.between(lo, hi)
+    for _ in 0..n {
+        now = std.f32.clamp(now + d.between(-0.1, 0.1), lo, hi)
+        out.push(bloodshot.v3(now, now, now))
+    }
+    out
+}
+
+/// Side stems of `way`, and theirs, for as many orders as `habits` has.
+priv fn Plant.fork(mut p: Plant, mut d: Dice, way: [Joint], length: f32, habits: [Habit], thin: f32, snow: f32) {
+    if habits.len() == 0 { return }
+    let h = habits[0]
+    let start = d.roll() * TURN
+    for k in 0..h.count {
+        let share = h.bare + (1.0 - h.bare) * (k.to_f32() + d.roll()) / h.count.to_f32()
+        let (root, axis) = along(way, share)
+        let (a, b) = sideways(axis)
+        let turn = start + k.to_f32() * GOLDEN
+        let out = a.mul(std.f32.cos(turn)).add(b.mul(std.f32.sin(turn)))
+        let lean = h.lean * d.between(0.75, 1.25)
+        let dir = axis.mul(std.f32.cos(lean)).add(out.mul(std.f32.sin(lean)))
+        let long = length * h.length * (1.15 - 0.7 * share) * d.between(0.6, 1.2)
+        let thick = std.num.max(thin, root.radius * 0.55)
+        let twig = stem(mut d, root.at, dir, long, thick, thin, if habits.len() > 1 { 6 } else { 4 }, h.wander, h.lift)
+        p.wood.tube(twig, h.sides, shades(mut d, twig.len(), 0.7, 1.2))
+        p.snow.cover(mut d, twig, snow, 0.002)
+        p.fork(mut d, twig, long, habits[1..], thin, snow)
+    }
+}
+
+/// Many thin stems from one root, arching outwards.
+pub fn bush(seed: u64, height: f32, snow: f32) -> Plant {
+    let p = Plant {}
+    let d = Dice { state: scramble(seed) }
+    let stems = 6 + (d.roll() * 7.0).to_u64()
+    for k in 0..stems {
+        let turn = k.to_f32() * GOLDEN + d.roll()
+        let out = bloodshot.v3(std.f32.cos(turn), 0.0, std.f32.sin(turn))
+        let long = height * d.between(0.6, 1.08)
+        let thick = 0.003 + height * d.between(0.0025, 0.0045)
+        let way = stem(mut d, out.mul(height * 0.05 * d.roll()).sub(UP.mul(0.05)), UP.add(out.mul(d.between(0.1, 0.75))), long, thick, 0.0016, 9, 0.07, 0.12)
+        p.wood.tube(way, 6, shades(mut d, way.len(), 0.7, 1.2))
+        p.snow.cover(mut d, way, snow, 0.003)
+        p.fork(mut d, way, long, [
+            Habit { count: 7, bare: 0.25, length: 0.5, lean: 0.6, wander: 0.1, lift: 0.25, sides: 4 }
+            Habit { count: 5, bare: 0.2, length: 0.5, lean: 0.7, wander: 0.12, lift: 0.1, sides: 3 }
+        ], 0.0011, snow)
+    }
+    p
+}
+
+/// A tree without leaves: a slender stem that forks three times.
+pub fn bare_tree(seed: u64, height: f32, snow: f32) -> Plant {
+    let p = Plant {}
+    let d = Dice { state: scramble(seed) }
+    let thick = height * d.between(0.006, 0.009)
+    let lean = bloodshot.v3(d.between(-0.08, 0.08), 1.0, d.between(-0.08, 0.08))
+    let way = stem(mut d, UP.mul(-0.1), lean, height, thick, 0.004, 16, 0.045, 0.1)
+    way[0].radius = thick * 1.35
+    p.wood.tube(way, 12, shades(mut d, way.len(), 0.75, 1.15))
+    p.fork(mut d, way, height, [
+        Habit { count: 20, bare: 0.22, length: 0.34, lean: 0.85, wander: 0.09, lift: 0.5, sides: 6 }
+        Habit { count: 8, bare: 0.2, length: 0.42, lean: 0.75, wander: 0.12, lift: 0.25, sides: 4 }
+        Habit { count: 5, bare: 0.15, length: 0.45, lean: 0.7, wander: 0.14, lift: 0.1, sides: 3 }
+    ], 0.0014, snow)
+    p
+}
+
+/// A pine from a dense forest: a tall bare trunk with dead twigs, then a crown with needles.
+pub fn pine(seed: u64, height: f32, snow: f32) -> Plant {
+    let p = Plant {}
+    let d = Dice { state: scramble(seed) }
+    let thick = height * d.between(0.0085, 0.0125)
+    let lean = bloodshot.v3(d.between(-0.05, 0.05), 1.0, d.between(-0.05, 0.05))
+    let trunk = stem(mut d, UP.mul(-0.15), lean, height, thick, 0.012, 90, 0.007, 0.12)
+    trunk[0].radius = thick * 1.3
+    trunk[1].radius = thick * 1.08
+    let dye = shades(mut d, trunk.len(), 0.7, 1.15)
+    for i in 0..dye.len() {
+        // High up the old bark has come off and the young one under it is orange.
+        let young = std.f32.clamp((i.to_f32() / dye.len().to_f32() - 0.35) * 3.0, 0.0, 1.0)
+        dye[i] = bloodshot.v3(dye[i].x * (1.0 + 0.9 * young), dye[i].y * (1.0 + 0.3 * young), dye[i].z)
+    }
+    let plates: Vec<f32> = Vec.with_capacity(trunk.len() * 24)
+    for _ in 0..trunk.len() * 24 { plates.push(d.between(0.75, 1.25)) }
+    p.wood.ridged(trunk, 24, dye, plates)
+    let crown = d.between(0.42, 0.55)
+    for k in 0u64..26 {
+        let share = d.between(0.1, crown)
+        let (root, _) = along(trunk, share)
+        let turn = k.to_f32() * GOLDEN
+        let dir = bloodshot.v3(std.f32.cos(turn), d.between(-0.25, 0.35), std.f32.sin(turn))
+        let long = height * d.between(0.01, 0.075)
+        let way = stem(mut d, root.at, dir, long, 0.004 + long * 0.006, 0.002, 6, 0.12, -0.15)
+        p.wood.tube(way, 5, shades(mut d, way.len(), 0.5, 0.9))
+        p.snow.cover(mut d, way, snow, 0.003)
+        p.fork(mut d, way, long, [Habit { count: 5, bare: 0.3, length: 0.4, lean: 0.8, wander: 0.15, lift: 0.0, sides: 3 }], 0.0014, snow)
+    }
+    let branches = 30 + (height * 2.2).to_u64()
+    for k in 0..branches {
+        let share = (k.to_f32() + d.roll()) / branches.to_f32()
+        let (root, _) = along(trunk, crown + (0.985 - crown) * share)
+        let turn = k.to_f32() * GOLDEN + d.between(-0.3, 0.3)
+        let dir = bloodshot.v3(std.f32.cos(turn), d.between(-0.1, 0.25) + share * 0.7, std.f32.sin(turn))
+        let long = height * 0.17 * std.f32.sqrt(std.num.max(0.04, 1.0 - share)) * d.between(0.55, 1.1)
+        let way = stem(mut d, root.at, dir, long, 0.006 + long * 0.011, 0.005, 8, 0.09, 0.3)
+        p.wood.tube(way, 6, shades(mut d, way.len(), 0.7, 1.2))
+        p.snow.cover(mut d, way, snow, 0.008)
+        let boughs = 4 + (long * 5.0).to_u64()
+        for j in 0..boughs {
+            let (fork, axis) = along(way, 0.3 + 0.7 * (j.to_f32() + d.roll()) / boughs.to_f32())
+            // Boughs of a pine spread level on both sides of the branch.
+            let side = axis.cross(UP).unit().mul(if j % 2 == 0 { 1.0 } else { -1.0 })
+            let bough = stem(mut d, fork.at, axis.add(side.mul(d.between(0.5, 1.2))).add(UP.mul(d.between(0.0, 0.5))), d.between(0.25, 0.65), 0.005, 0.003, 4, 0.1, 0.3)
+            p.wood.tube(bough, 4, shades(mut d, bough.len(), 0.7, 1.1))
+            p.snow.cover(mut d, bough, snow, 0.03)
+            for t in 0u64..5 {
+                let (tip, go) = along(bough, 0.3 + 0.175 * t.to_f32())
+                let (a, b) = sideways(go)
+                let spin = t.to_f32() * GOLDEN + d.roll()
+                let twig = stem(mut d, tip.at, go.add(a.mul(std.f32.cos(spin) * 0.8)).add(b.mul(std.f32.sin(spin) * 0.8)).add(UP.mul(0.3)), d.between(0.1, 0.2), 0.003, 0.002, 2, 0.1, 0.2)
+                p.wood.tube(twig, 3, shades(mut d, twig.len(), 0.7, 1.1))
+                p.needles.tuft(mut d, twig, 34, 0.075, 0.0028)
+            }
+        }
+    }
+    p
+}

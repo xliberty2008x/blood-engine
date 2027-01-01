@@ -1,0 +1,108 @@
+namespace portrait
+
+// Ear frame, both sides expressed with +u toward the temple, +v toward
+// the tip and +f toward the anterior rim. These are rest-space operations
+// on the source skin, rolled border and attached flyaways together.
+priv fn pinna_xyz(x:f32, y:f32, z:f32) -> [f32; 3] {
+    let side=if x<0.0f32 {-1.0f32} else {1.0f32}
+    let ax=x*side
+    let h=0.9781476f32*(y-9.9f32)-0.2079117f32*(z-5.335f32)
+    let f=0.2079117f32*(y-9.9f32)+0.9781476f32*(z-5.335f32)
+    let v=(h-2.332f32)/1.111f32
+    let u=(ax-1.881f32-0.242f32*v)/(0.946f32*std.f32.clamp(1.0f32-0.42f32*v,0.39f32,1.60f32))
+    let r=std.f32.sqrt(u*u+v*v)
+    let front=step(-0.25f32,0.22f32,f-1.1561f32+0.297f32*v+0.044f32*u)
+    let rise=step(-0.83f32,1.02f32,v)
+    let tip=step(0.27f32,1.05f32,v)
+    // Spread the shoulders of the rim toward a circular crown. Keep the
+    // same apex and base. The two sides share the width law, but retain
+    // the slight lean and unequal height of the ears before grooming.
+    let crown=step(0.14f32,0.91f32,v)
+    let lateral=(0.099f32-0.073f32*side)*rise
+               - 0.127f32*u*step(0.06f32,1.01f32,v)
+               +0.029f32*std.f32.sin(4.7f32*v+side*0.33f32)*rise
+               +0.283f32*u*crown
+    let shoulder=0.072f32*step(0.01f32,0.60f32,std.f32.abs(u))
+               +0.055f32*step(-0.04f32,0.29f32,u)*std.f32.exp(-18.0f32*(u-0.29f32)*(u-0.29f32))
+    let lift=(0.185f32+0.046f32*side)*rise+0.066f32*tip+crown*shoulder
+    // The inner sweeping ridge crosses the bowl obliquely. Deepen the
+    // hollow, turn the outer lip forward, and hook the tip slightly back.
+    let sweep=(u+0.315f32-0.16f32*v+0.17f32*v*v)/0.17f32
+    let ridge=0.093f32*std.f32.exp(-sweep*sweep-3.6f32*(v-0.04f32)*(v-0.04f32))
+    let turn=0.084f32*std.f32.exp(-57.0f32*(r-0.724f32)*(r-0.724f32))
+    let hollow=0.135f32*std.f32.exp(-5.1f32*(u-0.095f32)*(u-0.095f32)-3.8f32*(v+0.122f32)*(v+0.122f32))
+    let bend=front*(ridge+turn-hollow)+rise*(0.125f32+0.054f32*side-0.128f32*u)-0.111f32*tip*tip
+    [x+side*lateral,y+0.9781476f32*lift+0.2079117f32*bend,z-0.2079117f32*lift+0.9781476f32*bend]
+}
+
+// Transform smooth source normals by the cofactor of the position map.
+// A centred difference keeps the normals continuous over duplicate seams.
+// The packed record is [x,y,z,nx,ny,nz, weights x4, joint ids x4].
+@export("portrait_pinna")
+pub fn pinna(mut verts:[f32]) -> i32 {
+    if verts.len()%14!=0 {return -1}
+    for i in 0u64..(verts.len()/14) {
+        let k=i*14
+        let bone=verts[k+10]
+        if bone==8.0f32 || bone==10.0f32 {
+            let x=verts[k]
+            let y=verts[k+1]
+            let z=verts[k+2]
+            let e=0.0025f32
+            let p=pinna_xyz(x,y,z)
+            let a=pinna_xyz(x+e,y,z)
+            let b=pinna_xyz(x-e,y,z)
+            let c=pinna_xyz(x,y+e,z)
+            let d=pinna_xyz(x,y-e,z)
+            let g=pinna_xyz(x,y,z+e)
+            let h=pinna_xyz(x,y,z-e)
+            let n=[0.0f32;3]
+            for j in 0u64..3u64 {
+                let s=(j+1)%3
+                let t=(j+2)%3
+                n[j]=verts[k+3]*((c[s]-d[s])*(g[t]-h[t])-(c[t]-d[t])*(g[s]-h[s]))
+                    +verts[k+4]*((g[s]-h[s])*(a[t]-b[t])-(g[t]-h[t])*(a[s]-b[s]))
+                    +verts[k+5]*((a[s]-b[s])*(c[t]-d[t])-(a[t]-b[t])*(c[s]-d[s]))
+            }
+            let length=std.f32.sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2])
+            if !(length>0.00000001f32) {return -2}
+            for j in 0u64..3u64 {
+                verts[k+j]=p[j]
+                verts[k+3+j]=n[j]/length
+            }
+        }
+    }
+    1
+}
+
+test "auricle keeps bone indices and leaves cheek alone" {
+    let p=[0.0f32;28]
+    p[0]=1.98f32
+    p[1]=13.28f32
+    p[2]=5.9f32
+    p[5]=1.0f32
+    p[6]=1.0f32
+    p[10]=10.0f32
+    p[14]=1.86f32
+    p[24]=5.0f32
+    assert pinna(mut p)==1
+    assert p[1]>13.40f32 && p[5]>0.5f32 && p[6]==1.0f32 && p[10]==10.0f32
+    assert p[14]==1.86f32 && p[24]==5.0f32
+    let bad=[0.0f32;13]
+    assert pinna(mut bad)==-1
+}
+
+test "rounded pinna: both shoulders stay near the crest without flattening it" {
+    for ear in 0u64..2u64 {
+        let s=if ear==0 {-1.0f32} else {1.0f32}
+        // Synthetic rim with an inclined quadratic section.
+        let left=pinna_xyz(s*2.0f32,13.44f32,5.5f32)
+        let peak=pinna_xyz(s*2.2f32,13.50f32,5.5f32)
+        let right=pinna_xyz(s*2.4f32,13.40f32,5.5f32)
+        let inner=0.9781476f32*(peak[1]-left[1])-0.2079117f32*(peak[2]-left[2])
+        let outer=0.9781476f32*(peak[1]-right[1])-0.2079117f32*(peak[2]-right[2])
+        assert inner>0.010f32 && inner<0.073f32
+        assert outer>0.010f32 && outer<0.073f32
+        assert s*(peak[0]-left[0])>0.195f32 && s*(right[0]-peak[0])>0.195f32
+    }
+}

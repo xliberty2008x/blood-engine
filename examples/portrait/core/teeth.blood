@@ -1,0 +1,200 @@
+namespace portrait
+
+// Twenty visible crowns. In each quadrant the incisors follow a shallow
+// arc, the canine curves back and a shorter premolar sits behind it.
+// Values are in head-local studs, +z towards the nose. Each ring wraps
+// around the crown. Its normal is tilted to meet the rounded cutting edge.
+@export("portrait_dentition")
+pub fn dentition(cols: u64, rows: u64, mut raw: [f32], mut uv: [f32]) -> i32 {
+    if cols<5 || rows<4 || cols>raw.len()/280 || rows!=raw.len()/(280*cols) {return -1}
+    if raw.len()!=280*cols*rows || uv.len()!=40*cols*rows {return -1}
+    for tooth in 0u64..20u64 {
+        let upper=tooth<10
+        let side=if tooth%10<5 {-1.0f32} else {1.0f32}
+        let dir=if upper {-1.0f32} else {1.0f32}
+        let index=tooth%5
+        let i=index.to_f32()
+        let fang=index==3
+        let rear=index==4
+        // Collar centres lie on a dental arch. The two half-arches have
+        // small differences in wear, rake and tip position fixed in bind space.
+        let incisor=index<3
+        let x=0.051f32+0.101f32*i+0.003f32*i*i
+        let z=3.687f32-0.76f32*x*x
+        let width=0.049f32+0.004f32*i
+        let height=0.219f32+0.012f32*i+0.006f32*i*i
+        if fang {
+            x=0.411f32
+            z=3.524f32
+            width=0.06885f32
+            height=0.396f32
+        }
+        if rear {
+            x=0.467f32
+            z=3.306f32
+            width=0.065f32
+            height=0.227f32
+        }
+        if !upper {
+            x*=0.89f32
+            z-=0.079f32
+            height*=0.85f32
+            if incisor {height+=0.014f32}
+            width*=0.87f32
+        }
+        // The lower canines pass inside the upper arch during closure.
+        if fang {x+=if upper {0.047f32} else {-0.033f32}}
+        // Seat the upper first premolars deeper in the maxilla. The
+        // previous distal arc pushed an enamel sliver through the inner
+        // lip below the canine. Offset the entire crown in jaw space to
+        // preserve its cutting edge, lane, normals and independent wear.
+        let seat=if rear && upper {0.046f32} else {0.0f32}
+        if rear && upper {z-=0.014f32}
+        if rear && !upper {
+            x-=0.026f32
+            z-=0.032f32
+        }
+        let slope=side*(if incisor {0.071f32+0.141f32*i} else {0.42f32})+0.041f32*std.f32.cos(i*2.6f32)
+        let ux=std.f32.cos(slope)
+        let uz=std.f32.sin(slope)
+        let wear=side*std.f32.cos(2.75f32*i+0.27f32*dir)
+        height+=wear*(if fang {0.009f32} else {0.0047f32})
+        z+=0.0045f32*wear
+        width*=1.0f32+0.022f32*wear
+        // Wear belongs to this crown, independent of the current jaw
+        // pose. Each change is an inward blend with the ring and collar
+        // centroids. This keeps the new surface inside its former hull.
+        let mark=0.5f32+0.5f32*std.f32.sin(0.31f32+tooth.to_f32()*2.33f32)
+        let shorten=if incisor {(0.004f32+0.048f32*mark+0.008f32*i)*(if upper {1.0f32} else {0.47f32})} else {0.004f32+0.017f32*mark}
+        for j in 0u64..rows {
+            let t=j.to_f32()/(rows-1).to_f32()
+            let u=t+(if incisor {0.85f32} else {0.45f32})*t*(1.0f32-t)
+            let u2=u*u
+            let u4=u2*u2
+            let ring=std.f32.sqrt(std.f32.clamp(1.0f32-u4*u2,0.0f32,1.0f32))
+            let collar=step(0.11f32,0.69f32,u)
+            let radius=width*std.f32.sqrt(ring)*(0.71f32+0.35f32*collar)
+            let depth=radius*(0.87f32-0.39f32*u2)
+            let lean=0.003f32*u+0.005f32*u2
+            let drift=(0.002f32+0.005f32*i)*u2+0.0025f32*wear*u
+            if fang {
+                radius=width*ring*(1.0f32-0.74f32*u2)
+                // Recess the neck of the upper canine into the maxillary
+                // arch, behind the folding lip during a partial opening.
+                let neck=if upper {1.0f32-step(0.13f32,0.57f32,u)} else {0.0f32}
+                radius*=1.0f32-0.36f32*neck
+                depth=radius*1.37f32
+                lean=0.102f32*u2-0.011f32*u+0.044f32*neck
+                drift=0.012f32*u-0.029f32*u2
+            }
+            if rear {
+                radius=width*ring*(1.0f32-0.39f32*u2)
+                depth=radius*1.23f32
+                lean=0.023f32*u2
+                drift=0.009f32*u
+            }
+            for c in 0u64..cols {
+                let a=6.2831853f32*c.to_f32()/cols.to_f32()
+                let ca=std.f32.cos(a)
+                let sa=std.f32.sin(a)
+                // Flatten incisor faces and flare the distal shoulders. A
+                // shallow scallop leaves a longer middle lobe at the edge.
+                let face=if incisor {0.25f32} else {0.0f32}
+                let dx=radius*ca*(1.0f32+face*sa*sa)
+                let dz=depth*sa*(1.0f32+face*ca*ca)
+                let cusp=if incisor {u4*ring*ca*(0.012f32*ca+0.005f32*side)} else {0.0f32}
+                // The outer incisor has a narrower, more conical edge.
+                // Smaller incisors carry a central lobe separated from
+                // their lateral lobes by two shallow notches.
+                let distal=side*ca
+                let groove=(std.f32.abs(ca)-0.505f32-0.041f32*wear)/0.18f32
+                let notch=std.f32.exp(-groove*groove)
+                let tip=step(0.51f32,0.98f32,u)
+                let shoulder=tip*ring
+                let bite=if incisor {
+                    shoulder*((0.012f32+0.019f32*i)*ca*ca+0.064f32*notch+0.032f32*distal*wear)
+                } else {0.0f32}
+                let cut=std.f32.clamp(shorten*step(0.29f32,0.93f32,u)+bite,0.0f32,0.25f32)
+                let tighten=if incisor {
+                    let wedge=if index==2 {0.152f32} else {0.021f32}
+                    0.030f32*(1.0f32-collar)+0.018f32*notch*collar
+                       +tip*(wedge*ca*ca+0.026f32*(1.0f32-distal*wear))
+                } else {
+                    (if fang {0.071f32} else {0.049f32})*u*(0.75f32+0.5f32*ca*ca+0.25f32*mark)
+                }
+                let radial=(1.0f32-tighten)*(1.0f32-cut)
+                let rootLean=if fang && upper {0.044f32} else {0.0f32}
+                let f=z+radial*(ux*dz-uz*dx)-lean*(1.0f32-cut)-cut*rootLean
+                let meanCusp=if incisor {0.006f32*u4*ring} else {0.0f32}
+                let h=(if upper {-1.302f32+seat} else {-1.520f32})
+                      +dir*((height*u-meanCusp)*(1.0f32-cut)+radial*(meanCusp-cusp))
+                let k=(tooth*rows+j)*cols+c
+                raw[14*k]=side*(x+drift*(1.0f32-cut))+radial*(ux*dx+uz*dz)
+                raw[14*k+1]=9.90f32+0.9781476f32*h+0.2079117f32*f
+                raw[14*k+2]=5.335f32+0.9781476f32*f-0.2079117f32*h
+                for b in 6u64..14u64 {raw[14*k+b]=0.0f32}
+                raw[14*k+6]=1.0f32
+                raw[14*k+10]=if upper {5.0f32} else {6.0f32}
+                uv[2*k]=0.938f32+0.040f32*ca*ring
+                // Twenty guarded material lanes in the existing enamel
+                // atlas. Every triangle remains in a single lane.
+                uv[2*k+1]=0.125f32+(tooth.to_f32()+0.12f32+0.76f32*u)/160.0f32
+            }
+        }
+        // Keep the same pole and winding flags as Renderer::teeth.
+        // Blood Engine computes the periodic seams, validates each face
+        // and accumulates the cap fan into one normal for all pole copies.
+        let flags=if upper {2u32} else {6u32}
+        let size=14*rows*cols
+        if ring_normals(cols,rows,flags,14,mut raw[tooth*size..(tooth+1)*size])!=1 {return -2}
+    }
+    1
+}
+
+test "dentition separates rigid skull and moving jaw" {
+    let data=[0.0f32;5600]
+    let uv=[0.0f32;800]
+    assert dentition(5,4,mut data,mut uv)==1
+    for i in 0u64..400u64 {
+        assert data[14*i+6]==1.0f32
+        assert data[14*i+10]==(if i<200 {5.0f32} else {6.0f32})
+        let k=14*i+3
+        let d=data[k]*data[k]+data[k+1]*data[k+1]+data[k+2]*data[k+2]
+        assert d>0.999f32 && d<1.001f32
+    }
+    assert dentition(6,4,mut data,mut uv)==-1
+}
+
+
+test "opposite enamel caps have consistent normals and distinct wear" {
+    let raw=[0.0f32;5600]
+    let uv=[0.0f32;800]
+    assert dentition(5,4,mut raw,mut uv)==1
+    for i in 0u64..20u64 {
+        let cap=i*20+15
+        for c in 0u64..5u64 {
+            for a in 0u64..6u64 { assert raw[14*cap+a]==raw[14*(cap+c)+a] }
+            assert uv[2*(cap+c)]==0.938f32
+        }
+        let dir=if i<10 {-1.0f32} else {1.0f32}
+        assert dir*raw[14*cap+4]>0.88f32
+    }
+    assert raw[14*15+1]!=raw[14*115+1]
+}
+
+test "enamel: every crown has a guarded UV lane with a monotone root to tip axis" {
+    let raw=[0.0f32;5600]
+    let uv=[0.0f32;800]
+    assert dentition(5,4,mut raw,mut uv)==1
+    for tooth in 0u64..20u64 {
+        let last=0.0f32
+        for j in 0u64..4u64 {
+            let base=20*tooth+5*j
+            let t=(uv[2*base+1]-0.125f32)*160.0f32-tooth.to_f32()
+            assert t>last && t>0.119f32 && t<0.881f32
+            for c in 1u64..5u64 {assert uv[2*(base+c)+1]==uv[2*base+1]}
+            last=t
+        }
+        assert last>0.879f32
+    }
+}
