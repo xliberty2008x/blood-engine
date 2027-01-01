@@ -1,0 +1,21 @@
+{
+  "format": "blood.scene/1",
+  "name": "library",
+  "use": [
+    { "id": "table", "file": "../../library/table.json", "at": [0, 0, 0] },
+    { "id": "stool", "file": "../../library/stool.json", "at": [-0.95, 0, 0.35] },
+    { "id": "tall", "file": "../../library/stool.json", "at": [1.05, 0, 0.3], "set": { "height": 0.68, "color": "#5b3a28" } },
+    { "id": "vase", "file": "../../library/vase.json", "at": [-0.35, 0.75, 0] },
+    { "id": "small", "file": "../../library/vase.json", "at": [0.3, 0.75, 0.1], "set": { "height": 0.16, "color": "#2f5f6f" } },
+    { "id": "pine", "file": "../../library/pine.json", "at": [-4.5, 0, -7], "set": { "height": 7 } },
+    { "id": "grove", "file": "../../library/grove.json", "at": [0, 0, -36], "set": { "width": 70, "depth": 44 } }
+  ],
+  "materials": [ { "id": "ground", "color": "#e9edf2", "roughness": 0.9 } ],
+  "objects": [ { "id": "ground", "shape": { "kind": "box", "size": [160, 0.2, 160] }, "at": [0, -0.1, -40], "material": "ground" } ],
+  "lights": [ { "id": "sun", "at": [6, 9, 6], "color": "#fff1de", "power": 900, "kind": { "kind": "area", "size": [3, 3], "target": [0, 0.5, 0] } } ],
+  "cameras": [
+    { "id": "shelf", "eye": [1.1, 1.65, 2.9], "target": [-0.15, 0.6, 0], "fov_deg": 46 },
+    { "id": "wide", "eye": [3, 2.2, 9], "target": [-1, 2.2, -8], "fov_deg": 48 }
+  ],
+  "render": { "width": 960, "height": 640, "samples": 32, "bounces": 4, "ambient": "#dfe5ec", "ambient_power": 0.8, "exposure": 1.2, "haze": { "half_m": 110, "from_m": 12, "color": "#b3b8bd" } }
+}
