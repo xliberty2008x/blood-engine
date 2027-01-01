@@ -1,0 +1,13 @@
+Package {
+    name:"rebind"
+    entry:"rebind.main"
+    caps:[.Fs,.Stdio,.Env,.Process]
+    deps:[
+        Dep{name:"rigglb"}
+        Dep{name:"skinclip"}
+        Dep{name:"articulation"}
+        Dep{name:"action"}
+        Dep{name:"compose"}
+        Dep{name:"rig"}
+    ]
+}

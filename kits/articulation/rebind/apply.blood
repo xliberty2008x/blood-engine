@@ -1,0 +1,80 @@
+namespace rebind
+
+fn face(v:[f32],a:u64,b:u64,c:u64) -> articulation.V {
+    let base=point(v,14*a)
+    point(v,14*b).sub(base).cross(point(v,14*c).sub(base))
+}
+
+fn reshape(m:rigglb.Model,part:compose.Import,frames:[Frame]) -> skinclip.Surface fails {action.Problem} {
+    let id=part.surface
+    let x=m.surfaces[id]
+    let src=m.vertices[14*x.vertex..14*(x.vertex+x.vertices)]
+    let s=skinclip.Surface{name:part.name.clone(),roughness:part.roughness,metallic:part.metallic,
+        vertices:[],indices:[]}
+    for i in 0u64..x.vertices {
+        let p=apply(src,14*i,frames)
+        if !(std.f32.is_finite(p.x.to_f32()) && std.f32.is_finite(p.y.to_f32()) &&
+             std.f32.is_finite(p.z.to_f32())) {
+            fail error("range","surface[$id].vertex[$i]","choose positions within the f32 range")
+        }
+        p.push(mut s.vertices)
+        for k in 3u64..14u64 {s.vertices.push(src[i*14+k])}
+        if x.uv { for k in 0u64..2u64 {s.uvs.push(m.uvs[2*(x.vertex+i)+k])} }
+        if x.color { for k in 0u64..3u64 {s.colors.push(m.colors[3*(x.vertex+i)+k])} }
+    }
+    let old=Vec.filled(x.vertices,articulation.V{})
+    let new=Vec.filled(x.vertices,articulation.V{})
+    for j in 0u64..(x.indices/3) {
+        let k=x.index+3*j
+        let a=m.indices[k].to_u64()-x.vertex
+        let b=m.indices[k+1].to_u64()-x.vertex
+        let c=m.indices[k+2].to_u64()-x.vertex
+        let u=face(src,a,b,c)
+        let v=face(s.vertices,a,b,c)
+        if u.dot(u)>0.0 && v.dot(v)==0.0 {
+            fail error("collapse","surface[$id].triangle[$j]","avoid collapsing an existing triangle")
+        }
+        for i in [a,b,c] {
+            old[i]=old[i].add(u)
+            new[i]=new[i].add(v)
+            s.indices.push(i.to_u32())
+        }
+    }
+    for i in 0u64..x.vertices {
+        let a=old[i]
+        let b=new[i]
+        if a.x==b.x && a.y==b.y && a.z==b.z {continue}
+        let k=i*14+3
+        let r=carry(point(src,k),a,b,x.vertex+i)?
+        s.vertices[k]=r.x.to_f32()
+        s.vertices[k+1]=r.y.to_f32()
+        s.vertices[k+2]=r.z.to_f32()
+    }
+    s
+}
+
+// Build a fresh rest asset for an existing profile. Reuse selectors keep
+// referring to the same slots, even if the import sequence is permuted.
+pub fn transfer(p:compose.Profile,data:[u8],scales:[Scale]) -> Vec<u8>
+    fails {action.Problem,rigglb.Problem,skinclip.Problem} {
+    if rigglb.skins(data)!=1 {fail error("skins","input","provide a GLB with exactly one skin")}
+    let rest=action.rest(p.bones)?
+    let m=rigglb.read(data,0)?
+    let frames=mapping(m,p.bones,scales)?
+    let n=m.surfaces.len()
+    let order=Vec.filled(n,p.reuse.len())
+    for i in 0u64..p.reuse.len() {
+        let id=p.reuse[i].surface
+        if id>=n || order[id]!=p.reuse.len() {
+            fail error("surface","reuse[$i]","choose each source surface once")
+        }
+        order[id]=i
+    }
+    if p.reuse.len()!=n {
+        fail error("count","reuse","supply a finish for each surface to preserve its slot")
+    }
+    let parts:Vec<skinclip.Surface>=[]
+    for i in order {parts.push(reshape(m,p.reuse[i],frames)?)}
+    let clock=action.Clock{frames:1,fps:1,rate:1}
+    compose.record(p.names,p.bones,parts,clock,[rest.clone(),rest])?
+}
