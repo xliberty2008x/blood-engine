@@ -1,0 +1,70 @@
+namespace portrait
+
+// Revolve an asymmetric profile about the nose's local vertical axis.
+// A sloping hollow opens into a lateral crease on each side. Depth and
+// moisture masks are carried with the surface in two reserved UV channels.
+// The source rig's +Z is forward. Positions are in bind-space studs.
+@export("portrait_nose")
+pub fn nose(cols: u64, rows: u64, mut raw: [f32], mut uv: [f32]) -> i32 {
+    if cols<8 || rows<5 || cols>raw.len()/14 || rows!=raw.len()/(14*cols) {return -1}
+    if raw.len()!=14*cols*rows || uv.len()!=2*cols*rows {return -1}
+    for j in 0u64..rows {
+        let phi=3.14159265f32*(j.to_f32()/(rows-1).to_f32()-0.5f32)
+        let s=std.f32.sin(phi)
+        let r=if j==0 || j+1==rows {0.0f32} else {std.f32.cos(phi)}
+        let h=-0.61f32+0.34f32*s+0.015f32*s*s
+        // Narrow the bridge, keep the underside softly rounded.
+        let width=0.41f32*r*(1.0f32+0.26f32*s-0.261f32*s*s+0.322f32*std.num.min(s,0.0f32)*std.num.min(s,0.0f32))
+        for c in 0u64..cols {
+            let a=6.28318531f32*c.to_f32()/cols.to_f32()
+            let front=std.f32.cos(a)
+            let side=std.f32.sin(a)
+            let x=width*side
+            let ax=std.f32.abs(x)
+            // The medial end is round. The outer arch narrows and drops
+            // under the wing. A soft bowl keeps the floor slightly curved.
+            let u=ax-0.21f32
+            let v=h+0.589f32+0.09f32*u+2.15f32*u*u
+            let yy=v/(0.091f32-0.16f32*u)
+            let xx=(u-0.21f32*v)/0.119f32
+            let d=xx*xx+yy*yy
+            let opening=std.f32.exp(-1.12f32*d*d)
+            // Continue the opening around the cheek in longitude, so it
+            // follows the narrowing shell instead of ending in a round pit.
+            let turn=step(0.59f32,0.98f32,std.f32.abs(side))
+            let groove=(h+0.601f32+0.070f32*turn)/(0.037f32-0.015f32*turn)
+            let slit=std.f32.exp(-groove*groove)*step(0.56f32,0.81f32,std.f32.abs(side))
+            // A broad upper lip thins below the nostril and blends away
+            // where the lateral channel breaks through it.
+            let rim=std.f32.sqrt(d+0.01f32)-1.36f32
+            let ridge=std.f32.exp(-6.0f32*rim*rim)*(0.26f32+0.74f32*step(-0.075f32,0.055f32,v))
+                      *(1.0f32-slit)
+            let mask=step(0.04f32,0.57f32,front)*step(0.0f32,0.18f32,r)
+            let channel=step(0.0f32,0.38f32,front)*slit*(1.0f32-opening)
+            let cleft=std.f32.exp(-1160.0f32*x*x)*step(0.43f32,0.78f32,-h)
+            let f=3.984f32-0.052f32*s+0.269f32*front*r
+                 +mask*(0.026f32*ridge-0.157f32*opening-0.022f32*cleft)-0.043f32*channel
+            let k=j*cols+c
+            raw[14*k]=x
+            raw[14*k+1]=9.9f32+0.9781476f32*h+0.2079117f32*f
+            raw[14*k+2]=5.335f32-0.2079117f32*h+0.9781476f32*f
+            for b in 3u64..14u64 {raw[14*k+b]=0.0f32}
+            raw[14*k+6]=1.0f32
+            raw[14*k+10]=5.0f32
+            uv[2*k]=0.262f32+0.096f32*std.f32.clamp(mask*(opening+0.18f32*cleft)+0.72f32*channel,0.0f32,1.0f32)
+            uv[2*k+1]=0.14f32+0.09f32*mask*ridge
+        }
+    }
+    ring_normals(cols,rows,3u32,14,mut raw)
+}
+
+test "nose hollows and normal at bridge" {
+    let buf=[0.0f32;4032]
+    let uv=[0.0f32;576]
+    assert nose(32,9,mut buf,mut uv)==1
+    let m=4u64*32u64
+    assert buf[14*m+5]>0.7f32
+    assert uv[2*(m+3)]>0.31f32 && uv[2*(m+29)]>0.31f32
+    assert buf[14*m+2]-buf[14*(m+3)+2]>0.12f32
+    assert nose(31,9,mut buf,mut uv)==-1
+}

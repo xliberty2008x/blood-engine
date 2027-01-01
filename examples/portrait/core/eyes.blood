@@ -1,0 +1,184 @@
+namespace portrait
+
+// Ellipsoid centered behind the anterior orbital margin. The same five
+// values feed the cutaway, hidden support and sliding visible surface.
+// Pose and orientation are shared by the optical patch and its lashes.
+priv fn eye_seat(side:f32) -> [f32;5] {
+    [0.66f32+side*0.002f32,0.64f32,0.59f32,1.08f32,0.52f32]
+}
+
+@export("portrait_seats")
+pub fn eye_seats(mut shapes:[f32]) -> i32 {
+    if shapes.len()!=10 {return -1}
+    for i in 0u64..2 {
+        let a=eye_seat(if i==0 {-1.0f32} else {1.0f32})
+        for k in 0u64..5 {shapes[5*i+k]=a[k]}
+    }
+    1
+}
+
+// Posed fixation slopes in outward eye coordinates, two closures,
+// proximity and mouth effort. Movement is indexed by clip time.
+@export("portrait_look")
+pub fn look(track: [f32], a: u64, b: u64, t: f32, mut ctrl: [f32]) -> i32 {
+    if ctrl.len()!=8 || track.len()%8!=0 || a>=track.len()/8 || b>=track.len()/8 || t<0.0f32 || t>1.0f32 {return -1}
+    let near=interpolate(track[8*a+6],track[8*b+6],t)
+    let effort=interpolate(track[8*a+7],track[8*b+7],t)
+    for i in 0u64..2u64 {
+        let j=4*i
+        let gx=interpolate(track[8*a+j],track[8*b+j],t)
+        let gy=interpolate(track[8*a+j+1],track[8*b+j+1],t)
+        let k=2+i
+        let closed=std.f32.clamp(interpolate(track[8*a+k],track[8*b+k],t),0.0f32,1.0f32)
+        let blink=step(0.0f32,0.94f32,closed)
+        let shut=blink+(1.0f32-blink)*effort*0.065f32
+        ctrl[j]=gx*(1.0f32-shut*shut)
+        ctrl[j+1]=gy*(1.0f32-shut*shut)-0.05f32*shut
+        ctrl[j+2]=shut
+        ctrl[j+3]=0.253f32-0.008f32*near-0.011f32*gy-0.009f32*std.f32.abs(gx)+0.003f32*effort
+    }
+    1
+}
+
+test "binocular gaze: preserve convergence and full lid contact at a blink" {
+    let c=[0.0f32;8]
+    let k=[-0.13f32,0.05,0.0,0.0,0.05,0.04,0.6,0.0, 0.1,0.0,1.0,1.0,-0.16,0.0,0.3,1.0]
+    assert look(k,0,1,0.0f32,mut c)==1
+    assert c[0]== -0.13f32 && c[4]==0.05f32 && c[2]==0.0f32
+    assert look(k,0,1,1.0f32,mut c)==1
+    assert c[0]==0.0f32 && c[4]==0.0f32 && c[2]==1.0f32 && c[6]==1.0f32
+    assert look(k,1,2,0.0f32,mut c)== -1
+}
+
+// A curved visible corneal patch and two sliding ribbons for each eye.
+// The local X axis points toward the temple, Y points up the face.
+// All three strips share identical edge samples so the rims seal at rest.
+@export("portrait_eyes")
+pub fn eyes(ctrl: [f32], cols: u64, rows: u64, mut out: [f32]) -> i32 {
+    if ctrl.len()!=8 || cols<2 || rows<2 || cols>out.len()/48 || rows!=out.len()/(48*cols) || out.len()!=48*rows*cols { return -1 }
+    for i in 0u64..2u64 {
+        let gx=ctrl[i*4]
+        let gy=ctrl[i*4+1]
+        let shut=ctrl[i*4+2]
+        let side=if i==0 { -1.0f32 } else { 1.0f32 }
+        let seat=eye_seat(side)
+        for j in 0u64..cols {
+            let u=2.0f32*j.to_f32()/(cols-1).to_f32()-1.0f32
+            let m=std.f32.sin(1.5707963268f32*u)
+            let w=std.f32.sqrt(std.f32.clamp(1.0f32-m*m,0.0f32,1.0f32))
+            let x=m*0.386f32
+            let line=0.023f32*m+0.051f32*m*m-0.014f32
+            let seam=line-(0.085f32-0.08f32*(step(0.30f32,0.90f32,-m)+step(0.40f32,0.95f32,-m)))*w*w
+            // The lower arc rises at the two canthi. Preserve the wet
+            // contact seam and both corners through a complete blink.
+            let rim=[0.0f32;2]
+            // Example control distances. Edit these two splines to change the aperture.
+            let top=[0.24f32,0.31,0.32,0.32,0.29,0.25]
+            let crown=seam+lidarc_gap(top,m)+w*(0.205f32*gy+0.19f32*gx*m+side*0.006f32)
+            // Rest distances along the lower orbital margin. The moving side
+            // of the edge and its resting fold share one smooth field.
+            let profile=[0.045f32,0.09,0.15,0.20,0.23,0.21]
+            let under=lidarc_gap(profile,m)
+            let sill=seam-under*(1.0f32-0.30f32*gy+0.35f32*gx*m)
+            let limits=[sill,crown,seam,0.139f32*w,0.0f32]
+            if seam_close(limits,mut rim)!=1 {return -2}
+            let arc=glint_arc((m+1.0f32)/0.4f32,rim[0],rim[1],seam,0.07f32,0.06f32)
+            // Fit the end slopes before sharing this rest pose with the fold.
+            let k_end=lidarc_taper(m,0.86f32,0.18f32)
+            let outline=[interpolate(seam,arc[0],k_end),interpolate(seam,arc[1],k_end)]
+            let lo=blink_edge(outline[0],seam,shut)
+            let hi=blink_edge(outline[1],seam,shut)
+            for part in 0u64..3u64 {
+                let dir=if part==1 {1.0f32} else {-1.0f32}
+                for row in 0u64..rows {
+                    let k=8*((3*i+part)*rows*cols+row*cols+j)
+                    let t=row.to_f32()/(rows-1).to_f32()
+                    let d=if part==0 {0.0f32} else {0.335f32*t*t}
+                    let px=x+m*d
+                    // Roll the inner lamella over the meridian. The outer
+                    // layer fans out laterally and ends on fixed skin,
+                    // so it cannot be dragged down with the upper edge.
+                    let strip=if part==0 {[interpolate(lo,hi,t),0.0f32]} else {
+                        let edge=if part==1 {hi} else {lo}
+                        let opened=if part==1 {outline[1]} else {outline[0]}
+                        blink_fold(x/seat[0],seat[1],edge,dir,[m*d,dir*w*d],
+                                   0.61f32*t*t*w,0.38f32+0.62f32*shut,
+                                   opened+dir*w*d,step(0.021f32,0.255f32,d))
+                    }
+                    let py=strip[0]
+                    let r=px*px+py*py
+                    // The outer edge buries itself in the furry skin, the inner edge
+                    // stays rounded over the wet surface through an entire blink.
+                    // The opening rides the globe. The much wider orbital
+                    // skin transitions to the rim without following it back
+                    // around the equator as the eye closes.
+                    let sag=orbit_sag(px.to_f64()/seat[0].to_f64(),py.to_f64()/seat[1].to_f64()).to_f32()
+                    let axial=seat[2]*sag-seat[4]
+                    let tissue=0.049f32-0.448f32*r
+                    let depth=interpolate(axial,tissue,step(0.030f32,0.209f32,d))
+                    let bump=step(0.0f32,0.019f32,d)*(1.0f32-step(0.02f32,0.071f32,d))
+                    let fold=step(0.025f32,0.14f32,d)*(1.0f32-step(0.14f32,0.335f32,d))
+                    // Keep the aperture and the first wet rim intact.
+                    // Beyond it the lower lid turns under the cheek, fastest
+                    // at the tear duct. The lashes inherit this same surface.
+                    let cheek=if part==2 {
+                        0.44f32*step(0.036f32,0.233f32,d)*(1.0f32-0.64f32*step(-0.19f32,0.30f32,px))
+                    } else {0.0f32}
+                    // Tuck the orbital fold into the cheek as the aperture closes.
+                    // Fade from zero behind the contact line, on both strips.
+                    let tuck=0.098f32*shut*step(0.023f32,0.173f32,d)
+                    // A recessed inner pocket catches the tear film. Both sides
+                    // follow one depth field at the shared contact line.
+                    let duct=0.018f32*step(0.245f32,0.381f32,-px)*(1.0f32-step(0.015f32,0.098f32,d))*(1.0f32-shut)
+                    // Thickened tissue above the orbital lip protects the
+                    // outer globe. Use the actual section of the cup at
+                    // the rim, fading the ridge at the mobile crease.
+                    let margin=seat[4]/seat[2]
+                    let norm2=px*px/(seat[0]*seat[0])+py*py/(seat[1]*seat[1])
+                    let rim2=seat[3]*seat[3]-margin*margin
+                    let ridge=step(0.008f32,0.075f32,d)*(1.0f32-step(0.124f32,0.247f32,d))
+                    let bone=ridge*std.f32.exp(-11.0f32*(norm2-rim2)*(norm2-rim2))
+                         *(0.049f32+0.023f32*dir)*(1.0f32-0.6f32*shut)
+                    let z=depth+bone-duct+0.021f32*bump+(0.029f32+0.019f32*dir*gy+0.030f32*gx*m)*fold-0.140f32*step(0.16f32,0.335f32,d)-cheek-tuck
+                    out[k]=px
+                    out[k+1]=py
+                    out[k+2]=z
+                    out[k+3]=side
+                    // Expose the anchored fur as the lid unrolls. The resting
+                    // pigment width limits compression around the canthi.
+                    out[k+4]=interpolate(d,std.num.max(d,strip[1]),shut)
+                    out[k+5]=if part==0 {0.0f32} else {dir}
+                    out[k+6]=hi-py
+                    out[k+7]=py-lo
+                }
+            }
+        }
+    }
+    1
+}
+
+test "closed lids meet" {
+    let s=[0.0f32,0.0f32,1.0f32,0.28f32,0.0f32,0.0f32,1.0f32,0.28f32]
+    let mesh=[0.0f32;288]
+    assert eyes(s,3,2,mut mesh)==1
+    for j in 0u64..3u64 {
+        assert mesh[8*(6+j)+1]==mesh[8*(12+j)+1]
+        assert mesh[8*(6+j)+2]==mesh[8*(12+j)+2]
+    }
+}
+
+test "both eye patches remain sealed during an asymmetric blink" {
+    let s=[0.0f32,-0.12f32,0.47f32,0.25f32,0.0f32,0.13f32,0.91f32,0.25f32]
+    let mesh=[0.0f32;1680]
+    assert eyes(s,7,5,mut mesh)==1
+    for i in 0u64..2u64 {
+        for j in 0u64..7u64 {
+            let a=8*(105*i+j)
+            for k in 0u64..3u64 {
+                assert std.f32.abs(mesh[a+k]-mesh[a+8*70+k])<0.000001f32
+                assert std.f32.abs(mesh[a+8*28+k]-mesh[a+8*35+k])<0.000001f32
+            }
+            assert mesh[a+8*98+2]<mesh[a+8*70+2]
+        }
+    }
+}

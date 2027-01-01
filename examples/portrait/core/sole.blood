@@ -1,0 +1,81 @@
+namespace portrait
+
+// Paw order follows the original leg order (right fore, left fore,
+// right hind, left hind). Each local sole has a broad central pad
+// and four toe cushions. Radius runs from the pole to the buried rim.
+// Negative U identifies the cushion material in the skin shader.
+@export("portrait_pads")
+pub fn pads(sides: u64, rings: u64, mut raw: [f32], mut uv: [f32]) -> i32 {
+    if sides<6 || rings<3 || sides>raw.len()/280 || rings!=raw.len()/(280*sides) {return -1}
+    if raw.len()!=280*sides*rings || uv.len()!=40*sides*rings {return -1}
+    for i in 0u64..20u64 {
+        let foot=i/5
+        let toe=i%5
+        let outer=toe==1 || toe==4
+        let middle=toe==0
+        let sign=if foot%2==0 {-1.0f32} else {1.0f32}
+        let fore=foot<2
+        let offset=if fore {1.639f32} else {1.837f32}
+        let rear=if fore {4.587f32} else {-3.993f32}
+        let outward=if toe<3 {-1.0f32} else {1.0f32}
+        // The pad broadens towards the rear with a notch between
+        // its two proximal lobes. Rounded toe cushions point inwards.
+        let x0=if middle {0.0f32} else {outward*(if outer {0.430f32} else {0.159f32})}
+        let z0=if middle {-0.121f32} else {if outer {0.161f32} else {0.465f32}}
+        let w=if middle {0.396f32} else {if outer {0.132f32} else {0.139f32}}
+        let d=if middle {0.264f32} else {if outer {0.199f32} else {0.208f32}}
+        let height=if middle {0.237f32} else {if outer {0.20f32} else {0.219f32}}
+        let t=if middle {-0.076f32} else {0.085f32}
+        let arch=if middle {1.035f32} else {0.070f32}
+        let slope=0.106f32-outward*(if middle {0.0f32} else {if outer {0.212f32} else {0.034f32}})
+        let shape=[w,d,height,t,arch,slope]
+        for j in 0u64..rings {
+            let phi=1.72f64*j.to_f64()/(rings-1).to_f64()
+            for k in 0u64..sides {
+                let a=6.283185307179586*k.to_f64()/sides.to_f64()
+                let p=cushion_point(shape,a,phi)
+                let n=(i*rings+j)*sides+k
+                raw[14*n]=sign*(offset+x0+0.106f32*(z0+0.30f32)+p[0])
+                raw[14*n+1]=0.084f32+p[1]
+                raw[14*n+2]=rear+z0+p[2]
+                raw[14*n+3]=sign*p[3]
+                raw[14*n+4]=p[4]
+                raw[14*n+5]=p[5]
+                for b in 6u64..14u64 {raw[14*n+b]=0.0f32}
+                raw[14*n+6]=1.0f32
+                raw[14*n+10]=13.0f32+3.0f32*foot.to_f32()
+                uv[2*n]=-1.0f32
+                uv[2*n+1]=std.f64.sin(phi).to_f32()
+            }
+        }
+    }
+    1
+}
+
+// Soft tissue flattens against the floor independently of the skeleton.
+// Only the added vertices are changed, so contact never lifts the whole rig.
+@export("portrait_compress")
+pub fn compress(mut vertices: [f32]) -> i32 {
+    cushion_press(0.001f32,0.043f32,mut vertices)
+}
+
+test "compression leaves lifted pads and the support plane intact" {
+    let p=[0.0f32;12]
+    p[1]=-0.092f32
+    p[4]= -1.0f32
+    p[10]= -1.0f32
+    p[7]=2.9f32
+    assert compress(mut p)==1
+    assert p[1]==0.001f32 && p[7]==2.9f32
+}
+
+test "pads bind to the proper foot and face down" {
+    let p=[0.0f32;5040]
+    let uv=[0.0f32;720]
+    assert pads(6,3,mut p,mut uv)==1
+    for i in 0u64..20u64 {
+        let j=14*i*18
+        assert p[j+4]<-0.99f32
+        assert p[j+10]==13.0f32+3.0f32*(i/5).to_f32()
+    }
+}

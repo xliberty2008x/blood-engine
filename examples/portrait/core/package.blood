@@ -1,0 +1,5 @@
+Package {
+    name: "portrait"
+    version: "0.33.0"
+    ffi: Ffi { symbols: ["portrait_*", "groom_*", "rig_*", "rings_*", "pulse_*", "lens_*", "sculpt_*", "muscle_*", "drive_step", "mote_sample", "tuft_*", "sweep_*", "wetfilm_*", "photometry_*", "refract_*", "fibre_*", "aperture_*", "flexure_*", "wick_*", "layer_*", "fixation_local", "weave_axis", "relief_normal", "orbit_*", "azimuth_*", "blink_*", "glint_*", "vellus_*","digits_*","pile_*","subpixel_*","inertial_*","labial_*","fleece_*","drape_*","mantle_*","canopy_*","skylobe_*","twist_*","curlspan_*","bendarc_*","loadlag_*","bulk_*","rimarc_*","sectionfan_*","seatspan_*","cushion_*","lidarc_*", "seam_close", "reed_tangents"] }
+}

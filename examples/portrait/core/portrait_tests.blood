@@ -1,0 +1,65 @@
+namespace portrait
+
+test "portrait: mirrored coat anchors diverge while uncovered skin stays bare" {
+    let verts=[0.0f32;42]
+    let uv=[0.6f32,0.75,0.4,0.75,0.3,0.2]
+    let guides=[0.0f32;18]
+    verts[0]= -0.9f32
+    verts[14]=0.9f32
+    for k in 0u64..3 {
+        verts[14*k+1]=10.0f32
+        verts[14*k+2]=8.0f32
+    }
+    assert coat(verts,uv,2,mut guides)==1
+    assert guides[0]== -guides[6] && guides[6]>0.0f32
+    assert guides[3]>0.0f32 && guides[3]==guides[9]
+    assert guides[5]==1.0f32 && guides[11]==1.0f32
+    assert guides[15]==0.0f32 && guides[17]==0.0f32
+    assert coat(verts,uv,2,mut guides[0..17])== -1
+}
+
+test "portrait: lateral load bends a released tongue and leaves the root seated" {
+    let raw=[0.0f32;1680]
+    let uv=[0.0f32;240]
+    let palette=[0.0f32;84]
+    for j in 0u64..7 {
+        for k in 0u64..3 {palette[12*j+5*k]=1.0f32}
+    }
+    assert muzzle(12,5,mut raw,mut uv)==1
+    assert pant_hinge(1.0f32,0.5f32,mut palette[72..84])==1
+    let mesh=[0.0f32;720]
+    let tips=[0.0f32;4]
+    let roots=[0.0f32;4]
+    for i in 0u64..4 {
+        let load=if i%2==0 {-1.0f32} else {1.0f32}
+        let effort=if i<2 {0.0f32} else {1.0f32}
+        assert skin(raw,palette,mut mesh)==1
+        assert muzzle_loaded(12,5,effort,load,palette[60..84],raw,mut mesh)==1
+        // Opposite samples on the equator of the second surface.
+        tips[i]=mesh[6*84]
+        roots[i]=mesh[6*90]
+        for j in 0u64..120 {
+            let n=0.0f32
+            for k in 3u64..6 {
+                let e=mesh[6*j+k]
+                n+=e*e
+            }
+            assert std.f32.abs(n-1.0f32)<0.00001f32
+        }
+    }
+    assert tips[0]==tips[1] && tips[2]<0.0f32 && tips[3]>0.0f32
+    assert roots[0]==roots[1] && roots[2]==roots[3]
+    assert muzzle_loaded(12,5,1.0f32,1.1f32,palette[60..84],raw,mut mesh)== -2
+}
+
+test "portrait: rolled edges leave the centre of a lip fixed" {
+    for side in [-0.5f32,0.0,0.5] {
+        for offset in [-0.33f32,0.0,0.33] {
+            let delta=lip_hem(offset,side,0.0f32)
+            for k in 0u64..3 {assert delta[k]==0.0f32}
+        }
+    }
+    assert lip_hem(-1.0f32,0.5f32,0.0f32)[0]>0.0f32
+    assert lip_hem(-1.0f32,-0.5f32,0.0f32)[0]<0.0f32
+    assert lip_hem(1.0f32,0.0f32,0.0f32)[1]<0.0f32
+}
