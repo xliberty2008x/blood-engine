@@ -59,9 +59,9 @@ priv fn Flurry.mesh(f: Flurry, t: f64) -> bloodshot.Mesh3D {
     let m = bloodshot.Mesh3D {}
     for i in 0u32..f.count {
         let x = f.fall.flake(i, t)
-        if x.seen < GONE { continue }
         let mid = bloodshot.v3(x.at[0].to_f32(), x.at[1].to_f32(), x.at[2].to_f32())
-        let radius = (0.5 * f.size * (0.4 + 0.6 * x.size) * x.seen).to_f32()
+        // One that is gone is only a point. It stays, because a film knows each corner by its number.
+        let radius = if x.seen < GONE { 0.0f32 } else { (0.5 * f.size * (0.4 + 0.6 * x.size) * x.seen).to_f32() }
         let first = m.positions.len().to_u32()
         for c in corners {
             m.positions.push(mid.add(c.mul(radius)))

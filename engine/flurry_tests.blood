@@ -22,20 +22,23 @@ test "flurry: the flakes of a scene stay in their box, each no wider than it may
         let (w, r) = falling(FALL)?
         assert r.ok && w.parts[w.parts.len() - 1].id == "fall"
         let p = w.fall_at(2.5)
-        // Few are just now coming in or going out.
-        assert p.len() > 12 * 450 && p.len() <= 12 * 500
+        assert p.len() == 12 * 500
+        let (gone, shown) = (0u64, 0u64)
         assert w.parts[w.parts.len() - 1].color.len() == p.len()
         for i in 0..p.len() / 12 {
             let b = Bounds.of(p[12 * i..12 * i + 12])
-            assert b.size().x < 0.00601 && b.size().x > 0.0
+            assert b.size().x < 0.00601
+            if b.size().x > 0.0 { shown = i } else { gone += 1 }
             let c = b.center()
             assert c.y > 2.0 && c.y < 5.0
             // Half a trip of wind and a swing beyond the walls.
             assert std.f32.abs(c.x - 1.0) < 2.0 + 0.7 && std.f32.abs(c.z - 3.0) < 1.0 + 0.06
         }
+        // Few are just now coming in or going out.
+        assert gone < 50
         // Every triangle faces out.
         let m = w.parts[w.parts.len() - 1].mesh
-        for t in 0u64..20 {
+        for t in 20 * shown..20 * shown + 20 {
             let (a, b, c) = (m.positions[m.indices[3 * t].to_u64()], m.positions[m.indices[3 * t + 1].to_u64()], m.positions[m.indices[3 * t + 2].to_u64()])
             assert b.sub(a).cross(c.sub(a)).dot(m.normals[m.indices[3 * t].to_u64()]) > 0.0
         }
@@ -48,7 +51,8 @@ test "flurry: a moment of a scene looks the same whatever was asked before" {
         let first = w.fall_at(1.0)
         let later = w.fall_at(7.3)
         let again = w.fall_at(1.0)
-        assert first.len() == again.len()
+        // Each corner keeps its number, by which a film follows it.
+        assert first.len() == again.len() && first.len() == later.len()
         let moved = false
         for i in 0..first.len() {
             assert first[i].sub(again[i]).length() == 0.0
