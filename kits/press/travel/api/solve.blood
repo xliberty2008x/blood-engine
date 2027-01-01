@@ -1,0 +1,88 @@
+namespace travel
+
+@derive(Show)
+pub struct Problem { pub code:i32, pub at:u64, pub message:str }
+
+fn issue(code:i32,at:u64,message:str) -> Problem {
+    Problem{code,at,message:message.clone()}
+}
+
+fn supported(x:f64) -> bool {
+    std.f64.abs(x)<=std.f32.from_bits(0x7f7fffffu32).to_f64()
+}
+
+@derive(Copy,Show)
+pub struct Stroke { pub down:f64, pub up:f64, pub speed:f64 }
+
+// На прямому проході — найсильніші попередні межі, на зворотному —
+// наступні. Відлік від самої опорної мітки без накопичення приростів.
+priv fn sweep(pts:[u64], hz:u64, speed:f64, floor:[f64], roof:[f64],
+              reverse:bool, mut low:[f64], mut high:[f64]) fails {Problem} {
+    let n=pts.len()
+    let a=if reverse { n-1 } else { 0u64 }
+    let b=a
+    for k in 1u64..n {
+        let i=if reverse { n-1-k } else { k }
+        let da=if reverse { pts[a]-pts[i] } else { pts[i]-pts[a] }
+        let db=if reverse { pts[b]-pts[i] } else { pts[i]-pts[b] }
+        // Якщо обидві межі тут досяжні від найсильніших попередніх,
+        // то всі відповідні пари міток сумісні. Перевіряємо до ділення.
+        if excess(floor[a],roof[i],hz,speed,da)>0.0 || excess(floor[i],roof[b],hz,speed,db)>0.0 {
+            fail issue(-5,i,"мітки несумісні з граничною швидкістю")
+        }
+        // Після точної перевірки сумісності лише строго додатна нижня
+        // або строго від’ємна верхня межа може відсунути результат від нуля.
+        // Не обрізаємо її повторно округленою протилежною межею.
+        if excess(floor[a],floor[i],hz,speed,da)<=0.0 { a=i }
+        else if floor[a]>0.0 {
+            let lo=reach(floor[a],hz,speed,da)
+            if lo>0.0 { low[i]=std.num.max(low[i],std.num.min(roof[i],lo)) }
+        }
+        if excess(roof[i],roof[b],hz,speed,db)<=0.0 { b=i }
+        else if roof[b]<0.0 {
+            let hi= -reach(-roof[b],hz,speed,db)
+            if hi<0.0 { high[i]=std.num.min(high[i],std.num.max(floor[i],hi)) }
+        }
+    }
+}
+
+/// Вздовж тієї самої одиничної осі додатне переміщення збільшує зазор.
+/// На позначених мітках зазор має стати нулем. На інших — невід’ємним.
+pub fn solve(pts:[u64],hz:u64,gaps:[f64],touch:[u32],limit:Stroke) -> Vec<f64> fails {Problem} {
+    let n=pts.len()
+    if n==0 || gaps.len()!=n || touch.len()!=n { fail issue(-1,0,"дай по одному зазору й стану на мітку") }
+    if hz==0 || !rig.ordered(pts) { fail issue(-2,0,"задай додатну частоту та зростаючі мітки") }
+    for x in [limit.down,limit.up,limit.speed] {
+        if !supported(x) || x<0.0 { fail issue(-3,0,"задай скінченні невід’ємні межі в діапазоні f32") }
+    }
+    let floor=Vec.filled(n,0.0f64)
+    let roof=Vec.filled(n,limit.up)
+    for i in 0u64..n {
+        if !supported(gaps[i]) || touch[i]>1 { fail issue(-3,i,"перевір зазор і позначку 0 або 1") }
+        floor[i]=std.num.max(-limit.down,-gaps[i])
+        if touch[i]==1 { roof[i]=std.num.min(limit.up,-gaps[i]) }
+        if floor[i]>roof[i] { fail issue(-4,i,"для заданого зазору бракує ходу") }
+    }
+    let low=floor.clone()
+    let high=roof.clone()
+    sweep(pts,hz,limit.speed,floor,roof,false,mut low,mut high)?
+    sweep(pts,hz,limit.speed,floor,roof,true,mut low,mut high)?
+    // Максимум нижніх та мінімум верхніх меж змінюються не швидше
+    // від заданої швидкості. Те саме виконується для проєкції нуля.
+    let out=Vec.filled(n,0.0f64)
+    for i in 0u64..n {
+        out[i]=std.num.min(high[i],std.num.max(low[i],0.0))
+    }
+    out
+}
+
+@export("travel_solve")
+pub fn ffi_solve(pts:[u64],hz:u64,gaps:[f64],touch:[u32],limits:[f64],mut output:[f64]) -> i32 {
+    if limits.len()!=3 || output.len()!=pts.len() { return -1 }
+    let stroke=Stroke{down:limits[0],up:limits[1],speed:limits[2]}
+    try {
+        let result=solve(pts,hz,gaps,touch,stroke)?
+        for i in 0u64..result.len() { output[i]=result[i] }
+        1
+    } catch { e => e.code }
+}
