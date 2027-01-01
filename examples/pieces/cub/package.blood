@@ -1,0 +1,6 @@
+Package {
+    name: "cub"
+    entry: "cub.main"
+    caps: [.Fs, .Env]
+    deps: [Dep { name: "skinclip" }]
+}
