@@ -141,3 +141,36 @@ test "відмова нічого не міняє, коди сталі" {
     assert ffi_swell(10, 0.01, [0.05, 0.01], 1u32, mut h) == 1
     assert ffi_scatter(10, 0.01, [0.05, 0.01, 0.5, 0.0, 0.0, 0.0], 1u32, mut h) == 1
 }
+
+test "будь-яке seed годиться" {
+    for seed in [0u32, 4294967295u32] {
+        let h = Vec.filled(400, 0.2f32)
+        let pack = Vec.filled(400, 0.0f32)
+        assert ffi_swell(20, 0.01, [0.1, 0.02], seed, mut h) == 1
+        assert ffi_scatter(20, 0.01, [0.05, 0.01, 1.0, 0.0, 0.0, 0.0], seed, mut h) == 1
+        assert ffi_tread(20, 0.01, [0.1, 0.1, 0.0, 0.08, 0.06, 0.02, 0.1, 0.01, 0.3], seed, mut h, mut pack) == 1
+        for y in h { assert y >= 0.0 && y < 0.5 }
+    }
+}
+
+test "край за сіткою забирає свою частку, а не росте шпилем" {
+    let t = Tread { x: 0.38, z: 0.38, length: 1.06, width: 1.06, depth: 0.06 }
+    let h = Vec.filled(40*40, 0.18f32)
+    let pack = Vec.filled(40*40, 0.0f32)
+    tread(40, 0.02, t, mut h, mut pack)?
+    // Той самий слід посеред великої сітки, зсунутий на цілу кількість клітин.
+    let wide = Vec.filled(140*140, 0.18f32)
+    let all = Vec.filled(140*140, 0.0f32)
+    tread(140, 0.02, Tread { x: 1.38, z: 1.38, ..t }, mut wide, mut all)?
+    let (top, most) = (0.0f32, 0.0f32)
+    for y in h { top = std.num.max(top, y) }
+    for y in wide { most = std.num.max(most, y) }
+    assert top < 0.3 && most > 0.18 && most < 0.3
+}
+
+test "завеликий для кроку слід відмовляє одразу" {
+    let h = Vec.filled(100, 0.1f32)
+    let pack = Vec.filled(100, 0.0f32)
+    assert ffi_tread(10, 0.0001, [0.0, 0.0, 0.0, 900.0, 900.0, 0.02, 0.0, 0.0, 0.25], 1u32, mut h, mut pack) == -10
+    for y in h { assert y == 0.1f32 }
+}
