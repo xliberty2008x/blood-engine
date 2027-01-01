@@ -150,6 +150,10 @@ test "engine: a model brings its own hair, and that goes where the skeleton take
         let (body, paint, _) = large.hides[0].body(large)?
         assert std.f32.abs(body.positions[last].sub(body.positions[0]).length() - 0.02) < 0.0004
         assert paint[0].tint.x == WHITEST && std.f32.abs(paint[last].tint.x - 0.8) < 0.000001
+        // Nothing takes light away from these colours unless the scene asks for it.
+        assert large.hides[0].look.albedo.x == 1.0
+        let (_, dim, r) = haired_puppet(dir, "", same.replace("\"length_mm\"", "\"shade\":0.5,\"length_mm\""), "")?
+        assert r.ok && dim.hides[0].look.albedo.x == 0.5 && dim.hides[0].look.albedo.y == 0.5 && dim.hides[0].look.albedo.z == 0.5
     }
 }
 

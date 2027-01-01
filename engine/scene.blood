@@ -230,6 +230,8 @@ pub struct FurDoc {
     /// Colours at the root and at the tip. Without them a hair takes the colour of the surface.
     pub root: Option<str>
     pub tip: Option<str>
+    /// So much of these colours is left: 0.5 makes the hair of a file half as light without changing the file.
+    pub shade: f64 = 1.0
     /// 0.1 shines like silk and 0.6 is as dull as wool.
     pub roughness: f64 = 0.35
     /// No hair is drawn thinner than this share of a pixel: from far away fewer hairs are drawn, each as much

@@ -73,6 +73,7 @@ fn FurDoc.check(f: FurDoc, at: str, mut r: Report) {
     check_range(mut r, "$at.gather", f.gather, 0.0, 1.0)
     check_range(mut r, "$at.roughness", f.roughness, 0.0, 1.0)
     check_range(mut r, "$at.min_px", f.min_px, 0.0, 1.0)
+    check_range(mut r, "$at.shade", f.shade, 0.0, 1.0)
     check_color(mut r, "$at.root", f.root)
     check_color(mut r, "$at.tip", f.tip)
     if f.layers.len() == 0 { r.error("bad_value", "$at.layers", "expected at least one kind of hair") }
@@ -117,7 +118,9 @@ pub fn World.grow(mut w: World, d: SceneDoc, share: f64, mut r: Report) {
         let ink = if p.hair.root.len() > 0 { none.clone() } else { w.ink(p, pelt) }
         let root = dyed(f.root, pelt, if p.hair.root.len() > 0 { p.hair.root } else { own }, ink)
         let tip = dyed(f.tip, pelt, if p.hair.tip.len() > 0 { p.hair.tip } else if p.hair.root.len() > 0 { p.hair.root } else { own }, if p.hair.tip.len() > 0 { none } else { ink })
-        let look = bloodshot.Material3D { fiber: true, roughness: f.roughness.to_f32() }
+        // The paint on the hairs is their whole colour. The material multiplies it, by 0.5 when nothing is said.
+        let shade = f.shade.to_f32()
+        let look = bloodshot.Material3D { fiber: true, albedo: bloodshot.v3(shade, shade, shade), roughness: f.roughness.to_f32() }
         w.hides.push(Hide { part: i, thick: pelt.thick(), pelt, root, tip, look, min_px: f.min_px, most: STOUT * f.length_mm * 0.001 })
     }
     if w.hides.len() > 0 && d.render.bounces is .Some(n) && n < ENOUGH { r.warn("few_bounces", "render.bounces", "after $n bounces light has not come through a pale coat yet, and it looks dark in the shade; leave bounces out") }
