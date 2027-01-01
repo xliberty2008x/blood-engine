@@ -1,0 +1,144 @@
+namespace skinclip
+
+@derive(Show, std.Json)
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+fn issue(code: str, at: str, message: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
+}
+
+/// A single root, parent before child, axes parallel at rest. Supply
+/// world-space pivots in metres. Compute offsets before rounding to f32.
+pub struct Skeleton {
+    pub name: str
+    pub names: Vec<str>
+    pub parents: Vec<i32>
+    pub centers: Vec<f64>
+}
+
+/// One indexed material group. Per vertex: xyz, normal, four weights,
+/// four joint indices, exactly as consumed by rig.skin.
+pub struct Surface {
+    pub name: str
+    pub roughness: f64
+    pub metallic: f64 = 0.0
+    pub double_sided: bool = true
+    pub vertices: Vec<f32>
+    pub indices: Vec<u32>
+    pub colors: Vec<f32> = []
+    pub uvs: Vec<f32> = []
+}
+
+/// Common clock, then one local TRS per joint per time as in rig.pose.
+pub struct Clip {
+    pub name: str
+    pub times: Vec<f32>
+    pub keys: Vec<f32>
+}
+
+fn Skeleton.offset(s: Skeleton, i: u64, j: u64) -> f64 {
+    let p = s.centers[3*i+j]
+    if i == 0 { p } else { p-s.centers[3*s.parents[i].to_u64()+j] }
+}
+
+fn unit(v: [f32]) -> bool {
+    let sum = 0.0f64
+    for x in v { sum += x.to_f64()*x.to_f64() }
+    std.f64.abs(sum-1.0) <= 0.00001
+}
+
+fn check(s: Skeleton, c: Clip) fails { Problem } {
+    let n = s.parents.len()
+    if n == 0 || n > 65536 || s.names.len() != n || s.centers.len() != 3*n {
+        fail issue("skeleton","parents","provide a name and an xyz pivot per joint, up to 65536 joints")
+    }
+    for i in 0u64..n {
+        let p = s.parents[i]
+        if (i == 0 && p != -1) || (i > 0 && (p < 0 || p >= i.to_i32())) {
+            fail issue("parent","parents[$i]","put the root (-1) first and each parent before its children")
+        }
+        for j in 0u64..3u64 {
+            if !std.f32.is_finite(s.centers[3*i+j].to_f32()) || !std.f32.is_finite(s.offset(i,j).to_f32()) {
+                fail issue("pivot","centers[${3*i+j}]","use finite pivots and offsets within f32 range")
+            }
+        }
+    }
+    if c.times.len() == 0 || c.keys.len()%(10*n) != 0 || c.keys.len()/(10*n) != c.times.len() {
+        fail issue("keys","keys","supply one local TRS per time and joint on a nonempty clock")
+    }
+    for k in 0u64..c.times.len() {
+        let t = c.times[k]
+        if !std.f32.is_finite(t) || t < 0.0f32 || (k > 0 && t <= c.times[k-1]) {
+            fail issue("time","times[$k]","use strictly increasing nonnegative finite seconds")
+        }
+        for i in 0u64..n {
+            let a = 10*(k*n+i)
+            for j in 0u64..3u64 {
+                if !std.f32.is_finite(c.keys[a+j]) {
+                    fail issue("translation","keys[${a+j}]","use finite translations")
+                }
+                if c.keys[a+7+j] != 1.0f32 {
+                    fail issue("scale","keys[${a+7+j}]","bake scale into the geometry and supply unit scales")
+                }
+            }
+            if !unit(c.keys[a+3..a+7]) {
+                fail issue("rotation","keys[${a+3}]","normalize each xyzw quaternion")
+            }
+        }
+    }
+}
+
+fn Surface.check(m: Surface, id: u64, joints: u64) fails { Problem } {
+    let at = "surfaces[$id]"
+    let n = m.vertices.len()/14
+    if !(m.roughness >= 0.0 && m.roughness <= 1.0 && m.metallic >= 0.0 && m.metallic <= 1.0) {
+        fail issue("material",at,"choose metallic and roughness factors in [0,1]")
+    }
+    if n == 0 || m.vertices.len()%14 != 0 || (m.colors.len() != 0 && m.colors.len() != n*3)
+        || (m.uvs.len() != 0 && m.uvs.len() != n*2) {
+        fail issue("vertices",at,"pass 14 floats per vertex and complete optional RGB and UV sets")
+    }
+    for x in m.colors {
+        if !(x >= 0.0f32 && x <= 1.0f32) { fail issue("color","$at.colors","use linear RGB in [0,1]") }
+    }
+    for x in m.uvs {
+        if !std.f32.is_finite(x) { fail issue("uv","$at.uvs","use finite UV coordinates") }
+    }
+    if m.indices.len() == 0 || m.indices.len()%3 != 0 {
+        fail issue("triangles","$at.indices","supply complete indexed triangles")
+    }
+    for x in m.indices {
+        if x.to_u64() >= n || x == 4294967295u32 {
+            fail issue("index","$at.indices","index only this surface and avoid the primitive restart value")
+        }
+    }
+    for i in 0u64..n {
+        let a = 14*i
+        for j in 0u64..3u64 {
+            if !std.f32.is_finite(m.vertices[a+j]) {
+                fail issue("position","$at.vertices[$i]","use finite positions")
+            }
+        }
+        if !unit(m.vertices[a+3..a+6]) {
+            fail issue("normal","$at.vertices[$i]","normalize each vertex normal")
+        }
+        let sum = 0.0f32
+        for j in 0u64..4u64 {
+            let w = m.vertices[a+6+j]
+            let p = m.vertices[a+10+j]
+            if !(p >= 0.0f32 && p < joints.to_f32()) || p.to_u64().to_f32() != p {
+                fail issue("joint","$at.vertices[$i]","use existing nonnegative integer joint indices")
+            }
+            if !(w >= 0.0f32 && w <= 1.0f32) { fail issue("weight","$at.vertices[$i]","use weights in [0,1]") }
+            for h in 0u64..j {
+                if w > 0.0f32 && m.vertices[a+6+h] > 0.0f32 && m.vertices[a+10+h] == p {
+                    fail issue("joint","$at.vertices[$i]","combine repeated nonzero influences")
+                }
+            }
+            sum += w
+        }
+        if std.f32.abs(sum-1.0f32) > 0.00001f32 {
+            fail issue("weight","$at.vertices[$i]","normalize the sum of weights to one")
+        }
+    }
+}
