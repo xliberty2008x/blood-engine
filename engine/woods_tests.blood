@@ -1,0 +1,168 @@
+/// Plants and where they stand.
+namespace engine
+
+priv fn wood(area: str, extra: str) -> str {
+    r##"{"format":"blood.scene/1","name":"wood",
+"materials":[{"id":"bark","recipe":"plain","color":"#403020"},{"id":"green","recipe":"plain","color":"#304030"},{"id":"snow","recipe":"plain","color":"#eeeeee"}],
+"woods":[{"id":"grove","kind":"pine","area":AREA,"spacing":4,"height":[6,9],"bark":"bark","needles":"green","snow":"snow","sorts":2EXTRA}],
+"cameras":[{"id":"front","eye":[0,1.5,12],"target":[0,1.5,0]}],
+"render":{"width":64,"height":64,"samples":4,"bounces":2,"ambient_power":1,"ambient":"#ffffff"}}"##.replace("AREA", area).replace("EXTRA", extra)
+}
+
+priv fn planted(text: str) -> (SceneDoc, World, Report) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(text, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: r.findings[0].message.clone() } }
+    d.check(mut r)
+    if !r.ok { return (d, World {}, r) }
+    let w = World.load(d, ".", 256, mut r)?
+    w.check_sight(d, mut r)
+    (d, w, r)
+}
+
+priv fn alike(a: Painted, b: Painted) -> bool {
+    if a.mesh.positions.len() != b.mesh.positions.len() || a.mesh.indices.len() != b.mesh.indices.len() { return false }
+    for i in 0..a.mesh.positions.len() { if a.mesh.positions[i].sub(b.mesh.positions[i]).length() != 0.0 { return false } }
+    true
+}
+
+test "woods: every kind of plant is sound, stands in the ground and is as tall as asked" {
+    for kind in 0u64..3 {
+        for seed in 1u64..5 {
+            let p = if kind == 0 { pine(seed, 10.0, 0.7) } else if kind == 1 { bare_tree(seed, 10.0, 0.7) } else { bush(seed, 10.0, 0.7) }
+            let all = Bounds {}
+            for s in 0u64..3 {
+                let m = p.surface(s).mesh
+                assert m.positions.len() == p.surface(s).color.len()
+                for i in m.indices { assert i.to_u64() < m.positions.len() }
+                for n in m.normals { assert std.f32.abs(n.length() - 1.0) < 0.001 }
+                all = all.join(Bounds.of(m.positions))
+            }
+            assert all.lo.y < 0.0
+            assert all.hi.y > 6.0 && all.hi.y < 12.5
+            assert p.snow.triangles() > 0
+            assert (p.needles.triangles() > 0) == (kind == 0)
+        }
+    }
+    assert pine(1, 10.0, 0.0).snow.triangles() == 0
+}
+
+test "woods: a number always grows the same plant, and another number another one" {
+    assert alike(pine(7, 8.0, 0.5).wood, pine(7, 8.0, 0.5).wood)
+    assert !alike(pine(7, 8.0, 0.5).wood, pine(8, 8.0, 0.5).wood)
+}
+
+test "woods: a smaller area keeps its plants where they were, and no two stand close" {
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(wood("[[-40,-40],[40,-40],[40,40],[-40,40]]", ""), mut r) else { assert false; return }
+    // A corner cut out of the square.
+    let .Some(e) = SceneDoc.parse(wood("[[-40,-40],[40,-40],[40,0],[0,0],[0,40],[-40,40]]", ""), mut r) else { assert false; return }
+    let (whole, part) = (d.woods[0].plant(), e.woods[0].plant())
+    assert whole.len() > 340 && whole.len() < 460
+    let kept = 0u64
+    for a in whole {
+        let cut = a.place.origin.x > 0.0 && a.place.origin.z > 0.0
+        let found = false
+        for b in part { if b.place.origin.sub(a.place.origin).length() == 0.0 && b.sort == a.sort { found = true } }
+        assert found != cut
+        if found { kept += 1 }
+    }
+    assert kept == part.len()
+    for i in 0..whole.len() { for j in 0..i {
+        assert whole[i].place.origin.sub(whole[j].place.origin).length() > 4.0 * 0.19
+    } }
+}
+
+test "woods: a hundred plants cost the renderer one mesh for each surface of a sort" {
+    provide { bloodshot.FilmHost } {
+        let (d, w, r) = planted(wood("[[-20,-45],[20,-45],[20,-5],[-20,-5]]", ""))?
+        assert r.ok
+        let g = w.groves[0]
+        assert g.stands.len() > 80
+        let stage = Stage.new(w, d, FrameOptions { samples: 1 })?
+        assert stage.scene.rig.plantings.len() == 6
+        let copies = 0u64
+        for p in stage.scene.rig.plantings { copies += p.places.len() }
+        assert copies == g.stands.len() * 3
+    }
+}
+
+test "woods: a camera inside a trunk is told which wood it stands in" {
+    provide { bloodshot.FilmHost } {
+        let text = wood("[[-20,-20],[20,-20],[20,20],[-20,20]]", "")
+        let (d, _, _) = planted(text)?
+        let foot = d.woods[0].plant()[30].place.origin
+        let eye = "[${foot.x},0.05,${foot.z}]"
+        let r = planted(text.replace("[0,1.5,12]", eye))?.2
+        assert r.has("camera_blind")
+        for f in r.findings { if f.code == "camera_blind" { assert f.message.contains("grove") } }
+    }
+}
+
+test "woods: each mistake has its own code" {
+    provide { bloodshot.FilmHost } {
+        let good = wood("[[0,0],[9,0],[9,9]]", "")
+        let cases = [
+            ("\"pine\"", "\"palm\"", "bad_value")
+            ("\"needles\":\"green\",", "", "unknown_material")
+            ("\"snow\":\"snow\"", "\"snow\":\"ice\"", "unknown_material")
+            ("[[0,0],[9,0],[9,9]]", "[[0,0],[9,0]]", "bad_vector")
+            ("[[0,0],[9,0],[9,9]]", "[[0,0],[9,0],[9,900]]", "bad_vector")
+            ("[6,9]", "[9,6]", "bad_size")
+            ("\"spacing\":4", "\"spacing\":0", "out_of_range")
+            ("\"ambient_power\":1", "\"ambient_power\":1,\"haze\":{\"half_m\":0}", "out_of_range")
+            ("\"ambient_power\":1", "\"ambient_power\":1,\"haze\":{\"half_m\":9,\"color\":\"grey\"}", "bad_color")
+        ]
+        assert planted(good)?.2.ok
+        for c in cases {
+            let r = planted(good.replace(c.0, c.1))?.2
+            assert !r.ok
+            assert r.has(c.2)
+        }
+        let wide = good.replace("[[0,0],[9,0],[9,9]]", "[[-400,-400],[400,-400],[400,400],[-400,400]]").replace("\"spacing\":4", "\"spacing\":0.5")
+        assert planted(wide)?.2.has("too_many_plants")
+        assert planted(good.replace("[[0,0],[9,0],[9,9]]", "[[0,0],[0.01,0],[0,0.01]]"))?.2.has("no_plants")
+    }
+}
+
+test "woods: export says that the package leaves them out" {
+    provide { bloodshot.FilmHost } {
+        let dir = std.test.TempDir.with_prefix("woods")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let (d, w, _) = planted(wood("[[0,0],[9,0],[9,9]]", ""))?
+        let r = Report.new("export")
+        w.export(d, dir.path(), mut r)?
+        assert r.has("left_out")
+    }
+}
+
+/// The middle pixel row of a black wall `far` metres away.
+priv fn wall(far: str, power: str, haze: str) -> bloodshot.V3 needs { std.sys.Fs, std.sys.Env, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error, std.sys.IoError } {
+    let text = r##"{"format":"blood.scene/1","name":"wall","materials":[{"id":"black","recipe":"plain","color":"#000000","roughness":1}],
+"objects":[{"id":"wall","shape":{"kind":"box","size":[SIZE,90,1]},"at":[0,0,-0.5],"material":"black"}],
+"cameras":[{"id":"front","eye":[0,0,FAR],"target":[0,0,0],"fov_deg":20}],
+"render":{"width":32,"height":32,"samples":32,"bounces":1,"ambient":"#ffffff","ambient_power":POWER HAZE}}"##
+    let (d, w, r) = planted(text.replace("SIZE", if haze.len() > 0 { "90" } else { "0.001" }).replace("FAR", far).replace("POWER", power).replace("HAZE", haze))?
+    assert r.ok
+    let dir = std.test.TempDir.with_prefix("haze")?
+    defer std.test.TempDir.close_quiet(move dir)
+    let path = std.path.join(dir.path(), "a.png")
+    w.render(d, d.cameras[0], FrameOptions { samples: 32 }, path)?
+    let rgb = bloodshot.load_rgb_image(path)?.rgb
+    let c = bloodshot.v3(0.0, 0.0, 0.0)
+    for i in 32u64 * 8..32u64 * 24 { c = c.add(bloodshot.v3(rgb[i * 3].to_f32(), rgb[i * 3 + 1].to_f32(), rgb[i * 3 + 2].to_f32())) }
+    c.mul(1.0 / 512.0)
+}
+
+test "woods: haze hides half of a thing at half_m and three quarters at twice that" {
+    provide { bloodshot.FilmHost } {
+        // The frame bends light by a film curve, so the same light is made another way: a plain sky of
+        // half and of three quarters the power.
+        let haze = r##","haze":{"half_m":20}"##
+        assert std.f32.abs(wall("20", "0.4", haze)?.y - wall("20", "0.2", "")?.y) < 4.0
+        assert std.f32.abs(wall("40", "0.4", haze)?.y - wall("40", "0.3", "")?.y) < 4.0
+        // Clear air at first: 20 m of 40 count.
+        assert std.f32.abs(wall("40", "0.4", haze.replace("20", "20,\"from_m\":20"))?.y - wall("40", "0.2", "")?.y) < 4.0
+        // And the haze is there at all.
+        assert wall("40", "0.4", haze)?.y - wall("20", "0.4", haze)?.y > 10.0
+    }
+}
