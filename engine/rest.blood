@@ -20,6 +20,9 @@ struct Rested {
     fast_at: contact.V
     tight_at: contact.V
     deep_at: contact.V
+    /// The things that stand on it, and those that began over it and are under it now.
+    on: Vec<str> = []
+    under: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -70,7 +73,11 @@ priv struct RestNode {
 }
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct RestExtras { hash: str, cols: u64, rows: u64, drift: f64, stretch: f64, deep: f64, fast_at: Vec<f64>, tight_at: Vec<f64>, deep_at: Vec<f64> }
+priv struct RestExtras {
+    hash: str, cols: u64, rows: u64, drift: f64, stretch: f64, deep: f64, fast_at: Vec<f64>, tight_at: Vec<f64>, deep_at: Vec<f64>
+    @std.Json(omit_empty) on: Vec<str> = []
+    @std.Json(omit_empty) under: Vec<str> = []
+}
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct RestMesh { primitives: Vec<RestPrimitive> }
@@ -133,7 +140,7 @@ fn write_rest(cloths: [Rested], things: [Settled]) -> Vec<u8> {
         }
         let indices = doc.corners(mut bin, faces)
         doc.meshes.push(RestMesh { primitives: [RestPrimitive { attributes: RestAttributes { position, normal: .None, triangle: .None, share: .None }, indices }] })
-        let extras = RestExtras { hash: t.hash.clone(), cols: t.cols, rows: t.rows, drift: t.drift, stretch: t.stretch, deep: t.deep, fast_at: spot_out(t.fast_at), tight_at: spot_out(t.tight_at), deep_at: spot_out(t.deep_at) }
+        let extras = RestExtras { hash: t.hash.clone(), cols: t.cols, rows: t.rows, drift: t.drift, stretch: t.stretch, deep: t.deep, fast_at: spot_out(t.fast_at), tight_at: spot_out(t.tight_at), deep_at: spot_out(t.deep_at), on: t.on.clone(), under: t.under.clone() }
         doc.nodes.push(RestNode { name: t.id.clone(), mesh: .Some(doc.meshes.len() - 1), extras: .Some(extras) })
     }
     let own: Vec<RestThing> = []
@@ -202,7 +209,7 @@ fn read_rest(data: [u8]) -> (Vec<Rested>, Vec<Settled>) fails { NoRest } {
         if e.cols < 2 || e.rows < 2 || e.cols > 1000000 || e.rows > 1000000 || mesh >= doc.meshes.len() || doc.meshes[mesh].primitives.len() != 1 { fail NoRest { why: "${n.name} has no sheet" } }
         let points = doc.floats(data, start, bin, .Some(doc.meshes[mesh].primitives[0].attributes.position), n.name)?
         if points.len() != e.cols * e.rows * 3 { fail NoRest { why: "the points of ${n.name} are cut" } }
-        cloths.push(Rested { id: n.name.clone(), hash: e.hash.clone(), cols: e.cols, rows: e.rows, points, drift: e.drift, stretch: e.stretch, deep: e.deep, fast_at: spot_in(e.fast_at), tight_at: spot_in(e.tight_at), deep_at: spot_in(e.deep_at) })
+        cloths.push(Rested { id: n.name.clone(), hash: e.hash.clone(), cols: e.cols, rows: e.rows, points, drift: e.drift, stretch: e.stretch, deep: e.deep, fast_at: spot_in(e.fast_at), tight_at: spot_in(e.tight_at), deep_at: spot_in(e.deep_at), on: e.on.clone(), under: e.under.clone() })
     }
     let things: Vec<Settled> = []
     let own: Vec<RestThing> = if doc.extras is .Some(x) { x.things.clone() } else { [] }

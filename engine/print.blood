@@ -57,7 +57,7 @@ fn World.wear(mut w: World, glb: [u8], path: str, at: str, mut r: Report) -> Opt
 }
 
 /// A few of the names, each once, and how many more there are.
-priv fn listed(names: [str]) -> str {
+fn listed(names: [str]) -> str {
     let some: Vec<str> = []
     for n in names { if !some.contains(n) { some.push(n.clone()) } }
     let more = if some.len() > 3 { some.len() - 3 } else { 0 }

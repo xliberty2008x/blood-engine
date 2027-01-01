@@ -231,6 +231,8 @@ test "contact: faces cut out of something closed still know its outside, if who 
     let open = Shape.build(p, part)?
     let board = Shape.cut(p, part, outside)?
     assert !open.around(vec(0.0, -0.01, 0.0)) && board.around(vec(0.0, -0.01, 0.0)) && !board.around(vec(0.0, 0.01, 0.0)) && !board.around(vec(0.0, -0.03, 0.0))
+    // Something open has a rim there, but the thing that was cut has no edge where the rest of it is missing.
+    assert Shape.build(p, t)?.sharp(0.1).len() == 12 && open.sharp(0.1).len() == 12 && board.sharp(0.1).len() == 8
     // Something wholly inside of it crosses it, and a corner that is deep in it has a way out.
     let (q, u) = block(vec(-0.05, 0.0, -0.05), vec(0.05, 0.004, 0.05))
     let flat = Shape.build(q, u)?

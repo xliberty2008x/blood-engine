@@ -85,6 +85,16 @@ fn SceneDoc.body_of(d: SceneDoc, id: str) -> Option<u64> {
     .None
 }
 
+/// Which row of `bodies` a part belongs to, or their number if it is in none, and the name of the thing that it is a
+/// part of. Without a row, and where a row speaks of each thing by itself, one thing has one name up to `__`, but a
+/// copy of it that the file repeats is another thing.
+fn SceneDoc.name_of(d: SceneDoc, id: str) -> (u64, str) {
+    let i = d.body_of(id) ?? d.bodies.len()
+    if i < d.bodies.len() && !d.bodies[i].each { return (i, d.bodies[i].title()) }
+    let cut = id.find("#") ?? id.len()
+    (i, "${id[0..id.find("__") ?? cut]}${id[cut..id.len()]}")
+}
+
 /// The things that `bodies` names. A name that a file repeats gets a number behind it, and still matches.
 fn World.lumps(w: World, d: SceneDoc, mut r: Report) -> Vec<Lump> {
     let out: Vec<Lump> = []
@@ -93,14 +103,11 @@ fn World.lumps(w: World, d: SceneDoc, mut r: Report) -> Vec<Lump> {
     let used: Vec<bool> = Vec.filled(d.bodies.len(), false)
     for k in 0..w.parts.len() {
         let p = w.parts[k]
-        let cut = p.id.find("#") ?? p.id.len()
         let .Some(i) = d.body_of(p.id) else { continue }
         used[i] = true
         if d.bodies[i].kind == "fixed" { continue }
         if !(p.mover is .Nothing) { r.warn("moves_already", "bodies[$i]", "${p.id} goes where `moves` or its skeleton takes it, so it has no body"); continue }
-        // One thing has one name up to `__`, but a copy of it that the file repeats is another thing.
-        let name = d.bodies[i].title()
-        if d.bodies[i].each { let stem = p.id.find("__") ?? cut; name = "${p.id[0..stem]}${p.id[cut..p.id.len()]}" }
+        let (_, name) = d.name_of(p.id)
         if known.get_cloned("$i $name") is .Some(l) { out[l].parts.push(k); continue }
         known.insert("$i $name", out.len())
         out.push(Lump { id: name, row: i, parts: [k] })
@@ -119,9 +126,10 @@ priv fn World.rough(w: World, d: SceneDoc, k: u64) -> f64 {
 fn World.solid_part(w: World, k: u64) -> bool { !w.looks[w.parts[k].look].bare && w.parts[k].mesh.indices.len() > 0 }
 
 /// The box around a thing as it was modelled, or as it lies now.
-fn World.box(w: World, l: Lump, place: contact.Place) -> (contact.V, contact.V) {
+fn World.box(w: World, l: Lump, place: contact.Place) -> (contact.V, contact.V) { w.box_of(l.parts, place) }
+fn World.box_of(w: World, parts: [u64], place: contact.Place) -> (contact.V, contact.V) {
     let (lo, hi) = (contact.vec(1.0e30, 1.0e30, 1.0e30), contact.vec(-1.0e30, -1.0e30, -1.0e30))
-    for k in l.parts {
+    for k in parts {
         if !w.solid_part(k) { continue }
         for q in w.parts[k].mesh.positions {
             let p = place.put(solid(q))
@@ -506,8 +514,7 @@ fn World.fall(w: World, d: SceneDoc, lumps: [Lump], old: [Settled]) -> Vec<Optio
         let both: Vec<(Vec<u64>, f64)> = Vec.from_fn(groups.len(), |k| (groups[k].clone(), sides[k]))
         // Many things on something soft take a while, so whoever waits is told for what.
         for g in groups {
-            let names: Vec<str> = Vec.from_fn(std.num.min(g.len(), 3), |k| lumps[g[k]].id.clone())
-            std.sys.Stdio.eprintln("laying ${std.text.join(names, ", ")}${if g.len() > 3 { " and ${g.len() - 3} more" } else { "" }}")
+            std.sys.Stdio.eprintln("laying ${listed(Vec.from_fn(g.len(), |k| lumps[g[k]].id.clone()))}")
         }
         w.outsides(lumps, Vec.from_fn(groups.len(), |k| w.beside_group(d, lumps, groups[k], sides[k])), mut known)
         let done = std.tasks.par_map(both, |g| -> Vec<Settled> { w.tumble(d, lumps, g.0, g.1, known) })

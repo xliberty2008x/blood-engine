@@ -1,0 +1,288 @@
+/// Things that stand on a cloth. It is laid without them, and then they are set down on it: what of the cloth is
+/// in their way goes under them, their weight holds what lies between them and the ground, and the rest is pulled
+/// along as far as it has to.
+namespace cloth
+
+/// One thing as a cloth under it sees it.
+struct Load {
+    shape: contact.Shape
+    lo: contact.V
+    hi: contact.V
+    /// What of it the cloth can touch: three corners for each triangle, and where the outside of each is.
+    corners: Vec<f32>
+    outside: Vec<f32>
+    /// A net of places: where it begins, how far apart they are, and how many there are each way.
+    from: (f64, f64)
+    step: f64
+    cols: u64
+    rows: u64
+    /// Is the thing over this place, and how high may a cloth be there?
+    over: Vec<bool>
+    high: Vec<f64>
+}
+
+/// Places of the net are this far apart, in metres, and no more than so many go over the thing each way.
+const NET: f64 = 0.004
+const NETS: f64 = 128.0
+/// Beside a thing the cloth goes up again by this much for each metre, until it is so many metres over it.
+const UPHILL: f64 = 0.5
+const UPHILL_TO: f64 = 0.1
+/// Where a thing is nearer to the ground than this many times the room that a cloth takes on one side, the cloth
+/// goes under it, and only the ground holds it.
+const SQUEEZED: f64 = 2.5
+/// Points so near to both of them are held, in the same measure.
+const FIRMLY: f64 = 1.6
+/// A cloth that begins farther from level than this carries nothing: the cosine of 45 degrees.
+const TILTED: f64 = 0.7
+/// A thing is looked at in so many places each way.
+const PLACES: u64 = 24
+
+/// How high the flat cloth is over a place before it falls. None: it hangs from something, or it is too steep to
+/// have anything on it.
+pub fn Plan.level(p: Plan, x: f64, z: f64) -> Option<f64> {
+    let up = p.along.cross(p.across).unit()
+    if p.hangs() || !(std.f64.abs(up.y) > TILTED) { return .None }
+    .Some(p.at.y - ((x - p.at.x) * up.x + (z - p.at.z) * up.z) / up.y)
+}
+
+/// Would the flat cloth come to lie on a thing that it goes through, or is the thing only a little deep in it? From
+/// the cloth down there is an outside of the thing to lie on over at least half of what it covers.
+pub fn Plan.falls_on(p: Plan, thing: [f32]) -> bool fails { Problem } {
+    let shape = surface(thing)?
+    let .Some((lo, hi)) = shape.box() else { return false }
+    let (there, carries) = (0u64, 0u64)
+    for j in 0..PLACES {
+        for i in 0..PLACES {
+            let (x, z) = (lo.x + (i.to_f64() + 0.5) / PLACES.to_f64() * (hi.x - lo.x), lo.z + (j.to_f64() + 0.5) / PLACES.to_f64() * (hi.z - lo.z))
+            let .Some(y) = p.level(x, z) else { return false }
+            let (v, end) = (contact.vec(x, y, z), contact.vec(x, lo.y - 0.01, z))
+            let way = v.sub(p.at)
+            if std.f64.abs(way.dot(p.across)) > 0.5 * p.width || std.f64.abs(way.dot(p.along)) > 0.5 * p.length { continue }
+            if shape.meets(contact.vec(x, hi.y + 0.01, z), end).is_none() { continue }
+            there += 1
+            if y > lo.y && shape.goes_in(v, end).is_some() { carries += 1 }
+        }
+    }
+    there == 0 || 2 * carries >= there
+}
+
+priv fn bad_ground() -> Problem { problem("bad_ground", "ground", "what is around the cloth has no proper surface", "give x, y and z of three corners for each triangle, all of them finite") }
+
+priv fn soup(corners: [f32]) -> Vec<u32> { Vec.from_fn(corners.len() / 3, |q| q.to_u32()) }
+
+/// Triangles one after the other as one surface, and where the outside of each is.
+fn surface(corners: [f32]) -> contact.Shape fails { Problem } { try { contact.Shape.build(corners, soup(corners))? } catch { _ => fail bad_ground() } }
+fn outsides(corners: [f32]) -> Vec<f32> fails { Problem } { try { contact.sides(corners, soup(corners))? } catch { _ => fail bad_ground() } }
+/// The same when that is known.
+fn surface_with(corners: [f32], outside: [f32]) -> contact.Shape fails { Problem } { try { contact.Shape.cut(corners, soup(corners), outside)? } catch { _ => fail bad_ground() } }
+
+/// A thing that stands on `ground`, for a cloth that keeps `gap` metres away from everything.
+fn Load.of(corners: [f32], ground: contact.Shape, gap: f64) -> Load fails { Problem } {
+    let shape = surface(corners)?
+    let (lo, hi) = shape.box() ?? (contact.vec(0.0, 0.0, 0.0), contact.vec(0.0, 0.0, 0.0))
+    let step = std.f64.max(NET, std.f64.max(hi.x - lo.x, hi.z - lo.z) / NETS)
+    let beside = UPHILL_TO / UPHILL
+    let from = (lo.x - beside, lo.z - beside)
+    let (cols, rows) = (std.f64.ceil((hi.x - lo.x + 2.0 * beside) / step).to_u64() + 1, std.f64.ceil((hi.z - lo.z + 2.0 * beside) / step).to_u64() + 1)
+    let (over, high): (Vec<bool>, Vec<f64>) = (Vec.filled(cols * rows, false), Vec.filled(cols * rows, 1.0e30))
+    for j in 0..rows {
+        for i in 0..cols {
+            let (x, z) = (from.0 + i.to_f64() * step, from.1 + j.to_f64() * step)
+            if x < lo.x || x > hi.x || z < lo.z || z > hi.z { continue }
+            let .Some(low) = shape.meets(contact.vec(x, lo.y - 0.01, z), contact.vec(x, hi.y + 0.01, z)) else { continue }
+            over[j * cols + i] = true
+            high[j * cols + i] = low.at.y - gap
+        }
+    }
+    let (next, skew) = (UPHILL * step, UPHILL * step * std.f64.sqrt(2.0))
+    for turn in 0u64..2 {
+        for q in 0..high.len() {
+            let k = if turn == 0 { q } else { high.len() - 1 - q }
+            let (i, j) = (k % cols, k / cols)
+            // The places that this turn has been to already.
+            let (row, side) = (if turn == 0 { j > 0 } else { j + 1 < rows }, if turn == 0 { i > 0 } else { i + 1 < cols })
+            let other = if turn == 0 { i + 1 < cols } else { i > 0 }
+            let least = high[k]
+            if side { least = std.f64.min(least, high[if turn == 0 { k - 1 } else { k + 1 }] + next) }
+            if row {
+                let up = if turn == 0 { k - cols } else { k + cols }
+                least = std.f64.min(least, high[up] + next)
+                if side { least = std.f64.min(least, high[if turn == 0 { up - 1 } else { up + 1 }] + skew) }
+                if other { least = std.f64.min(least, high[if turn == 0 { up + 1 } else { up - 1 }] + skew) }
+            }
+            high[k] = least
+        }
+    }
+    let (left, outside) = apart(corners, outsides(corners)?, ground, SQUEEZED * gap, step)
+    Load { shape, lo, hi, corners: left, outside, from, step, cols, rows, over, high }
+}
+
+@derive(Copy)
+priv struct Tile { a: contact.V, b: contact.V, c: contact.V, out: f32 }
+
+/// What of a thing is farther from the ground than `near` metres, and where the outside of each triangle is. Close to
+/// the ground its triangles are cut into ones of about `size`. Both triangles at an edge cut it in the same place.
+priv fn apart(corners: [f32], outside: [f32], ground: contact.Shape, near: f64, size: f64) -> (Vec<f32>, Vec<f32>) {
+    let (left, sides): (Vec<f32>, Vec<f32>) = ([], [])
+    let hits: Vec<collide.Hit> = []
+    let rest: Vec<Tile> = []
+    let n = corners.len() / 9
+    for t in 0..n {
+        rest.push(Tile { a: corner_of(corners, 3 * t), b: corner_of(corners, 3 * t + 1), c: corner_of(corners, 3 * t + 2), out: outside[t] })
+        while rest.len() > 0 {
+            let f = rest.pop() catch { _ => break }
+            let (p, q, r) = (cut_at(f.a, f.b, ground, near, size, mut hits), cut_at(f.b, f.c, ground, near, size, mut hits), cut_at(f.c, f.a, ground, near, size, mut hits))
+            let mid = f.a.add(f.b).add(f.c).mul(1.0 / 3.0)
+            match (p, q, r) {
+                (.Some(p), .Some(q), .Some(r)) => { for (a, b, c) in [(f.a, p, r), (p, f.b, q), (r, q, f.c), (p, q, r)] { rest.push(Tile { a, b, c, out: f.out }) } }
+                (.Some(p), .Some(q), .None) => { for (a, b, c) in [(f.a, p, q), (p, f.b, q), (f.a, q, f.c)] { rest.push(Tile { a, b, c, out: f.out }) } }
+                (.None, .Some(q), .Some(r)) => { for (a, b, c) in [(f.b, q, r), (q, f.c, r), (f.b, r, f.a)] { rest.push(Tile { a, b, c, out: f.out }) } }
+                (.Some(p), .None, .Some(r)) => { for (a, b, c) in [(f.c, r, p), (r, f.a, p), (f.c, p, f.b)] { rest.push(Tile { a, b, c, out: f.out }) } }
+                (.Some(p), .None, .None) => { for (a, b, c) in [(f.a, p, f.c), (p, f.b, f.c)] { rest.push(Tile { a, b, c, out: f.out }) } }
+                (.None, .Some(q), .None) => { for (a, b, c) in [(f.b, q, f.a), (q, f.c, f.a)] { rest.push(Tile { a, b, c, out: f.out }) } }
+                (.None, .None, .Some(r)) => { for (a, b, c) in [(f.c, r, f.b), (r, f.a, f.b)] { rest.push(Tile { a, b, c, out: f.out }) } }
+                (.None, .None, .None) => {
+                    let wide = std.f64.max(f.a.sub(mid).long(), std.f64.max(f.b.sub(mid).long(), f.c.sub(mid).long()))
+                    // The ground may come near in its middle alone.
+                    if wide > size && close_to(ground, mid, near + size, mut hits) {
+                        for (a, b, c) in [(f.a, f.b, mid), (f.b, f.c, mid), (f.c, f.a, mid)] { rest.push(Tile { a, b, c, out: f.out }) }
+                        continue
+                    }
+                    let free = true
+                    for v in [mid, f.a, f.b, f.c] { if free && close_to(ground, v, near, mut hits) { free = false } }
+                    if !free { continue }
+                    for v in [f.a, f.b, f.c] { left.push(v.x.to_f32()); left.push(v.y.to_f32()); left.push(v.z.to_f32()) }
+                    sides.push(f.out)
+                }
+            }
+        }
+    }
+    (left, sides)
+}
+
+priv fn corner_of(corners: [f32], i: u64) -> contact.V { contact.vec(corners[3 * i].to_f64(), corners[3 * i + 1].to_f64(), corners[3 * i + 2].to_f64()) }
+
+/// The middle of an edge, if it is longer than `size` and some of it may be within `near` metres of the ground.
+priv fn cut_at(a: contact.V, b: contact.V, ground: contact.Shape, near: f64, size: f64, mut hits: Vec<collide.Hit>) -> Option<contact.V> {
+    let (mid, long) = (a.add(b).mul(0.5), b.sub(a).long())
+    if !(long > size) { return .None }
+    if ground.close_by(mid, near + 0.5 * long, mut hits) { .Some(mid) } else { .None }
+}
+
+/// Where a place is in the net, counted in its steps. None: the net ends before it.
+priv fn Load.spot(l: Load, x: f64, z: f64) -> Option<(f64, f64)> {
+    let (u, v) = ((x - l.from.0) / l.step, (z - l.from.1) / l.step)
+    if u >= 0.0 && v >= 0.0 && u < (l.cols - 1).to_f64() && v < (l.rows - 1).to_f64() { .Some((u, v)) } else { .None }
+}
+/// Is the thing over this place?
+priv fn Load.covers(l: Load, x: f64, z: f64) -> bool {
+    let .Some((u, v)) = l.spot(x, z) else { return false }
+    l.over[(v + 0.5).to_u64() * l.cols + (u + 0.5).to_u64()]
+}
+/// How high a cloth may be there.
+priv fn Load.room(l: Load, x: f64, z: f64) -> f64 {
+    let .Some((u, v)) = l.spot(x, z) else { return 1.0e30 }
+    let (i, j) = (u.to_u64(), v.to_u64())
+    let (f, g, k) = (u - i.to_f64(), v - j.to_f64(), j * l.cols + i)
+    (1.0 - g) * ((1.0 - f) * l.high[k] + f * l.high[k + 1]) + g * ((1.0 - f) * l.high[k + l.cols] + f * l.high[k + l.cols + 1])
+}
+
+/// A cloth is looked at in pieces of about this size, in metres.
+const PIECES: f64 = 0.01
+
+/// What of a cloth is over the place that a thing covers.
+@derive(Copy)
+struct Seen {
+    count: f64 = 0.0
+    /// The sum of its heights, and of the cosines of how steep it is.
+    high: f64 = 0.0
+    level: f64 = 0.0
+    /// Is some of it right under the thing?
+    close: bool = false
+}
+
+fn Sheet.at_foot(s: Sheet, l: Load) -> Seen {
+    let n = std.f64.ceil(std.f64.max(s.across(), s.along()) / std.f64.min(PIECES, 2.0 * l.step)).to_u64()
+    let (out, near) = (Seen {}, (FIRMLY - 1.0) * s.gap())
+    for j in 0..s.rows - 1 {
+        for i in 0..s.cols - 1 {
+            let k = j * s.cols + i
+            let (a, b, c, d) = (at(s.x, k), at(s.x, k + 1), at(s.x, k + s.cols), at(s.x, k + s.cols + 1))
+            let (lo, hi) = (std.f64.min(std.f64.min(a.x, b.x), std.f64.min(c.x, d.x)), std.f64.max(std.f64.max(a.x, b.x), std.f64.max(c.x, d.x)))
+            if hi < l.lo.x || lo > l.hi.x { continue }
+            let (lo, hi) = (std.f64.min(std.f64.min(a.z, b.z), std.f64.min(c.z, d.z)), std.f64.max(std.f64.max(a.z, b.z), std.f64.max(c.z, d.z)))
+            if hi < l.lo.z || lo > l.hi.z { continue }
+            let up = std.f64.abs(d.sub(a).cross(c.sub(b)).unit().y)
+            for v in 0..n {
+                for u in 0..n {
+                    let (f, g) = ((u.to_f64() + 0.5) / n.to_f64(), (v.to_f64() + 0.5) / n.to_f64())
+                    let p = a.mul((1.0 - f) * (1.0 - g)).add(b.mul(f * (1.0 - g))).add(c.mul((1.0 - f) * g)).add(d.mul(f * g))
+                    if !l.covers(p.x, p.z) { continue }
+                    out.high += p.y
+                    out.level += up
+                    out.count += 1.0
+                    if p.y + near > l.room(p.x, p.z) { out.close = true }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Is this thing under the cloth rather than on it? It was not there when the cloth was laid, and may have rolled
+/// away to where the cloth hangs down, or may lie under what the cloth spans.
+fn Sheet.hides(s: Sheet, l: Load) -> bool {
+    let t = s.at_foot(l)
+    t.count > 0.0 && t.high / t.count > (if t.level > 0.7 * t.count { l.hi.y } else { 0.5 * (l.lo.y + l.hi.y) })
+}
+
+/// Which of the things stand on the sheet.
+fn Sheet.carries(s: Sheet, loads: [Load]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..loads.len() { if s.at_foot(loads[k]).close { out.push(k) } }
+    out
+}
+
+/// What is in the way of the things goes down under them, as far as the ground lets it.
+fn Sheet.make_way(mut s: Sheet, loads: [Load], ground: contact.Shape) {
+    let hits: Vec<collide.Hit> = []
+    for i in 0..s.mass.len() {
+        if s.mass[i] >= FIRM { continue }
+        let p = at(s.x, i)
+        let (most, covered) = (p.y, false)
+        for l in loads { most = std.f64.min(most, l.room(p.x, p.z)); if l.covers(p.x, p.z) { covered = true } }
+        if most < p.y { p = ground.reach(p, contact.vec(p.x, most, p.z), s.gap()) }
+        // Nothing but the ground moves what is pressed down, so it has to be right.
+        if covered { p = kept_off(ground, p, s.gap(), mut hits) }
+        put(mut s.x, i, p)
+    }
+}
+
+/// The place beside `p` that is `gap` metres in front of all that is nearer than that.
+priv fn kept_off(ground: contact.Shape, p: contact.V, gap: f64, mut hits: Vec<collide.Hit>) -> contact.V {
+    let w = ground.walls(ground.look(p, gap, mut hits), p, gap)
+    let out = p
+    for _ in 0u64..4 { for k in 0..w.count { out = out.add(w.of[k].out.mul(std.f64.max(0.0, gap - out.sub(w.of[k].at).dot(w.of[k].out)))) } }
+    out
+}
+
+/// The weight of a thing holds the points that lie between it and the ground. Returns which they are.
+fn Sheet.pinned(s: Sheet, loads: [Load], ground: contact.Shape) -> Vec<Pin> {
+    let (out, near): (Vec<Pin>, f64) = ([], FIRMLY * s.gap())
+    let hits: Vec<collide.Hit> = []
+    for i in 0..s.mass.len() {
+        if s.mass[i] >= FIRM { continue }
+        let p = at(s.x, i)
+        for l in loads {
+            if !l.covers(p.x, p.z) || !close_to(l.shape, p, near, mut hits) || !close_to(ground, p, near, mut hits) { continue }
+            out.push(Pin { i, to: p })
+            break
+        }
+    }
+    out
+}
+
+/// Is a point inside of something, or nearer to it than `near` metres?
+priv fn close_to(s: contact.Shape, p: contact.V, near: f64, mut hits: Vec<collide.Hit>) -> bool {
+    s.close_by(p, near, mut hits) || s.around(p)
+}
