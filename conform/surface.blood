@@ -1,10 +1,11 @@
 namespace conform
 
-// П’ять сум із компенсацією Ноймаєра. Зсув, визначник і три компоненти нормалі.
+// Компенсація Ноймаєра. Друга половина зберігає малі доданки кожної суми.
 priv fn add(mut acc: [f64], i: u64, x: f64) {
+    let low = acc.len()/2+i
     let total = acc[i]+x
-    if std.f64.abs(acc[i]) >= std.f64.abs(x) { acc[i+5] += (acc[i]-total)+x }
-    else { acc[i+5] += (x-total)+acc[i] }
+    if std.f64.abs(acc[i]) >= std.f64.abs(x) { acc[low] += (acc[i]-total)+x }
+    else { acc[low] += (x-total)+acc[i] }
     acc[i] = total
 }
 
@@ -76,22 +77,24 @@ pub fn apply(sites: [f32], weights: [f64], axis: [f32], min_det: f32, stride: u6
                 let t = std.f64.sqrt(d2)/radius
                 let u = 1.0-t
                 add(mut acc,0,weights[j]*kernel(t))
-                let coeff = -20.0*weights[j]/(radius*radius)
+                let rr = radius*radius
+                let coeff = -20.0*weights[j]
                 let factor = coeff*u*u*u
-                // Спершу проєкція на початкову вісь, потім спільний масштаб.
-                let projection = 0.0f64
+                // Проєкція до масштабування. Раннє ділення на r² втрачає точні дроби.
+                let projection = [0.0f64;2]
                 for k in 0u64..3u64 {
-                    projection += a[k]*delta[k]
-                    scale += std.f64.abs(coeff*a[k]*delta[k])/length
+                    add(mut projection,0,a[k]*delta[k])
+                    scale += std.f64.abs(coeff*a[k]*delta[k])/length/rr
                 }
-                add(mut acc,1,factor*projection/length)
+                let axial = (projection[0]+projection[1])/length
+                add(mut acc,1,factor*axial/rr)
                 // det(J) J⁻ᵀ n = n + (g × n) × a. Різниці до множення на коефіцієнт.
                 for k in 0u64..3u64 {
                     let turn = 0.0f64
                     for q in 0u64..3u64 {
                         turn += (normal[k]*delta[q]-normal[q]*delta[k])*a[q]
                     }
-                    add(mut acc,k+2,factor*turn/length)
+                    add(mut acc,k+2,factor*(turn/length)/rr)
                 }
             }
             if !active { continue }
