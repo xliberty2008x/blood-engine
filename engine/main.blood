@@ -143,7 +143,7 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     if !r.ok && a.command != "check" { return }
     // All the rest of a scene can be checked before its cloths are laid.
     r.ok = true
-    if a.command != "export" && a.command != "audit" { world.snow_in(doc, mut r); world.grow(doc, a.hair, mut r) } else {
+    if a.command != "export" && a.command != "audit" { world.snow_in(doc, mut r); world.flurry_in(doc, mut r); world.grow(doc, a.hair, mut r) } else {
         let n = world.unprint()
         if n > 0 && a.command == "export" { r.warn("left_out", "pictures", "the package holds no pictures: $n parts have the mean colour of theirs instead, and holes in them are closed") }
     }
@@ -153,10 +153,11 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     if world.hides.len() > 0 { let _ = Settings.set(c"BLOODSHOT_DENOISE_AUX", c"prefilter", 0) }
     if a.to > 0.0 {
         let .Some(reel) = Reel.new(a.time, a.to, a.fps) else { r.error("out_of_range", "--to", "no frame between ${a.time} and ${a.to} s"); return }
-        // Nobody looks at the snow here, and its tracks take time.
-        let snows = std.mem.take(mut world.snows)
+        // Nobody looks at the snow here, and its tracks and flakes take time.
+        let (snows, flurries) = (std.mem.take(mut world.snows), std.mem.take(mut world.flurries))
         world.scout(doc, reel, mut r)
         world.snows = snows
+        world.flurries = flurries
         if r.ok && film { film_one(a, doc, mut world, reel, mut r)? }
         return
     }
