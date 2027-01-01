@@ -98,6 +98,7 @@ pub fn World.export(w: World, d: SceneDoc, dir: str, mut r: Report)
 needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.join(dir, "maps"))?
     let doc = w.outline(d)
+    for s in d.snow { r.warn("left_out", s.id, "the package holds no snow: it is only in the frame") }
     for g in w.groves { r.warn("left_out", g.id, "the package holds no woods: these ${g.stands.len()} plants are only in the frame") }
     if d.render.haze.is_some() { r.warn("left_out", "render.haze", "the package holds no haze: set Atmosphere in the game") }
     let materials: Vec<GlbMaterial> = []

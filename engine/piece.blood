@@ -20,6 +20,7 @@ pub struct PieceFile {
     pub bind: Vec<BindDoc> = []
     pub objects: Vec<ObjectDoc> = []
     pub woods: Vec<WoodsDoc> = []
+    pub snow: Vec<SnowDoc> = []
     pub lights: Vec<LightDoc> = []
     pub air: Option<AirDoc> = .None
 }
@@ -99,6 +100,14 @@ priv fn ShapeDoc.sized(s: ShapeDoc, k: f64) -> ShapeDoc {
         .Sphere { radius } => .Sphere { radius: radius * k }
         .Lathe { profile } => .Lathe { profile: Vec.from_fn(profile.len(), |i| Vec.from_fn(profile[i].len(), |j| profile[i][j] * k)) }
     }
+}
+
+/// A character twice as large has hairs twice as long and as thick, and as many of them.
+priv fn FurDoc.sized(f: FurDoc, k: f64) -> FurDoc {
+    if k == 1.0 { return f.clone() }
+    let layers: Vec<HairDoc> = []
+    for l in f.layers { layers.push(HairDoc { width_um: l.width_um * k, ..l.clone() }) }
+    FurDoc { length_mm: f.length_mm * k, per_cm2: f.per_cm2 / (k * k), curl_mm: f.curl_mm * k, flow_mm: f.flow_mm * k, lock_mm: f.lock_mm * k, layers, ..f.clone() }
 }
 
 /// Take in every piece that the scene uses. Returns where the new rows were written.
@@ -192,6 +201,7 @@ priv fn UseDoc.check(u: UseDoc, p: PieceFile, at: str, mut r: Report) {
     u.check_places(p, at, mut r)
     let moved = u.turn.len() > 0 || u.scale != 1.0
     if moved && p.woods.len() > 0 { r.error("stays_put", at, "a wood can be moved with at, but neither turned nor sized") }
+    if moved && p.snow.len() > 0 { r.error("stays_put", at, "snow can be moved with at, but neither turned nor sized") }
     if u.turn.len() == 0 { return }
     for m in p.moves { for k in m.keys {
         if k.on.len() > 0 || k.turn.len() + k.at.len() == 0 { continue }
@@ -224,7 +234,7 @@ priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut 
     for i in 0..p.materials.len() {
         origins.push(Origin { row: "materials[${d.materials.len()}]", from: "$file: materials[$i]" })
         let m = p.materials[i]
-        d.materials.push(MaterialDoc { id: "${u.id}/${m.id}", image: u.picture(m.image), image_surface: u.picture(m.image_surface), ..m.clone() })
+        d.materials.push(MaterialDoc { id: "${u.id}/${m.id}", image: u.picture(m.image), image_surface: u.picture(m.image_surface), fur: if m.fur is .Some(c) { .Some(c.sized(u.scale)) } else { .None }, ..m.clone() })
     }
     for i in 0..p.models.len() {
         let m = p.models[i]
@@ -276,6 +286,12 @@ priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut 
         for c in w.area { area.push(if c.len() == 2 { [c[0] + f.at[0], c[1] + f.at[2]] } else { c.clone() }) }
         let stem: Vec<f64> = if w.stem.len() == 2 { [w.stem[0] + f.at[0], w.stem[1] + f.at[2]] } else { w.stem.clone() }
         d.woods.push(WoodsDoc { id: p.named(u.id, w.id), area, stem, y: w.y + f.at[1], bark: u.look(w.bark), needles: u.look(w.needles), snow: u.look(w.snow), ..w.clone() })
+    }
+    for i in 0..p.snow.len() {
+        let s = p.snow[i]
+        origins.push(Origin { row: "snow[${d.snow.len()}]", from: "$file: snow[$i]" })
+        let mid: Vec<f64> = if s.at.len() == 0 { [f.at[0], f.at[2]] } else if s.at.len() == 2 { [s.at[0] + f.at[0], s.at[1] + f.at[2]] } else { s.at.clone() }
+        d.snow.push(SnowDoc { id: p.named(u.id, s.id), material: u.look(s.material), y: s.y + f.at[1], at: mid, ..s.clone() })
     }
     for i in 0..p.lights.len() {
         let l = p.lights[i]

@@ -19,6 +19,7 @@ pub struct SceneDoc {
     pub bodies: Vec<BodyDoc> = []
     pub cloths: Vec<ClothDoc> = []
     pub woods: Vec<WoodsDoc> = []
+    pub snow: Vec<SnowDoc> = []
     pub lights: Vec<LightDoc> = []
     pub cameras: Vec<CameraDoc> = []
     pub render: RenderDoc = RenderDoc {}
@@ -385,6 +386,35 @@ pub struct WoodsDoc {
     pub seed: u64 = 1
     /// How many different plants are grown. The others repeat them, turned around.
     pub sorts: u64 = 5
+}
+
+/// Snow on level ground. Models that stand in it press it down under their feet and leave their tracks. Around
+/// the place that has all the detail it goes on, smooth and ever coarser.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct SnowDoc {
+    pub id: str
+    /// Its colour is that of fresh snow. What is trodden gets darker.
+    pub material: str
+    /// What the feet reach through the snow: `at` of a model that stands here has this height.
+    pub y: f64 = 0.0
+    /// How high the snow lies above that.
+    pub depth: f64 = 0.05
+    /// Middle [x, z] and size [x, z] of the place with tracks and crumbs.
+    pub at: Vec<f64> = []
+    pub size: Vec<f64> = [5.0, 5.0]
+    /// How far the snow goes on beyond it. 0: it ends there.
+    pub far: f64 = 200.0
+    /// Gentle hills, up to this high and about a metre apart.
+    pub swell: f64 = 0.03
+    /// Share of the place that is covered with crumbs, and how wide the largest are.
+    pub crumbs: f64 = 0.25
+    pub crumb_mm: f64 = 90.0
+    /// From untouched snow to a place that many have crossed.
+    pub trodden: f64 = 0.0
+    pub cell_mm: f64 = 12.0
+    /// Another number, other hills and crumbs.
+    pub seed: u64 = 1
 }
 
 @derive(std.Json)
