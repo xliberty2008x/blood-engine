@@ -1,0 +1,74 @@
+namespace articulation
+
+@derive(Show,std.Json)
+pub struct Problem { pub code:str, pub at:str, pub message:str }
+fn problem(code:str, at:str, message:str) -> Problem {
+    Problem{code:code.clone(),at:at.clone(),message:message.clone()}
+}
+
+// Coordinates stay in f64 until the package boundaries (loft, vane, skinclip).
+@derive(Copy,Show,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct V { pub x:f64=0.0, pub y:f64=0.0, pub z:f64=0.0 }
+pub fn v(x:f64,y:f64,z:f64) -> V { V{x,y,z} }
+pub fn V.add(p:V,q:V) -> V { v(p.x+q.x,p.y+q.y,p.z+q.z) }
+pub fn V.sub(p:V,q:V) -> V { v(p.x-q.x,p.y-q.y,p.z-q.z) }
+pub fn V.mul(p:V,s:f64) -> V { v(p.x*s,p.y*s,p.z*s) }
+pub fn V.prod(p:V,q:V) -> V { v(p.x*q.x,p.y*q.y,p.z*q.z) }
+pub fn V.mix(p:V,q:V,t:f64) -> V { p.add(q.sub(p).mul(t)) }
+pub fn V.dot(p:V,q:V) -> f64 { p.x*q.x+p.y*q.y+p.z*q.z }
+pub fn V.cross(p:V,q:V) -> V { v(p.y*q.z-p.z*q.y,p.z*q.x-p.x*q.z,p.x*q.y-p.y*q.x) }
+pub fn V.len(p:V) -> f64 { std.f64.sqrt(p.dot(p)) }
+/// Fallback direction for a zero-length shading vector is +Y.
+pub fn V.norm(p:V) -> V {
+    let d=p.len()
+    if d>1.0e-16 { p.mul(1.0/d) } else { V{y:1.0} }
+}
+fn unit(f:f64) -> f64 { std.num.min(1.0,std.num.max(0.0,f)) }
+pub fn V.sat(p:V) -> V { v(unit(p.x),unit(p.y),unit(p.z)) }
+pub fn V.push(p:V,mut out:Vec<f32>) {
+    out.push(p.x.to_f32())
+    out.push(p.y.to_f32())
+    out.push(p.z.to_f32())
+}
+pub fn V.as_text(p:V) -> str { "[${p.x},${p.y},${p.z}]" }
+fn triple(a:[f32],i:u64) -> V { v(a[i].to_f64(),a[i+1].to_f64(),a[i+2].to_f64()) }
+
+@derive(Copy,Show,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Q { pub x:f64=0.0,pub y:f64=0.0,pub z:f64=0.0,pub w:f64=1.0 }
+pub fn turn(axis:V,angle:f64) -> Q {
+    let d=axis.norm().mul(std.f64.sin(angle*0.5))
+    Q{x:d.x,y:d.y,z:d.z,w:std.f64.cos(angle*0.5)}
+}
+pub fn Q.inv(p:Q) -> Q { Q{x:-p.x,y:-p.y,z:-p.z,w:p.w} }
+pub fn Q.rot(p:Q,a:V) -> V {
+    let d=v(p.x,p.y,p.z)
+    let cross=d.cross(a).mul(2.0)
+    a.add(cross.mul(p.w)).add(d.cross(cross))
+}
+pub fn Q.cat(p:Q,a:Q) -> Q {
+    let x=v(p.x,p.y,p.z)
+    let y=v(a.x,a.y,a.z)
+    let d=x.mul(a.w).add(y.mul(p.w)).add(x.cross(y))
+    Q{x:d.x,y:d.y,z:d.z,w:p.w*a.w-x.dot(y)}
+}
+pub fn Q.push(p:Q,mut out:Vec<f32>) {
+    v(p.x,p.y,p.z).push(mut out)
+    out.push(p.w.to_f32())
+}
+
+@derive(Copy)
+pub struct Pose { pub x:V=V{}, pub r:Q=Q{} }
+pub fn Pose.push(p:Pose,mut keys:Vec<f32>) {
+    p.x.push(mut keys)
+    p.r.push(mut keys)
+    for _ in 0u64..3u64 { keys.push(1.0) }
+}
+test "right handed local rotations and inverse" {
+    let h=std.f64.PI/2.0
+    let t=turn(V{y:1.0},h).cat(turn(V{x:1.0},h))
+    assert t.rot(V{y:1.0}).sub(V{x:1.0}).len()<1.0e-10
+    let a=v(-0.3,2.5,0.7)
+    assert t.inv().rot(t.rot(a)).sub(a).len()<1.0e-10
+}
