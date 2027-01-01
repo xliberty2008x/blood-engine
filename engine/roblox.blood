@@ -99,10 +99,12 @@ needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.join(dir, "maps"))?
     let doc = w.outline(d)
     let materials: Vec<GlbMaterial> = []
-    for l in w.looks {
+    for i in 0..w.looks.len() {
+        let l = w.looks[i]
         materials.push(GlbMaterial { name: l.id.clone(), roughness: l.roughness, metallic: l.metallic })
         for kind in l.map_kinds() { r.write(std.path.join(dir, l.map_file(kind)), l.map(kind).png())? }
         let lost = l.lost_in_roblox()
+        if d.materials[i].fur.is_some() { lost.push("hair") }
         if lost.len() > 0 { r.warn("roblox_lossy", l.id, "Roblox materials have no ${std.text.join(lost, ", ")}") }
     }
     let batch: Vec<GlbPart> = []
@@ -155,6 +157,7 @@ priv fn World.pieces(w: World, spec: RobloxDoc) -> Vec<Piece> {
     let out: Vec<Piece> = []
     let slims = Slims { by: (spec.max_error_mm * 0.001).to_f32() }
     for part in w.parts {
+        if w.looks[part.look].bare { continue }
         let slim = slims.of(w, part)
         if slim.triangles() == 0 { continue }
         let shapes = slim.split(spec.mesh_triangles)

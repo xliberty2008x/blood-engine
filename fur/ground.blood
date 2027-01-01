@@ -1,0 +1,177 @@
+/// Hair that meets something: a floor, a wall, the foot of a chair. It lies down along it and stays as long as
+/// it was.
+namespace fur
+
+/// Faces that no hair goes into. A hair that begins inside a thing comes out of it freely.
+pub struct Ground {
+    mesh: collide.Mesh
+    corners: Vec<f32>
+    /// Which way each face looks.
+    out: Vec<contact.V>
+}
+
+/// `corners` holds x, y and z of the three corners of each triangle in metres, counterclockwise as seen from
+/// outside. Without any triangle that has an area there is no ground.
+pub fn Ground.build(corners: [f32]) -> Option<Ground> {
+    let (kept, out): (Vec<f32>, Vec<contact.V>) = ([], [])
+    for t in 0..corners.len() / 9 {
+        let a = spot(corners, 3 * t)
+        let n = spot(corners, 3 * t + 1).sub(a).cross(spot(corners, 3 * t + 2).sub(a))
+        if !(n.long() > 0.0 && std.f64.is_finite(n.long())) { continue }
+        for k in 9 * t..9 * t + 9 { kept.push(corners[k]) }
+        out.push(n.unit())
+    }
+    if out.len() == 0 { return .None }
+    let mesh = collide.build(kept, Vec.from_fn(3 * out.len(), |i| i.to_u32())) catch { _ => return .None }
+    .Some(Ground { mesh, corners: kept, out })
+}
+
+/// The box that hairs which `strands` gave, `knots` points each, can reach however they are bent: its low corner
+/// and its high one. What stands outside of it makes no difference to them.
+pub fn room(strands: [f32], knots: u64) -> (contact.V, contact.V) {
+    let (lo, hi) = (contact.vec(1.0e30, 1.0e30, 1.0e30), contact.vec(-1.0e30, -1.0e30, -1.0e30))
+    for h in 0..strands.len() / (4 * knots) {
+        let (root, long) = (knot(strands, 4 * knots * h, 0), 0.0f64)
+        for j in 1..knots { long += knot(strands, 4 * knots * h, j).sub(knot(strands, 4 * knots * h, j - 1)).long() }
+        lo = contact.vec(std.f64.min(lo.x, root.x - long), std.f64.min(lo.y, root.y - long), std.f64.min(lo.z, root.z - long))
+        hi = contact.vec(std.f64.max(hi.x, root.x + long), std.f64.max(hi.y, root.y + long), std.f64.max(hi.z, root.z + long))
+    }
+    (lo, hi)
+}
+
+/// The middle of a hair stays this far from a face at least, in metres, however thin the hair is.
+const GAP: f64 = 0.00005
+/// Below this share of its length a piece of a hair doesn't say to which side it leans.
+const LEANS: f64 = 0.02
+/// A grid has this many squares at most. With more it would only take room.
+const SQUARES: f64 = 4000000.0
+
+/// Lay hairs that `strands` gave, `knots` points each, on the ground. A piece of a hair that would go into a
+/// face goes along it, to the side to which it leaned, and the pieces after it go on in their own way from
+/// there. The hairs that meet nothing stay as they are. Returns how many were bent.
+pub fn Ground.lay(g: Ground, mut strands: Vec<f32>, knots: u64) -> u64 {
+    let bent = 0u64
+    if knots < 2 || strands.len() < 4 * knots { return bent }
+    let near = g.around(strands, knots)
+    for h in 0..strands.len() / (4 * knots) {
+        let base = 4 * knots * h
+        let at = knot(strands, base, 0)
+        // Where the hair as it grew has this point, and how the piece before was turned.
+        let (was, along) = (at, contact.vec(0.0, 0.0, 0.0))
+        let moved = false
+        for j in 1..knots {
+            let grew = knot(strands, base, j)
+            let step = grew.sub(was)
+            was = grew
+            if near.has(at) && g.turn(at, step, std.f64.max(GAP, strands[base + 4 * j + 3].to_f64()), along, h) is .Some(other) {
+                step = other
+                along = other
+                moved = true
+            }
+            at = if moved { at.add(step) } else { grew }
+            if moved { for (k, x) in [(0u64, at.x), (1u64, at.y), (2u64, at.z)] { strands[base + 4 * j + k] = x.to_f32() } }
+        }
+        if moved { bent += 1 }
+    }
+    bent
+}
+
+/// The first face that the way `step` from `at` goes into, and the share of the way before it.
+priv fn Ground.meets(g: Ground, at: contact.V, step: contact.V) -> Option<(u64, f64)> {
+    let done = 0.0f64
+    // Faces out of which it comes do not count.
+    for _ in 0u64..4 {
+        let (from, rest) = (at.add(step.mul(done)), step.mul(1.0 - done))
+        let hit = g.mesh.sweep([from.x.to_f32(), from.y.to_f32(), from.z.to_f32()], [rest.x.to_f32(), rest.y.to_f32(), rest.z.to_f32()], 1.0) catch { _ => return .None }
+        let .Some(q) = hit else { return .None }
+        done += (1.0 - done) * q.t
+        if g.out[q.triangle].dot(step) < 0.0 { return .Some((q.triangle, done)) }
+        done += 0.0001
+        if done >= 1.0 { return .None }
+    }
+    .None
+}
+
+/// How the piece `step` of a hair has to go from `at` instead, as long as it was, with its end `gap` metres from
+/// the face. Nothing is in its way: None. `along` is how the piece before it was turned.
+priv fn Ground.turn(g: Ground, at: contact.V, step: contact.V, gap: f64, along: contact.V, hair: u64) -> Option<contact.V> {
+    let long = step.long()
+    if !(long > 0.0) { return .None }
+    let (way, last) = (step, contact.vec(0.0, 0.0, 0.0))
+    for k in 0u64..4 {
+        let .Some((face, share)) = g.meets(at, way) else { return if k == 0 { .None } else { .Some(way) } }
+        let out = g.out[face]
+        // In a corner of three faces it ends before the last of them.
+        if k == 3 { return .Some(way.mul(std.f64.max(0.0, share - gap / long))) }
+        let high = -way.mul(share).dot(out)
+        let flat = step.sub(out.mul(step.dot(out)))
+        // Where that leads into the face before, only the crease between the two is left.
+        let crease = last.cross(out)
+        let creased = flat.dot(last) < 0.0 && crease.long() > LEANS
+        if creased { flat = crease.mul(step.dot(crease)) }
+        if flat.long() < LEANS * long {
+            // It points straight at the face: on as the piece before went, or to any side.
+            let side = along.sub(out.mul(along.dot(out)))
+            if side.long() < LEANS * long {
+                let one = out.cross(if std.f64.abs(out.y) < 0.7 { contact.vec(0.0, 1.0, 0.0) } else { contact.vec(1.0, 0.0, 0.0) }).unit()
+                let round = 2.0 * std.f64.PI * chance(11, hair, 0)
+                side = one.mul(std.f64.cos(round)).add(out.cross(one).mul(std.f64.sin(round)))
+            }
+            flat = if creased { crease.mul(if side.dot(crease) < 0.0 { -1.0 } else { 1.0 }) } else { side }
+        }
+        let rise = std.f64.max(-long, std.f64.min(long, gap - high))
+        way = flat.unit().mul(std.f64.sqrt(long * long - rise * rise)).add(out.mul(rise))
+        last = out
+    }
+    .Some(way)
+}
+
+/// Where a face may be in reach of a hair: a grid of squares as wide as the longest piece of one.
+priv struct Around { from: contact.V, size: f64, x: u64, y: u64, z: u64, marked: Vec<bool> }
+
+@inline priv fn Around.has(a: Around, p: contact.V) -> bool {
+    let (x, y, z) = ((p.x - a.from.x) / a.size, (p.y - a.from.y) / a.size, (p.z - a.from.z) / a.size)
+    if !(x >= 0.0 && y >= 0.0 && z >= 0.0 && x < a.x.to_f64() && y < a.y.to_f64() && z < a.z.to_f64()) { return true }
+    a.marked[(z.to_u64() * a.y + y.to_u64()) * a.x + x.to_u64()]
+}
+
+priv fn Ground.around(g: Ground, strands: [f32], knots: u64) -> Around {
+    let longest = 0.000001f64
+    for i in 1..strands.len() / 4 {
+        if i % knots > 0 { longest = std.f64.max(longest, knot(strands, 4 * i, 0).sub(knot(strands, 4 * (i - 1), 0)).long()) }
+    }
+    let (lo, hi) = room(strands, knots)
+    let wide = hi.sub(lo)
+    let size = 1.001 * longest
+    while (wide.x / size + 1.0) * (wide.y / size + 1.0) * (wide.z / size + 1.0) > SQUARES { size *= 1.2 }
+    let (x, y, z) = ((wide.x / size).to_u64() + 1, (wide.y / size).to_u64() + 1, (wide.z / size).to_u64() + 1)
+    let a = Around { from: lo, size, x, y, z, marked: Vec.filled(x * y * z, false) }
+    // From anywhere in a square a piece gets no farther from its middle than this.
+    let far = size * (1.0 + 0.5 * std.f64.sqrt(3.0))
+    for t in 0..g.out.len() { a.mark(spot(g.corners, 3 * t), spot(g.corners, 3 * t + 1), spot(g.corners, 3 * t + 2), g.out[t], far) }
+    a
+}
+
+/// Mark the squares whose middle is within `far` metres of a face, and a few more at its rim.
+priv fn Around.mark(mut a: Around, p: contact.V, q: contact.V, r: contact.V, out: contact.V, far: f64) {
+    let (x0, x1) = a.span(p.x, q.x, r.x, a.from.x, far, a.x)
+    let (y0, y1) = a.span(p.y, q.y, r.y, a.from.y, far, a.y)
+    let (z0, z1) = a.span(p.z, q.z, r.z, a.from.z, far, a.z)
+    for z in z0..z1 {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let middle = a.from.add(contact.vec(x.to_f64() + 0.5, y.to_f64() + 0.5, z.to_f64() + 0.5).mul(a.size))
+                if std.f64.abs(middle.sub(p).dot(out)) <= far { a.marked[(z * a.y + y) * a.x + x] = true }
+            }
+        }
+    }
+}
+
+/// The squares along one axis that three corners reach with `far` metres around them.
+priv fn Around.span(a: Around, p: f64, q: f64, r: f64, from: f64, far: f64, count: u64) -> (u64, u64) {
+    let lo = (std.f64.min(p, std.f64.min(q, r)) - far - from) / a.size
+    let hi = (std.f64.max(p, std.f64.max(q, r)) + far - from) / a.size
+    let most = count.to_f64()
+    if hi <= 0.0 || lo >= most { return (0, 0) }
+    (std.f64.max(0.0, lo).to_u64(), std.num.min(count, std.f64.min(most, hi).to_u64() + 1))
+}

@@ -11,6 +11,7 @@ const USAGE: str = "blood-engine <command> SCENE.json [options]
   audit  SCENE.json --out DIR                      read the package back and compare it with the scene
   film   SCENE.json --out DIR --to S [--from S] [--fps 1..120] [--camera ID] [--samples 1..1024] [--frames]
                                                    draw a video, and with --frames keep its pictures
+  check, render and film take --hair 0.01..1: draw only this share of all hairs, each as much wider.
   All but settle and film take --time S: the scene S seconds after its beginning. 50/30 is frame 50 at 30
   frames a second. check SCENE.json --to S looks through a film without drawing it.
 "
@@ -28,6 +29,7 @@ struct Args {
     to: f64 = 0.0
     fps: u64 = 30
     frames: bool = false
+    hair: f64 = 1.0
 }
 
 /// Seconds as a number, or as a frame and a rate, `50/30`, which no decimal number would hit.
@@ -56,6 +58,10 @@ fn parse_args(argv: [str]) -> Option<Args> {
             a.fps = std.num.parse_u64(value) ?? 0
             if a.fps == 0 || a.fps > 120 { return .None }
         }
+        else if name == "--hair" {
+            a.hair = std.num.parse_f64(value) ?? 0.0
+            if !(a.hair >= 0.01 && a.hair <= 1.0) { return .None }
+        }
         else if name == "--samples" {
             a.samples = std.num.parse_u64(value) ?? 0
             if a.samples == 0 || a.samples > MAX_SAMPLES { return .None }
@@ -66,8 +72,14 @@ fn parse_args(argv: [str]) -> Option<Args> {
     .Some(a)
 }
 
+/// The denoiser reads its settings from the environment, and Blood itself has no way to write there.
+extern service Settings {
+    /// `instead`: 0 leaves what somebody has set already.
+    fn set(name: std.ffi.CStr, value: std.ffi.CStr, instead: i32) -> i32 = "setenv"
+}
+
 pub fn main() -> u8 {
-    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks, Settings } {
         let argv = std.os.args()
         let .Some(a) = parse_args(argv) else { return misuse(if argv.len() > 0 { argv[0].clone() } else { "" }) }
         let t0 = std.sys.Clock.now()
@@ -97,7 +109,7 @@ priv fn misuse(command: str) -> u8 needs { std.sys.Stdio } {
 
 /// Do what the command asks for. False: there is no such command, or it misses something.
 fn run(a: Args, mut r: Report) -> bool
-needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Host, std.sys.Clock, std.tasks.Tasks } fails { bloodshot.Error, std.sys.IoError } {
+needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Host, std.sys.Clock, std.tasks.Tasks, Settings } fails { bloodshot.Error, std.sys.IoError } {
     let film = a.command == "film"
     let writes = film || a.command == "render" || a.command == "export" || a.command == "audit"
     let settles = a.command == "settle"
@@ -120,6 +132,11 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     if !r.ok && a.command != "check" { return true }
     // All the rest of a scene can be checked before its cloths are laid.
     r.ok = true
+    if a.command != "export" && a.command != "audit" { world.grow(doc, a.hair, mut r) }
+    if !r.ok { return true }
+    // What helps the denoiser, the colour and the way that each pixel faces, is as noisy as the light where hairs
+    // are thinner than a pixel. It has to be cleaned first.
+    if world.hides.len() > 0 { let _ = Settings.set(c"BLOODSHOT_DENOISE_AUX", c"prefilter", 0) }
     if a.to > 0.0 {
         let .Some(reel) = Reel.new(a.time, a.to, a.fps) else { r.error("out_of_range", "--to", "no frame between ${a.time} and ${a.to} s"); return true }
         world.scout(doc, reel, mut r)
