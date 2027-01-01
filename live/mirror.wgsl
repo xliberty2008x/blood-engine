@@ -31,14 +31,13 @@ fn nearest(p: vec3f, d: vec3f, spheres: u32) -> Meet {
 }
 
 // Light that comes to p along -d from the spheres and boxes, for a lamp of unit radiance.
-fn mirrored(lamp: Lamp, p: vec3f, d: vec3f, spheres: u32) -> vec3f {
+fn mirrored(lamp: Lamp, p: vec3f, d: vec3f, spheres: u32, least: f32) -> vec3f {
   let hit = nearest(p, d, spheres);
   if (hit.way >= 1e9) { return vec3f(0.0); }
   let q = p + hit.way * d;
   let row = spheres + 2u * (boxes_after(spheres) + hit.thing);
   let surface = blockers[row + 1u].xyz;
-  let seen = vec2f(lamp_seen(lamp, q, hit.n, spheres, 3u), glare_seen(lamp, q, hit.n, -d, surface.z, spheres));
-  return lit(lamp, q, hit.n, -d, blockers[row].rgb, surface, seen);
+  return lit_past(lamp, q, hit.n, -d, blockers[row].rgb, surface, spheres, 3u, least);
 }
 
 // Share of the mirror ray. A rough surface blurs its surroundings, one ray cannot show that, so it fades out.

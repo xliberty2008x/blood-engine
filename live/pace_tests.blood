@@ -1,0 +1,82 @@
+namespace live
+
+// A device whose frame takes a fixed time and a time for its pixels.
+priv fn spend(mut p: Pace, fixed: f32, pixels: f32, frames: u64) -> u64 {
+    let changes: u64 = 0
+    for _ in 0..frames {
+        let before = p.scale
+        p.frame(fixed + pixels * p.scale * p.scale, 16.0)
+        if p.scale != before { changes += 1 }
+    }
+    changes
+}
+
+test "pace: a heavy picture gets smaller until the frame fits, and then stays" {
+    let p = Pace.new(1.0)
+    let _ = spend(mut p, 2.0, 25.0, 60)
+    assert p.scale < 0.76 && p.scale >= 0.65
+    assert 2.0 + 25.0 * p.scale * p.scale <= 16.0
+    assert spend(mut p, 2.0, 25.0, 6000) == 0
+}
+
+test "pace: a light picture climbs from the start of a phone to full size" {
+    let p = Pace.new(0.7)
+    assert spend(mut p, 2.0, 5.0, 50) == 0
+    let _ = spend(mut p, 2.0, 5.0, 400)
+    assert p.scale == 1.0
+}
+
+test "pace: a device that heats up loses size, and gets it back after it has cooled" {
+    let p = Pace.new(1.0)
+    let _ = spend(mut p, 1.0, 12.0, 600)
+    assert p.scale == 1.0
+    let _ = spend(mut p, 1.0, 24.0, 600)
+    let hot = p.scale
+    assert hot < 0.85 && 1.0 + 24.0 * hot * hot <= 16.0
+    let _ = spend(mut p, 1.0, 12.0, 3000)
+    assert p.scale == 1.0
+}
+
+test "pace: a slowness that is not in the pixels leaves the picture sharp" {
+    let p = Pace.new(1.0)
+    let sharp: u64 = 0
+    for _ in 0u64..6000 {
+        p.frame(33.0, 16.0)
+        if p.scale == 1.0 { sharp += 1 }
+    }
+    assert sharp > 5900
+}
+
+test "pace: one stutter in a group changes nothing, and neither does a broken clock" {
+    let p = Pace.new(1.0)
+    for i in 0u64..600 { p.frame(if i % 10 == 3 { 200.0 } else { 9.0 }, 16.0) }
+    assert p.scale == 1.0
+    for ms in [std.f32.NAN, -1.0, std.f32.INFINITY] { for _ in 0u64..30 { p.frame(ms, 16.0) } }
+    for _ in 0u64..30 { p.frame(90.0, 0.0) }
+    assert p.scale == 1.0
+}
+
+test "pace: the smallest picture is half the side, and the size always stands on a twentieth" {
+    let p = Pace.new(0.1)
+    assert p.scale == 0.5
+    p = Pace.new(1.0)
+    for _ in 0u64..40 {
+        let _ = spend(mut p, 0.0, 200.0, 10)
+        let steps = p.scale * 20.0
+        assert p.scale >= 0.5 && std.f32.abs(steps - std.f32.round(steps)) < 0.0001
+    }
+    assert p.scale == 0.5
+}
+
+test "pace: the host's numbers carry the same state" {
+    let p = Pace.new(0.9)
+    let state = Vec.filled<f32>(PACE, 0.0)
+    state[0] = 0.9
+    for i in 0u64..900 {
+        let ms: f32 = if i < 300 { 30.0 * p.scale * p.scale } else { 8.0 * p.scale * p.scale }
+        p.frame(ms, 16.0)
+        assert pace(mut state, ms, 16.0) == p.scale
+    }
+    let short = Vec.filled<f32>(3, 0.9)
+    assert pace(mut short, 9.0, 16.0) == 0.0
+}
