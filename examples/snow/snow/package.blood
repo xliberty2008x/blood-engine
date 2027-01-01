@@ -1,0 +1,6 @@
+Package {
+    name: "snow"
+    entry: "snow.main"
+    caps: [.Fs]
+    deps: [Dep { name: "sand" }, Dep { name: "meshframe" }]
+}
