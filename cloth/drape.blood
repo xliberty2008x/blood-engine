@@ -48,6 +48,9 @@ pub struct Draped {
     pub begin: Begin
     /// The steps that it took, all sizes of cells together.
     pub steps: u64
+    /// Of the things that were given as standing on it, those that do, and those that are under it after all.
+    pub on: Vec<u64> = []
+    pub under: Vec<u64> = []
 }
 
 /// A cloth is at rest when nothing in it goes faster than this, in m/s.
@@ -92,7 +95,45 @@ const GAINS: f64 = 0.9
 pub fn drape(plan: Plan, ground: contact.Shape) -> Draped fails { Problem } {
     plan.check()?
     let begin = plan.begin ?? plan.find_begin(ground)
-    let (s, drift, steps) = drapes(plan, ground, begin)
+    let (s, drift, steps) = drapes(plan, ground, begin, [], ground)
+    s.draped(ground, drift, begin, steps)
+}
+
+/// The same for a cloth that things stand on. They and the ground are triangles: x, y, z of three corners for
+/// each. A thing that is under the cloth after all, since it rolled away or the cloth spans something there, is
+/// ground like any other.
+pub fn drape_under(plan: Plan, ground: [f32], things: [Vec<f32>]) -> Draped fails { Problem } {
+    plan.check()?
+    let (below, steps): (Vec<f32>, u64) = (Vec.from_fn(ground.len(), |q| ground[q]), 0)
+    let (on, under): (Vec<u64>, Vec<u64>) = ([], [])
+    for k in 0..things.len() { if things[k].len() > 0 { on.push(k) } }
+    loop {
+        let base = surface(below)?
+        let begin = plan.begin ?? plan.find_begin(base)
+        let (loads, every, outside): (Vec<Load>, Vec<f32>, Vec<f32>) = ([], below.clone(), outsides(below)?)
+        for k in on {
+            let l = Load.of(things[k], base, plan.fabric.gap())?
+            every.append_cloned(l.corners)
+            outside.append_cloned(l.outside)
+            loads.push(l)
+        }
+        let all = surface_with(every, outside)?
+        let (s, drift, more) = drapes(plan, base, begin, loads, all)
+        steps += more
+        if s.under.len() == 0 {
+            let (out, held) = (s.draped(all, drift, begin, steps), s.carries(loads))
+            out.on = Vec.from_fn(held.len(), |q| on[held[q]])
+            out.under = under
+            return out
+        }
+        let left: Vec<u64> = []
+        for q in 0..on.len() { if s.under.contains(q) { below.append_cloned(things[on[q]]); under.push(on[q]) } else { left.push(on[q]) } }
+        on = left
+    }
+}
+
+/// What is known of a sheet at the end.
+priv fn Sheet.draped(s: Sheet, ground: contact.Shape, drift: f64, begin: Begin, steps: u64) -> Draped {
     let ((stretch, tight_at), (deep, deep_at)) = (s.tightest(), s.deepest(ground))
     let points = s.x.clone()
     points.truncate(3 * s.cols * s.rows)
@@ -133,7 +174,8 @@ fn Plan.grid(plan: Plan) -> Grid {
     Grid { points: (cells(plan.width, first, parts.0) + 1, cells(plan.length, long, parts.1) + 1), across, along, ripple }
 }
 
-fn drapes(plan: Plan, ground: contact.Shape, begin: Begin) -> (Sheet, f64, u64) {
+/// `all` is the ground with the things on the cloth. Without them it is the ground alone.
+fn drapes(plan: Plan, ground: contact.Shape, begin: Begin, loads: [Load], all: contact.Shape) -> (Sheet, f64, u64) {
     let g = plan.grid()
     let (across, along, ripple) = (g.across, g.along, g.ripple)
     let halves = std.num.max(across, along)
@@ -142,15 +184,17 @@ fn drapes(plan: Plan, ground: contact.Shape, begin: Begin) -> (Sheet, f64, u64) 
     let drift = 0.0f64
     for level in 0..=halves {
         // Cells stay about as wide as they are long, up to the last ones.
-        if level > 0 { s = s.finer(ground, level <= across, level <= along) }
-        s.pins = s.pins(plan.holds, ripple, ground)
-        for p in s.pins { s.mass[p.i] = std.f64.INFINITY }
+        if level > 0 {
+            // Between a thing and the ground is no room to find a way for new points. They are put under it afterwards.
+            s = s.finer(ground, level <= across, level <= along)
+            s.hold_on(plan, ripple, all, loads, ground)
+        } else { s.hold_on(plan, ripple, ground, [], ground) }
         s.folds = true
         if level == 0 && begin.straight() { for t in plan.ties { s.bands.push(s.band(t)) } }
-        s.string(ground)
+        s.string(if level > 0 { all } else { ground })
         let last = level == halves
         if level == 0 && !begin.straight() { steps += s.arrive(ground, plan.pace) }
-        let (gone, still) = s.relax(ground, plan.pace, level == 0, last)
+        let (gone, still) = s.relax(if level > 0 { all } else { ground }, plan.pace, level == 0, last)
         steps += gone
         drift = still
         if level == 0 && !begin.straight() && plan.ties.len() > 0 {
@@ -161,8 +205,37 @@ fn drapes(plan: Plan, ground: contact.Shape, begin: Begin) -> (Sheet, f64, u64) 
             drift = calmed
         }
         if (level == 0 && drift > AWAY) || s.tightest().0 > TORN { break }
+        if level > 0 || loads.len() == 0 { continue }
+        // Now the things are set down on it.
+        for k in 0..loads.len() { if s.hides(loads[k]) { s.under.push(k) } }
+        if s.under.len() > 0 { break }
+        s = s.anew()
+        s.hold_on(plan, ripple, all, loads, ground)
+        s.folds = true
+        s.string(all)
+        let (more, calmed) = s.relax(all, plan.pace, false, last)
+        steps += more
+        drift = calmed
+        if s.tightest().0 > TORN { break }
     }
     (s, drift, steps)
+}
+
+/// Its held points, and those that the weight of a thing holds.
+priv fn Sheet.hold_on(mut s: Sheet, plan: Plan, ripple: f64, all: contact.Shape, loads: [Load], ground: contact.Shape) {
+    s.pins = s.pins(plan.holds, ripple, all)
+    for p in s.pins { s.mass[p.i] = std.f64.INFINITY }
+    if loads.len() == 0 { return }
+    s.make_way(loads, ground)
+    for p in s.pinned(loads, ground) { s.mass[p.i] = std.f64.INFINITY; s.pressed.push(p.i); s.pins.push(p) }
+}
+
+/// The same sheet, still and without anything that it knows of what is around it.
+priv fn Sheet.anew(s: Sheet) -> Sheet {
+    let out = Sheet { fabric: s.fabric, width: s.width, length: s.length, cols: s.cols, rows: s.rows, x: s.x.clone() }
+    for b in s.bands { out.bands.push(Band { tie: b.tie, at: b.at, radius: b.radius }) }
+    out.weigh()
+    out
 }
 
 /// How often cells of `size` can be doubled up to `largest`, and what they are then.

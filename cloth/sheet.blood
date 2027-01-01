@@ -105,6 +105,9 @@ pub struct Sheet {
     slick: bool = false
     /// The points that are held, and where they go.
     pins: Vec<Pin> = []
+    /// Those of them that lie under a thing, and which things are under the cloth after all.
+    pressed: Vec<u64> = []
+    under: Vec<u64> = []
     /// What brings points out of the things they are in, and is there any? That is no motion, and gives them
     /// no speed.
     lift: Vec<f64> = []
@@ -684,9 +687,12 @@ priv fn Sheet.open(mut s: Sheet, square: f64) {
 /// where a ring holds it may be tighter: the thinner it is, the tighter.
 const STRIP: f64 = 0.025
 
-/// The largest stretch of a strip of the cloth, as a share of its length, and where that is.
+/// The largest stretch of a strip of the cloth, as a share of its length, and where that is. Right under a thing
+/// nobody sees it, and there the cloth is held as it was pressed.
 fn Sheet.tightest(s: Sheet) -> (f64, contact.V) {
     let (most, place) = (0.0f64, at(s.x, 0))
+    let under: Vec<bool> = Vec.filled(s.mass.len(), false)
+    for i in s.pressed { under[i] = true }
     for down in [false, true] {
         // Pieces of threads, how many threads lie side by side, and how far apart.
         let (n, lines, step, over) = if down { (s.rows - 1, s.cols, s.cols, 1u64) } else { (s.cols - 1, s.rows, 1u64, s.cols) }
@@ -696,7 +702,7 @@ fn Sheet.tightest(s: Sheet) -> (f64, contact.V) {
         for i in 0..n {
             for l in 0..lines {
                 let k = l * over + i * step
-                more[l] = std.f64.max(0.0, at(s.x, k + step).sub(at(s.x, k)).long() / rest - 1.0)
+                more[l] = if under[k] && under[k + step] { 0.0 } else { std.f64.max(0.0, at(s.x, k + step).sub(at(s.x, k)).long() / rest - 1.0) }
             }
             for l in 0..lines {
                 // Each thread counts by how much of its own width is in the strip.
