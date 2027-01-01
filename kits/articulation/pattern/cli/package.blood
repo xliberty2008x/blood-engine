@@ -1,0 +1,12 @@
+Package {
+    name:"patternio"
+    entry:"patternio.main"
+    caps:[.Fs,.Stdio,.Env,.Process]
+    deps:[
+        Dep{name:"pattern"}
+        Dep{name:"articulation"}
+        Dep{name:"action"}
+        Dep{name:"compose"}
+        Dep{name:"skinclip"}
+    ]
+}

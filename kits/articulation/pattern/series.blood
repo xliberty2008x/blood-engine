@@ -1,0 +1,50 @@
+namespace pattern
+
+// Place a prototype on one or more joints or an existing ellipsoid.
+// A placement is evaluated before tessellation. Dense strip attributes are
+// reused without serializing duplicate copies at each support point.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Series {
+    pub count:u64
+    pub blade:lamina.Blade
+    pub advance:bool=false
+    pub spacing:articulation.V=articulation.V{}
+    pub layer:u64=0
+    pub surface:Option<compose.Mount> = .None
+}
+fn local(f:articulation.Frame,p:articulation.V) -> articulation.V {
+    f.tangent.mul(p.x).add(f.down.mul(p.y)).add(f.normal.mul(p.z))
+}
+
+pub fn Series.add(r:Series,p:compose.Profile,mut g:Group) fails {articulation.Problem} {
+    let first=r.blade.skin.a
+    if r.count==0 || r.count>65536 || first>=p.bones.len() ||
+       (r.advance && r.count>p.bones.len()-first) {
+        fail problem("series","check count and starting joint")
+    }
+    let blade=r.blade.clone()
+    let base=blade.guide
+    for i in 0u64..r.count {
+        if r.advance {blade.skin.a=first+i}
+        let t=i.to_f64()
+        let delta=base.root.add(r.spacing.mul(t))
+        let guide=base
+        if r.surface is .Some(m) {
+            if r.layer>=p.layers.len() || m.oval>=p.layers[r.layer].ovals.len() {
+                fail problem("surface","select an existing profile layer and oval")
+            }
+            let o=p.layers[r.layer].ovals[m.oval]
+            if o.skin.a>=p.bones.len() {fail problem("oval","select a valid joint for the oval")}
+            let frame=articulation.mount(articulation.V{},o.size,m.azimuth+t*m.step,m.latitude+t*m.rise)?
+            let center=p.bones[o.skin.a].pivot.add(o.offset)
+            guide.root=center.add(o.rotation.rot(frame.point.add(local(frame,delta))))
+            guide.direction=o.rotation.rot(local(frame,base.direction))
+            guide.normal=o.rotation.rot(local(frame,base.normal))
+        } else {
+            guide.root=p.bones[blade.skin.a].pivot.add(delta)
+        }
+        blade.guide=guide
+        blade.add(mut g.face,mut g.stem,mut g.edge)?
+    }
+}

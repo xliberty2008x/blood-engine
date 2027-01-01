@@ -1,0 +1,102 @@
+namespace pattern
+
+fn problem(field:str,message:str) -> articulation.Problem {
+    articulation.Problem{code:"pattern",at:field.clone(),message:message.clone()}
+}
+
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Sample {
+    pub p:articulation.V
+    pub n:articulation.V=articulation.V{}
+    pub color:articulation.V
+    pub skin:articulation.Bind
+    pub u:f64
+    pub t:f64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Patch {
+    pub cols:u64
+    pub rows:u64
+    pub flags:u32=0
+    pub open:bool=false
+    pub rotate:bool=false
+    pub automatic:bool=true
+    pub strokes:Vec<f32>=[]
+    pub samples:Vec<Sample>=[]
+}
+pub fn Patch.pt(mut patch:Patch,p:articulation.V,n:articulation.V,color:articulation.V,
+                skin:articulation.Bind,u:f64,t:f64) {
+    patch.samples.push(Sample{p,n,color,skin,u,t})
+}
+
+fn vector(f:[f32],i:u64) -> articulation.V {
+    articulation.v(f[i].to_f64(),f[i+1].to_f64(),f[i+2].to_f64())
+}
+
+// These are ordered control samples. The topology always follows the grid.
+// Automatic normals are evaluated on the undeformed surface. Sculpt transports
+// them along with the positions when a brush changes the sample locations.
+pub fn Patch.evaluate(a:Patch) -> Vec<Sample> fails {articulation.Problem} {
+    if a.cols<2 || a.rows<2 || a.rows>4294967296u64/a.cols || a.samples.len()!=a.cols*a.rows {
+        fail problem("shape","supply one sample per row and column within the u32 range")
+    }
+    if a.open {
+        if a.automatic || (a.flags!=0 && a.flags!=4) {
+            fail problem("open","set automatic to false and choose 0 or 4 for flags")
+        }
+    } else if a.rotate || a.cols<3 || a.flags>7 || (a.rows==2 && a.flags&3u32==3) {
+        fail problem("rings","check pole flags and ring dimensions, rotate only applies to open patches")
+    }
+    let out=a.samples.clone()
+    let flat:Vec<f32>=[]
+    if a.automatic || a.strokes.len()>0 {
+        for q in a.samples {q.p.push(mut flat); q.n.push(mut flat)}
+        if a.automatic && rings.ring_normals(a.cols,a.rows,a.flags,6,mut flat)!=1 {
+            fail problem("automatic","check the cell areas and pole locations")
+        }
+        if a.strokes.len()>0 && sculpt.apply(a.strokes,6,mut flat)!=1 {
+            fail problem("strokes","supply 9 values per brush with positive radii and valid normals")
+        }
+        for i in 0u64..out.len() {
+            out[i].p=vector(flat,i*6)
+            out[i].n=vector(flat,i*6+3)
+        }
+    }
+    for i in 0u64..out.len() {
+        let q=out[i]
+        if !(q.n.len()>1.0e-16 && std.f64.is_finite(q.n.len())) {
+            fail problem("samples[$i]","supply a finite nonzero normal")
+        }
+    }
+    out
+}
+
+fn Patch.append(a:Patch,mut mesh:articulation.Mesh) fails {articulation.Problem} {
+    let start=mesh.points.len()
+    let points=a.evaluate()?
+    if start>4294967296u64-points.len() {fail problem("patch","split the surface before u32 overflow")}
+    for q in points {mesh.pt(q.p,q.n,q.color,q.skin,q.u,q.t)}
+    if !a.open {
+        mesh.row(start,a.cols,a.rows,a.flags)
+        return
+    }
+    // Same diagonal in both orientations. Rotate the second triple to
+    // preserve the caller's first vertex (e.g. provoking vertex attributes).
+    for j in 1u64..a.rows {
+        for i in 1u64..a.cols {
+            let d=start+j*a.cols+i
+            let l=d-1
+            let h=d-a.cols
+            if a.flags==4 {
+                mesh.tri(h-1,l,h)
+                if a.rotate {mesh.tri(h,l,d)} else {mesh.tri(l,d,h)}
+            } else {
+                mesh.tri(h-1,h,l)
+                if a.rotate {mesh.tri(h,d,l)} else {mesh.tri(l,h,d)}
+            }
+        }
+    }
+}

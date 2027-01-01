@@ -1,0 +1,47 @@
+namespace pattern
+
+fn emit(m:articulation.Mesh,p:compose.Profile,order:[u64],mut parts:Vec<skinclip.Surface>)
+    fails {articulation.Problem} {
+    if m.points.len()==0 {return}
+    let id=parts.len()
+    if id>=order.len() { fail problem("reuse","supply a finish for every occupied material slot") }
+    let a=p.reuse[order[id]]
+    parts.push(m.finish(a.name,a.roughness,a.metallic)?)
+}
+
+pub fn build(p:compose.Profile,text:str) -> Vec<u8>
+    fails {action.Problem,articulation.Problem,skinclip.Problem} {
+    let rest=action.rest(p.bones)?
+    let n=p.reuse.len()
+    if n==0 {fail problem("reuse","declare at least one output material")}
+    let order=Vec.filled(n,n)
+    for i in 0u64..n {
+        let id=p.reuse[i].surface
+        if id>=n || order[id]!=n {fail problem("reuse[$i]","choose each surface exactly once")}
+        order[id]=i
+    }
+    let parts:Vec<skinclip.Surface>=[]
+    let g=Group{}
+    let line=0u64
+    for item in std.text.lines(text) {
+        line+=1
+        if item.len()==0 {continue}
+        let op=try {std.json.decode<Op>(item)?} catch {bad=>{
+            fail problem("line $line",bad.format_in(item))
+        }}
+        let end=try {g.apply(op,p)?} catch {e=>{
+            fail problem("line $line.${e.at}",e.message)
+        }}
+        if end {
+            if g.face.points.len()==0 {fail problem("line $line","empty group")}
+            emit(g.face,p,order,mut parts)?
+            emit(g.stem,p,order,mut parts)?
+            emit(g.edge,p,order,mut parts)?
+            g=Group{}
+        }
+    }
+    if g.face.points.len()!=0 {fail problem("end","end the last group explicitly")}
+    if parts.len()!=n {fail problem("reuse","supply one output surface per material")}
+    let clock=action.Clock{frames:1,fps:1,rate:48000}
+    compose.record(p.names,p.bones,parts,clock,[rest.clone(),rest])?
+}
