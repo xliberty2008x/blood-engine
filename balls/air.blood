@@ -149,7 +149,7 @@ priv fn air_time(arc: PairArc, limit: f64) -> f64 fails { Problem } {
 priv fn air_boundary(s: Shot, f: Flight, id: u64, bounds: [f64; 4], ms: [Mouth], mut next: Boundary) fails { Problem } {
     let r = s.pair.radius
     let top = nose(s)
-    let inset = std.f64.sqrt((r - s.cushion.height) * (r + s.cushion.height))
+    let inset = nose_reach(s.cushion)
     for rail in 0u64..4 {
         let axis = rail / 2 * 2
         let sign = if rail % 2 == 0 { 1.0f64 } else { -1.0 }

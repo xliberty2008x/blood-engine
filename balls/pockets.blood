@@ -117,6 +117,11 @@ priv fn jaw_normal(j: Jaw, x: f64, z: f64) -> [f64; 2] {
     [dx-at*j.along[0], dz-at*j.along[1]]
 }
 
+// Horizontal section of the ball at the common rail and jaw nose height.
+priv fn nose_reach(c: Cushion) -> f64 {
+    std.f64.sqrt((c.radius - c.height) * (c.radius + c.height))
+}
+
 priv fn check_start(s: Shot, ms: [Mouth], bounds: [f64; 4], b: [f64; 9], i: u64) fails { Problem } {
     for rail in 0u64..4 {
         let axis = rail/2*2
@@ -133,18 +138,18 @@ priv fn check_start(s: Shot, ms: [Mouth], bounds: [f64; 4], b: [f64; 9], i: u64)
         }
         for j in m.jaws {
             let n = jaw_normal(j, b[0], b[2])
-            if pair_length(n[0], n[1]) < s.pair.radius - CONTACT_GAP {
-                fail Problem { code: "jaw", at: "centers[$i]", message: "Відсунь кулю від губки лузи щонайменше на радіус." }
+            if pair_length(n[0], n[1]) < nose_reach(s.cushion) - CONTACT_GAP {
+                fail Problem { code: "jaw", at: "centers[$i]", message: "Відсунь центр кулі від губки з урахуванням висоти носика." }
             }
         }
     }
 }
 
 // A moving centre meets a finite jaw either on its offset line or on
-// an endpoint circle. A fixed point and the ball have contact distance R,
-// so reuse the quartic root finder with two radii R/2, without an impulse.
+// an endpoint circle. A fixed point and the ball have contact distance r,
+// so reuse the quartic root finder with two radii r/2, without an impulse.
 priv fn jaw_time(s: Shot, f: Flight, j: Jaw, limit: f64) -> f64 fails { Problem } {
-    let r = s.pair.radius
+    let r = nose_reach(s.cushion)
     for k in 0u64..2 {
         let span = (std.f64.abs(f.state[2*k+3]) + 0.5*std.f64.abs(f.acc[2*k])*limit)*limit
         if std.f64.abs(f.state[2*k]-j.tip[k]) > span+j.length+r+CONTACT_GAP { return std.f64.INFINITY }
@@ -165,6 +170,15 @@ priv fn jaw_time(s: Shot, f: Flight, j: Jaw, limit: f64) -> f64 fails { Problem 
     for end in [0.0f64, j.length] {
         let fixed = flight(s, [j.tip[0]+end*j.along[0], f.state[1], j.tip[1]+end*j.along[1],
                                0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        // Rolling flush along a rail only grazes its tip. A double root
+        // rounded into two crossings must not trigger a separation impulse.
+        let clear = false
+        for k in [0u64, 2] {
+            if f.state[k+3] != 0.0 || f.acc[k] != 0.0 { continue }
+            let scale = std.f64.abs(f.state[k])+std.f64.abs(fixed.state[k])+r
+            if std.f64.abs(f.state[k]-fixed.state[k]) >= r - 4.0*std.f64.EPSILON*scale { clear = true }
+        }
+        if clear { continue }
         if contact(pair, f, fixed, std.num.min(limit, best))? is .Some(hit) {
             best = hit
         }
