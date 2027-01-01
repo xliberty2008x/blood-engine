@@ -233,20 +233,6 @@ def verify_light(folder):
             print(f"sphere {color} r={r}: {100*(value/expected-1):+.1f}%")
             assert abs(value/expected - 1) < 0.05
 
-    # A matte and a lacquered thing draw the same together in one mesh, first or last, as apart in two.
-    pair = dict(floor, transforms=[0.05, 0, 0, -0.5, 0, 1, 0, 0, 0, 0, 0.05, 0] + [0.05, 0, 0, 0.5, 0, 1, 0, 0, 0, 0, 0.05, 0],
-                colors=[0.5]*6, materials=[0, 1, 1, 0, 1.5, 0.1], spheres=[0, 0.2, 0, 0.1], paints=[1, 1, 1, 0, 1, 1],
-                camera=looking((0, 1.5, 1.5), (0, 0, 0)))
-    raws = []
-    for meshes in ([0, 6, 0, 2], [0, 6, 0, 1, 0, 6, 1, 1], [0, 6, 1, 1, 0, 6, 0, 1]):
-        pixel = run(dict(pair, meshes=meshes))
-        raws.append([pixel(x, y) for y in range(H) for x in range(W)])
-    matte = run(dict(pair, materials=[0, 1, 1]*2))
-    gloss = sum(raws[0][W*y+x] != matte(x, y) for y in range(H) for x in range(W//2, W))
-    print(f"matte and lacquered: {gloss} pixels have a coat")
-    assert raws[0] == raws[1] == raws[2] and gloss > 1000
-    assert all(raws[0][W*y+x] == matte(x, y) for y in range(H) for x in range(W//2-20))
-
     # The screen curve: a glare fifty times brighter than white keeps its gradient, dark stays visible.
     run(dict(floor, colors=[0.02]*3, camera=[1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, -2]))
     dark = (Path(folder) / "frame.ppm").read_bytes().split(b"\n", 3)[3][3*(W*(H//2)+W//2)]

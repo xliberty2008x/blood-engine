@@ -6,10 +6,6 @@
 // A rod stands among the boxes as its two ends, each with a radius as the last number. A box has zeros there.
 fn boxes_after(spheres: u32) -> u32 { return (arrayLength(&blockers) - 3u * spheres) / 4u; }
 
-// A program for a scene without rods, or without anything that shades, sets these to false.
-override RODS: bool = true;
-override SHADOWS: bool = true;
-
 const NEAR = 8; // blockers that can shade one point at once
 
 // Integral of (a + b x) / (x x + r r)^2 from u to w, the light of a part of a strip on a tilted surface.
@@ -232,7 +228,7 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
     let two = blockers[2u * i - spheres + 1u];
     var c = one.xyz - p;
     var half = two.xyz;
-    if (RODS && one.w > 0.0) {
+    if (one.w > 0.0) {
       // The box around the rod is enough to choose what is near.
       half = 0.5 * abs(two.xyz - one.xyz) + max(two.w, one.w);
       c = 0.5 * (two.xyz + one.xyz) - p;
@@ -265,7 +261,7 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
         let k = spheres + 2u * (i - spheres);
         let one = blockers[k];
         let two = blockers[k + 1u];
-        if (RODS && one.w > 0.0) { cut = rod_cut(one - vec4f(p, 0.0), two - vec4f(p, 0.0), h, z, step, vec2f(start, to)); }
+        if (one.w > 0.0) { cut = rod_cut(one - vec4f(p, 0.0), two - vec4f(p, 0.0), h, z, step, vec2f(start, to)); }
         else { cut = box_cut(one.xyz - p, two.xyz, h, z, step); }
       }
       cut.start = max(cut.start, start);
@@ -309,7 +305,7 @@ fn glare_seen(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, roughness: f32, spheres:
 fn lit_past(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, albedo: vec3f, surface: vec3f, spheres: u32, strips: u32, least: f32) -> vec3f {
   let light = lit(lamp, p, n, v, albedo, surface);
   var seen = vec2f(1.0);
-  if (SHADOWS && max(light.matte.r, max(light.matte.g, light.matte.b)) > least) { seen.x = lamp_seen(lamp, p, n, spheres, strips); }
-  if (COAT && SHADOWS && light.glare > least) { seen.y = glare_seen(lamp, p, n, v, surface.z, spheres); }
+  if (max(light.matte.r, max(light.matte.g, light.matte.b)) > least) { seen.x = lamp_seen(lamp, p, n, spheres, strips); }
+  if (light.glare > least) { seen.y = glare_seen(lamp, p, n, v, surface.z, spheres); }
   return light.matte * seen.x + light.glare * seen.y;
 }
