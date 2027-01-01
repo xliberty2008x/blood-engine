@@ -159,8 +159,7 @@ priv fn status(code: str) -> i32 {
 }
 
 /// Many numbers at once, for a page or a game: README.md has the layout. A refusal leaves `out` as it was.
-@export("glide_sample")
-pub fn ffi_sample(starts: [f64], legs: [f64], t: f64, mut out: [f64]) -> i32 {
+pub fn table(starts: [f64], legs: [f64], t: f64, mut out: [f64]) -> i32 {
     if starts.len() % 3 != 0 || legs.len() % 7 != 0 || out.len() != starts.len() { return -1 }
     let many = starts.len() / 3
     let ways: Vec<Vec<Leg>> = []
@@ -190,3 +189,6 @@ pub fn ffi_sample(starts: [f64], legs: [f64], t: f64, mut out: [f64]) -> i32 {
     }
     1
 }
+
+@export("glide_sample")
+pub fn ffi_sample(starts: [f64], legs: [f64], t: f64, mut out: [f64]) -> i32 { table(starts, legs, t, mut out) }
