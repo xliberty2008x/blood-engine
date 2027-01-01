@@ -1,0 +1,134 @@
+namespace press
+
+priv fn unit_case(low: f32) -> Profile {
+    let trs: Vec<f32> = []
+    for y in [0.25f32,low,low,0.25] {
+        trs.append_copy([0.0f32,y,0.0, 0.0,0.0,0.0,1.0, 1.0,1.0,1.0])
+    }
+    let track = Track { parents:[-1], inverse:[1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0],
+        ticks:[20,101,115,299],trs }
+    Profile { pts:[20,49,101,115,234,299], end:340, hz:1000, rate:11025, track,joint:0,
+        cols:3,rows:3,width:0.18,length:0.14,pins:[0,1,2,3,5,6,7,8],roots:[4],
+        fiber:0.08,thickness:0.004,side:15,pitch:0.04,layer:0.05,radius:0.055,yield_rate:3.0,slope:28.0 }
+}
+
+test "опускання, натиск, слід, відрив і точний стереовідлік після паузи" {
+    let p = unit_case(0.105)
+    let (base,state) = prepare(p)?
+    assert base.sag>0.0 && base.edges[2]==894
+    // У середині руху між 20 і 101 видимий шарнір має висоту за лінійною інтерполяцією.
+    let (_,world) = pose(p.track,49,base.skin)?
+    assert std.f32.abs(world[7]-(0.25-0.145*29.0/81.0)) < 1.0e-6
+    let events: Vec<Sample> = []
+    let saved = ""
+    let sizes: Vec<Vec<u8>> = []
+    for i in 0u64..p.pts.len() {
+        if i==3 { saved = std.json.encode(state) }
+        let (after,frame) = step(p,base,state)?
+        let d = frame.data
+        assert d.onset==(i==2) && d.contact==(i==2 || i==3)
+        assert d.tick==p.pts[i] && d.length_error<0.000001
+        assert d.tip_gap>=0.0 && std.f64.abs(d.height_sum-11.25)<0.00001
+        if i==2 { assert d.compression>0.0 && d.lift>0.0 && d.tip_gap<0.00001 }
+        if i>=2 { assert d.imprint>0.0 } else { assert d.imprint==0.0 }
+        sizes.push(frame.glb.clone())
+        events.push(d.clone())
+        state = after
+    }
+    let reset = std.json.decode<State>(saved)?
+    for j in 3u64..p.pts.len() {
+        let (next,row) = step(p,base,reset)?
+        assert row.glb.len()==sizes[j].len()
+        for v in 0u64..row.glb.len() { assert row.glb[v]==sizes[j][v] }
+        assert std.json.encode(row.data)==std.json.encode(events[j])
+        reset = next
+    }
+    let audio = impulses(events,0,base.edges[6])?
+    let left = impulses(events,0,894)?
+    let right = impulses(events,894,base.edges[6])?
+    assert audio.len()==7056 && left.len()+right.len()==audio.len()
+    for i in 0u64..audio.len() {
+        let sample = if i<left.len() { left[i] } else { right[i-left.len()] }
+        assert sample.to_bits()==audio[i].to_bits()
+        if i==1788 { assert sample==0.25 } else if i==1789 { assert sample==0.125 } else { assert sample==0.0 }
+    }
+}
+
+test "над шаром немає сліду, деформації від контакту та події" {
+    let p = unit_case(0.22)
+    let (base,state) = prepare(p)?
+    for i in 0u64..p.pts.len() {
+        let (next,row) = step(p,base,state)?
+        assert !row.data.contact && !row.data.onset && row.data.imprint==0.0 && row.data.lift==0.0
+        for v in impulses([row.data],base.edges[i],base.edges[i+1])? { assert v==0.0 }
+        state = next
+    }
+}
+
+test "зламана прив’язка, зворотний час та підміна розміру стану" {
+    let p = unit_case(0.12)
+    let (base,state) = prepare(p)?
+    state.height.push(1.0)
+    try { let _ = step(p,base,state)?; assert false } catch { e => assert e.code=="state" }
+    p.roots[0] = 9
+    try { let _ = prepare(p)?; assert false } catch { e => assert e.code=="root" }
+    p.roots[0] = 4
+    p.pts[1] = 19
+    try { let _ = prepare(p)?; assert false } catch { e => assert e.code=="order" }
+}
+
+test "порожній блок передає акцент через межу стану" {
+    let p = unit_case(0.105)
+    p.rate = 5
+    let (base,state) = prepare(p)?
+    let out: Vec<Sample> = []
+    for i in 0u64..p.pts.len() {
+        let (after,frame) = step(p,base,state)?
+        state = std.json.decode<State>(std.json.encode(after))?
+        if i==2 {
+            assert frame.data.onset && frame.data.emitted==0 && state.pending==1
+            assert base.edges[i]==base.edges[i+1]
+        }
+        out.push(frame.data.clone())
+    }
+    let pcm = impulses(out,0,base.edges[p.pts.len()])?
+    assert pcm.len()==4 && pcm[0]==0.0 && pcm[1]==0.0
+    assert pcm[2]==0.25 && pcm[3]==0.125 && state.pending==0
+}
+
+test "опора і накладка використовують ту саму позу з оберненою прив’язкою" {
+    let p = unit_case(0.12)
+    p.track.inverse[3] = 0.03125
+    p.track.inverse[7] = 0.015625
+    let (base,_) = prepare(p)?
+    let (vertices,m) = pose(p.track,20,base.skin)?
+    assert m[3]==0.03125 && m[7]==0.265625
+    assert vertices[0]==base.skin[0]+m[3] && vertices[1]==base.skin[1]+m[7]
+}
+
+test "товщина змінює зазор і стан з іншого профілю відхиляється" {
+    let p = unit_case(0.12)
+    let (base,state) = prepare(p)?
+    let bed = collide.build(base.grid,base.cells)?
+    let root = core.v3(0.0,0.109,0.0)
+    let down = core.v3(0.0,-1.0,0.0)
+    let (mid,end,d) = bend(bed,0.25,root,down,0.04,p.thickness)?
+    assert mid.y>=0.054 && end.y>=0.054 && d>=0.0 && d<0.00001
+    assert end.y-0.054 < 0.00001
+    p.thickness = 0.005
+    let (other,_) = prepare(p)?
+    try { let _ = step(p,other,state)?; assert false } catch { e => assert e.code=="state" }
+    try { let _ = step(p,base,state)?; assert false } catch { e => assert e.code=="state" }
+}
+
+test "гребінь під серединою ланки враховується навіть при вільних кінцях" {
+    let p = unit_case(0.12)
+    let (base,_) = prepare(p)?
+    let grid = base.grid.clone()
+    grid[(7*15+7)*3+1] = 0.080
+    let bed = collide.build(grid,base.cells)?
+    let a = core.v3(-0.04,0.082,0.0)
+    let b = core.v3(0.04,0.082,0.0)
+    assert distance(bed,a)?>0.004 && distance(bed,b)?>0.004
+    assert gap(bed,0.25,a,b,0.004)?<0.0
+}

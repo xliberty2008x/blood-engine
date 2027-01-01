@@ -1,0 +1,130 @@
+namespace press
+
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+fn problem(code: str, at: str, message: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Track {
+    pub parents: Vec<i32>
+    pub inverse: Vec<f32>
+    pub ticks: Vec<u64>
+    pub trs: Vec<f32>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Profile {
+    pub pts: Vec<u64>
+    pub end: u64
+    pub hz: u32
+    pub rate: u32
+    pub track: Track
+    pub joint: u32
+    pub cols: u32
+    pub rows: u32
+    pub width: f32
+    pub length: f32
+    pub pins: Vec<u32>
+    pub roots: Vec<u32>
+    pub fiber: f32
+    pub thickness: f32
+    pub side: u32
+    pub pitch: f32
+    pub layer: f32
+    pub radius: f32
+    pub yield_rate: f32
+    pub slope: f32
+    pub response: f32 = 0.2
+    pub rounding: f32 = 0.05
+    pub limit: f32 = 0.08
+}
+
+pub struct Setup {
+    pub profile: str
+    pub edges: Vec<u64>
+    pub skin: Vec<f32>
+    pub faces: Vec<u32>
+    pub grid: Vec<f32>
+    pub cells: Vec<u32>
+    pub sag: f32
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct State {
+    pub next: u64 = 0
+    pub touching: bool = false
+    pub pending: u64 = 0
+    pub height: Vec<f32>
+    pub profile: str
+}
+
+pub fn prepare(p: Profile) -> (Setup, State) fails { Problem } {
+    let edges = Vec.filled(p.pts.len()+1,0u64)
+    let origin = if p.pts.len()>0 { p.pts[0] } else { 0u64 }
+    try { cadence.edges(p.pts,p.end,origin,p.hz,p.rate,mut edges)? }
+    catch { e => fail problem(e.code,e.at,e.message) }
+    if !rig.ordered(p.track.ticks) || p.joint.to_u64() >= p.track.parents.len() ||
+        p.track.trs.len() != 10*p.track.parents.len()*p.track.ticks.len() ||
+        p.track.inverse.len() != 12*p.track.parents.len() {
+        fail problem("track","track","узгодь скелет і локальні ключі на зростаючих мітках")
+    }
+    for x in [p.pitch,p.radius,p.layer,p.fiber,p.thickness,p.yield_rate] {
+        if !std.f32.is_finite(x) || x <= 0.0 { fail problem("scale","profile","задай скінченні додатні розміри та швидкість") }
+    }
+    for x in [p.response,p.rounding,p.limit] {
+        if !std.f32.is_finite(x) || x<0.0 { fail problem("response","profile","задай невід’ємні коефіцієнти відгуку") }
+    }
+    let n = p.cols.to_u64()*p.rows.to_u64()
+    let side = p.side.to_u64()
+    if side < 2 || side*side > 4294967296u64 || n > 4294967296u64 || p.roots.len()==0 || p.roots.len()>n {
+        fail problem("layout","profile","перевір розмір шару та перелік коренів")
+    }
+    for i in 0u64..p.roots.len() {
+        let duplicate = false
+        for j in 0u64..i { if p.roots[j]==p.roots[i] { duplicate = true } }
+        if p.roots[i].to_u64()>=n || duplicate {
+            fail problem("root","roots[$i]","вибери іншу наявну вершину сітки")
+        }
+    }
+    // Форма спокою один раз. Рух і поправка до дотику застосовуються у кожній позі.
+    let pad = try { cloth.drape(cloth.Grid { cols:p.cols, rows:p.rows, width:p.width, length:p.length, height:0.0 },
+        .Pins(p.pins.clone()), cloth.Motion { dt:1.0/120.0, steps:60 })? }
+    catch { e => fail problem(e.code,e.at,e.hint) }
+    let span = (side-1).to_f32()*p.pitch
+    let bed = try { cloth.drape(cloth.Grid { cols:p.side, rows:p.side, width:span, length:span, height:p.layer },
+        .Pins([0]),cloth.Motion { dt:1.0/120.0, steps:0 })? }
+    catch { e => fail problem(e.code,e.at,e.hint) }
+    let rest = part("pad",pad.positions,pad.indices)?
+    let skin = Vec.filled(n*14,0.0f32)
+    let sag = 0.0f32
+    for i in 0u64..n {
+        for k in 0u64..3u64 { skin[i*14+k] = pad.positions[i*3+k] }
+        sag = std.num.max(sag,-skin[i*14+1])
+        for k in 0u64..3u64 { skin[14*i+3+k] = rest.normals[3*i+k] }
+        skin[i*14+6] = 1.0
+        skin[i*14+10] = p.joint.to_f32()
+    }
+    let key = std.json.encode(p)
+    let setup = Setup { profile:key.clone(), edges, skin, faces:pad.indices.clone(), grid:bed.positions.clone(), cells:bed.indices.clone(), sag }
+    (setup,State { profile:key, height:Vec.filled(side*side,p.layer) })
+}
+
+/// Повертає деформовані вершини та матриці для сіток у тих самих вихідних координатах.
+/// Мітки відтворення, ключів та межі аудіо використовують спільний початок.
+pub fn pose(track: Track, tick: u64, skin: [f32]) -> (Vec<f32>,Vec<f32>) fails { Problem } {
+    let k = [0u64;2]
+    let t = [0.0f32]
+    let world = Vec.filled(track.parents.len()*12,0.0f32)
+    let palette = Vec.filled(world.len(),0.0f32)
+    let data = Vec.filled(skin.len()/14*6,0.0f32)
+    if !rig.ordered(track.ticks) || rig.cursor(track.ticks,tick,mut k,mut t)!=1 ||
+        rig.pose(track.parents,track.inverse,track.trs,k[0],k[1],t[0],mut world,mut palette)!=1 ||
+        rig.skin(skin,palette,mut data)!=1 {
+        fail problem("pose","track","перевір порядок батьків, прив’язки, ключі та ваги вершин")
+    }
+    (data,palette)
+}
