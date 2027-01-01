@@ -37,6 +37,7 @@
 - 2027-01-01 · feat · [Пружний відгук](loadlag/README.md) під змінним навантаженням для відкритого руху та усталеного циклу. [Задача №206](https://github.com/xliberty2008x/blood-engine/issues/206).
 - 2027-01-01 · feat · [Поперечне розширення](bulk/README.md) гнучкої смуги залежно від стискання та свободи ковзання. [Задача №234](https://github.com/xliberty2008x/blood-engine/issues/234).
 
+- 2027-01-01 · feat · [Заокруглення краю](rimarc/README.md) лишає середину перерізу плоскою і плавно загинає обидва краї. [Задача №240](https://github.com/xliberty2008x/blood-engine/issues/240).
 - 2026-12-31 · fix · Кулі, що торкаються точно, розходяться після ковзного удару за кілька подій, а не зустрічаються в ту саму мить без кінця. Задача [#18](https://github.com/xliberty2008x/blood-engine/issues/18)
 - 2026-12-31 · feat · [Зісковзування наклейки](balls/cue.md#зісковзування-наклейки): за конусом тертя куля йде вбік і слабше. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
 - 2026-12-31 · feat · [Удар одним викликом](balls/web.md) для WebAssembly і C: масиви того, хто викликає, без окремого формату. [Задача №30](https://github.com/xliberty2008x/blood-engine/issues/30).
