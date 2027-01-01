@@ -90,11 +90,10 @@ pub fn Fall.flake(f: Fall, i: u32, t: f64) -> Flake {
     Flake { at: [x, f.high[1] - part * tall, z], size, seen: ease(part / 0.12) * ease((1.0 - part) / 0.12) }
 }
 
-/// For C and the browser. `fall`: low xyz, high xyz, wind x z, speed, spread, sway, period, seed.
+/// The same for many flakes, in rows of numbers. `fall`: low xyz, high xyz, wind x z, speed, spread, sway, period, seed.
 /// `out` takes five numbers a flake: x, y, z, size, seen. 1 means success, and after any other code
 /// `out` is as it was.
-@export("flurry_sample")
-pub fn flurry_sample(fall: [f64], t: f64, mut out: [f32]) -> i32 {
+pub fn rows(fall: [f64], t: f64, mut out: [f32]) -> i32 {
     if fall.len() != 13 || out.len() % 5 != 0 || out.len() / 5 > 1000000 { return -1 }
     if !(fall[12] >= 0.0 && fall[12] <= 4294967295.0) { return -2 }
     let f = Fall {
@@ -110,3 +109,7 @@ pub fn flurry_sample(fall: [f64], t: f64, mut out: [f32]) -> i32 {
     }
     1
 }
+
+/// `rows` for C and the browser.
+@export("flurry_sample")
+pub fn ffi_flurry_sample(fall: [f64], t: f64, mut out: [f32]) -> i32 { rows(fall, t, mut out) }

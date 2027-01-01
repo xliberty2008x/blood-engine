@@ -20,7 +20,7 @@ let flake = fall.flake(17, t)   // at, size, seen
 int32_t flurry_sample(const double *fall, size_t n, double t, float *out, size_t m);
 ```
 
-`fall` це 13 чисел: `low` xyz, `high` xyz, `wind` x і z, `speed`, `spread`, `sway`, `period`, `seed`. `out` бере по п’ять чисел на сніжинку: x, y, z, `size`, `seen`. Скільки місця, стільки й сніжинок, до мільйона.
+Інший пакет Blood кличе те саме як `flurry.rows(fall, t, mut out)`. `fall` це 13 чисел: `low` xyz, `high` xyz, `wind` x і z, `speed`, `spread`, `sway`, `period`, `seed`. `out` бере по п’ять чисел на сніжинку: x, y, z, `size`, `seen`. Скільки місця, стільки й сніжинок, до мільйона.
 
 1 означає успіх. Після помилки `out` лишається, як був: −1 не та довжина буфера, −2 число поза межами. Яке саме, у Blood каже `Fall.check`: `number`, `box`, `speed`, `spread`, `sway`, `time`.
 
