@@ -1,0 +1,137 @@
+/// Snow in the scene, and what the feet do to it.
+namespace engine
+
+/// A block of 20 x 20 cm that goes a metre to the right in two seconds, its sole at the ground.
+priv const SLED: str = r##""objects":[{"id":"block","shape":{"kind":"box","size":[0.2,0.1,0.2]},"at":[-0.5,0.05,0],"material":"wood"}],
+"moves":[{"id":"block","keys":[{"t":0,"at":[-0.5,0.05,0]},{"t":2,"at":[0.5,0.05,0]}]}]"##
+/// The same block, standing in the middle and turning on its place.
+priv const SPIN: str = r##""objects":[{"id":"block","shape":{"kind":"box","size":[0.2,0.1,0.2]},"at":[0,0.05,0],"material":"wood"}],
+"moves":[{"id":"block","keys":[{"t":0,"turn":[0,0,0]},{"t":2,"turn":[0,90,0]}]}]"##
+priv const LEVEL: str = r##""snow":[{"id":"ground","material":"white","depth":0.05,"size":[3,2],"cell_mm":20,"far":30,"swell":0,"crumbs":0}]"##
+
+priv fn snowy(rows: str, dir: str = ".") -> (World, Report) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let text = r##"{"format":"blood.scene/1","name":"s","cameras":[{"id":"c","eye":[0,0.4,2],"target":[0,0.2,0]}],"render":{"width":64,"height":64,"samples":4},
+"materials":[{"id":"white","color":"#ffffff"},{"id":"wood","color":"#806040"},{"id":"lamp","glow":2}],ROWS}"##.replace("ROWS", rows)
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(text, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: r.findings[0].message.clone() } }
+    d.check(mut r)
+    let w = if r.ok { World.load(d, dir, 256, mut r)? } else { World {} }
+    if r.ok { w.snow_in(d, mut r) }
+    (w, r)
+}
+
+/// How high the snow is at the corner nearest to x, z.
+priv fn World.snow_height(w: World, x: f32, z: f32) -> f32 {
+    let (best, y) = (1.0e9f32, 0.0f32)
+    for p in w.parts[w.parts.len() - 1].mesh.positions {
+        let d = (p.x - x) * (p.x - x) + (p.z - z) * (p.z - z)
+        if d < best { best = d; y = p.y }
+    }
+    y
+}
+
+test "snow: a foot goes down to its sole, the rim rises and the rest stays" {
+    provide { std.sys.Host } {
+        let (w, r) = snowy("$LEVEL,$SPIN")?
+        assert r.ok
+        assert std.f32.abs(w.snow_height(0.0, 0.0)) < 0.0001
+        assert std.f32.abs(w.snow_height(0.06, -0.06)) < 0.0001
+        assert w.snow_height(0.12, 0.0) > 0.005
+        assert std.f32.abs(w.snow_height(-1.0, 0.0) - 0.05) < 0.0001
+        assert std.f32.abs(w.snow_height(20.0, 20.0) - 0.05) < 0.0001
+        let top = 0.0f32
+        for p in w.parts[w.parts.len() - 1].mesh.positions { top = std.num.max(top, p.y); assert p.y > -0.021 }
+        assert top > 0.051 && top < 0.1
+    }
+}
+
+test "snow: a walk leaves its track behind and nothing ahead, whatever was asked before" {
+    provide { std.sys.Host } {
+        let (w, r) = snowy("$LEVEL,$SLED")?
+        assert r.ok
+        w.pose(1.0)
+        assert w.snow_height(-0.5, 0.0) < 0.001 && w.snow_height(-0.25, 0.0) < 0.001 && w.snow_height(0.0, 0.0) < 0.001
+        assert std.f32.abs(w.snow_height(0.4, 0.0) - 0.05) < 0.0001
+        let half: Vec<f32> = Vec.from_fn(w.parts[w.parts.len() - 1].mesh.positions.len(), |i| w.parts[w.parts.len() - 1].mesh.positions[i].y)
+        w.pose(2.0)
+        assert w.snow_height(0.5, 0.0) < 0.001
+        w.pose(0.3)
+        w.pose(1.0)
+        let (other, _) = snowy("$LEVEL,$SLED")?
+        other.pose(1.0)
+        for i in 0..half.len() {
+            assert w.parts[w.parts.len() - 1].mesh.positions[i].y == half[i]
+            assert other.parts[other.parts.len() - 1].mesh.positions[i].y == half[i]
+        }
+    }
+}
+
+test "snow: what only turns leaves the marks of its corners" {
+    provide { std.sys.Host } {
+        let (w, _) = snowy("$LEVEL,$SPIN")?
+        // Turned by 90 degrees the block covers what it covered at first, but its corners went round on the way.
+        assert w.snow_height(0.12, 0.0) > 0.03
+        w.pose(2.0)
+        assert w.snow_height(0.12, 0.0) < 0.01
+    }
+}
+
+test "snow: a character leaves the tracks of its clip where its feet were" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("snow")?
+        defer std.test.TempDir.close_quiet(move dir)
+        std.sys.Fs.write(std.path.join(dir.path(), "p.glb"), puppet())?
+        let (w, r) = snowy(r##""snow":[{"id":"ground","material":"white","depth":0.02,"size":[1,1.6],"cell_mm":5,"far":0,"swell":0,"crumbs":0}],
+"models":[{"id":"pup","glb":"p.glb","play":[{"clip":"walk","loop":false}]}],"bind":[{"nodes":"pup/*","material":"wood"}]"##, dir.path())?
+        assert r.ok
+        w.pose(0.8)
+        // Its feet go 20 cm to and fro under it. One shoe covers 2 cm, and both of them no more than 4.
+        let rows = 0u64
+        for p in w.parts[w.parts.len() - 1].mesh.positions { if p.y < 0.005 && std.f32.abs(p.x - 0.03) < 0.001 { rows += 1 } }
+        assert rows > 12
+    }
+}
+
+test "snow: it is one surface with no step between the fine middle and the rest" {
+    provide { std.sys.Host } {
+        let (w, r) = snowy(r##""snow":[{"id":"ground","material":"white","y":1,"at":[4,-3],"size":[2,2],"cell_mm":20,"far":50,"trodden":0.5}]"##)?
+        assert r.ok
+        let m = w.parts[w.parts.len() - 1].mesh
+        let box = Bounds.of(m.positions)
+        assert box.center().x > 3.9 && box.center().x < 4.1 && box.size().x > 100.0
+        for t in 0..m.indices.len() / 3 {
+            let (a, b, c) = (m.positions[m.indices[3 * t].to_u64()], m.positions[m.indices[3 * t + 1].to_u64()], m.positions[m.indices[3 * t + 2].to_u64()])
+            // It looks up, and no wall stands steeper than snow can.
+            let n = b.sub(a).cross(c.sub(a)).unit()
+            assert n.y > 0.2
+            assert a.y > 1.0 && a.y < 1.2
+        }
+    }
+}
+
+test "snow: trodden snow is darker than fresh snow, and both have the colour of the material" {
+    provide { std.sys.Host } {
+        let (w, _) = snowy("$LEVEL,$SPIN")?
+        let p = w.parts[w.parts.len() - 1]
+        assert p.color.len() == p.mesh.positions.len()
+        for i in 0..p.color.len() {
+            let v = p.mesh.positions[i]
+            if std.f32.abs(v.x) < 0.05 && std.f32.abs(v.z) < 0.05 { assert p.color[i].y < 0.99 }
+            if v.x < -0.5 { assert std.f32.abs(p.color[i].y - 1.0) < 0.0001 }
+        }
+    }
+}
+
+test "snow: a mistake in it is named" {
+    provide { std.sys.Host } {
+        for c in [
+            (r##"{"id":"a","material":"none"}"##, "unknown_material"), (r##"{"id":"a","material":"white","depth":3}"##, "out_of_range")
+            (r##"{"id":"a","material":"white","size":[3]}"##, "bad_size"), (r##"{"id":"a","material":"white","at":[1,2,3]}"##, "bad_vector")
+            (r##"{"id":"a","material":"white","size":[50,50]}"##, "too_fine"), (r##"{"id":"a","material":"white"},{"id":"a","material":"white"}"##, "duplicate_id")
+            (r##"{"id":"a","material":"lamp"}"##, "snow_look")
+        ] {
+            let (_, r) = snowy("\"snow\":[${c.0}]")?
+            assert !r.ok && r.has(c.1)
+        }
+    }
+}

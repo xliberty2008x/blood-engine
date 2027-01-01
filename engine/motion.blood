@@ -219,6 +219,18 @@ fn Motion.stood(m: Motion, track: u64, from: f64, t: f64) -> f64 {
     t - since
 }
 
+/// Does the thing go anywhere, or stay where it is?
+fn Motion.goes(m: Motion, track: u64) -> bool {
+    for s in [m.tracks[track].at.clone(), m.tracks[track].turn.clone()] {
+        for k in 1..s.len() { if s[k].v != s[k - 1].v || s[k].on != s[k - 1].on { return true } }
+        if s.len() > 0 && s[0].on.is_some() { return true }
+    }
+    false
+}
+
+/// Does an actor move, by its own way or by a clip? Many clips carry the model along by themselves.
+fn Motion.acts(m: Motion, actor: u64) -> bool { m.actors[actor].cues.len() > 0 || m.goes(m.actors[actor].track) }
+
 pub fn Motion.track(m: Motion, id: str) -> Option<u64> {
     for i in 0..m.tracks.len() { if m.tracks[i].id == id { return .Some(i) } }
     .None
