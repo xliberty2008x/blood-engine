@@ -1,0 +1,58 @@
+namespace cloth
+
+/// A sheet of 1 cm cells, four points wide, that lies along a floor, goes up a wall and comes back into the
+/// corner between them. Its last row is at (`x`, `y`) from that corner, in metres.
+priv fn curl(x: f64, y: f64) -> Sheet {
+    let s = Sheet.flat(COTTON, (0.03, 0.12), (4, 13), (contact.vec(0.0, 0.0, 0.0), contact.vec(0.0, 0.0, 1.0), contact.vec(1.0, 0.0, 0.0)))
+    // Six cells of floor, three of wall, and three back.
+    let way: Vec<(f64, f64)> = [(-0.06, 0.0), (-0.05, 0.0), (-0.04, 0.0), (-0.03, 0.0), (-0.02, 0.0), (-0.01, 0.0), (0.0, 0.0), (0.0, 0.01), (0.0, 0.02), (0.0, 0.03), (-0.01, 0.032), (-0.012, 0.022), (x, y)]
+    for j in 0u64..13 { for i in 0u64..4 { put(mut s.x, j * 4 + i, contact.vec(way[j].0, way[j].1, at(s.x, j * 4 + i).z)) } }
+    s.folds = true
+    s
+}
+/// The ways out of what a point touches.
+priv fn Sheet.outs(s: Sheet, i: u64) -> Vec<contact.V> {
+    let out: Vec<contact.V> = []
+    for t in s.touch { if t.i == i { out.push(t.out) } }
+    out
+}
+
+test "cloth: in a corner between two folds a point touches both of them" {
+    // Wherever it is in the corner, and even with its foot on one of them past its end.
+    for (x, y) in [(-0.004f64, 0.004f64), (-0.004, 0.002), (-0.002, 0.005)] {
+        let s = curl(x, y)
+        s.meet()
+        let outs = s.outs(12 * 4 + 1)
+        let (up, aside) = (false, false)
+        for o in outs { if o.y > 0.99 { up = true }; if o.x < -0.99 { aside = true } }
+        assert up && aside
+    }
+}
+test "cloth: where a cloth is even a point touches it once" {
+    let s = curl(-0.034, 0.004)
+    s.meet()
+    let outs = s.outs(12 * 4 + 1)
+    assert outs.len() == 1
+    assert outs[0].y > 0.99
+}
+test "cloth: a point that slipped through a layer still belongs to its side" {
+    let s = curl(-0.034, 0.002)
+    s.meet()
+    for i in 0u64..4 { let k = 12 * 4 + i; let p = at(s.x, k); put(mut s.x, k, contact.vec(p.x, -0.001, p.z)) }
+    s.meet()
+    let outs = s.outs(12 * 4 + 1)
+    assert outs.len() == 1
+    assert outs[0].y > 0.99
+}
+test "cloth: a strip is as tight as its threads are together" {
+    // One thread of 1 cm that is 10 % too long is two fifths of a strip of 25 mm.
+    let s = Sheet.flat(COTTON, (0.1, 0.1), (11, 11), (contact.vec(0.0, 0.0, 0.0), contact.vec(1.0, 0.0, 0.0), contact.vec(0.0, 0.0, 1.0)))
+    for j in 6u64..11 { let p = at(s.x, j * 11 + 4); put(mut s.x, j * 11 + 4, contact.vec(p.x, p.y, p.z + 0.001)) }
+    let (stretch, place) = s.tightest()
+    assert std.f64.abs(stretch - 0.04) < 0.001
+    assert std.f64.abs(place.x + 0.01) < 0.001 && std.f64.abs(place.z - 0.005) < 0.001
+    // Threads that are farther apart than that count alone.
+    let wide = Sheet.flat(COTTON, (0.5, 0.5), (11, 11), (contact.vec(0.0, 0.0, 0.0), contact.vec(1.0, 0.0, 0.0), contact.vec(0.0, 0.0, 1.0)))
+    for j in 6u64..11 { let p = at(wide.x, j * 11 + 4); put(mut wide.x, j * 11 + 4, contact.vec(p.x, p.y, p.z + 0.005)) }
+    assert std.f64.abs(wide.tightest().0 - 0.1) < 0.002
+}

@@ -1,0 +1,727 @@
+/// One sheet of cloth and one small step of its motion.
+///
+/// The cloth is a grid of threads. A step moves the points by their speed, their weight and the
+/// stiffness against bending, and then puts right what no force can break: threads keep their length
+/// and nothing goes through anything. A whole thread is solved at once, so a sheet that hangs by its
+/// upper edge carries its lower one from the first step. Steps are short instead of thorough: half
+/// the step leaves a quarter of the error.
+namespace cloth
+
+const GRAVITY: f64 = 9.81
+/// Weight of the air that a falling cloth pushes away, kg/m³, with the drag of a flat plate.
+const AIR: f64 = 1.44
+/// How much heavier than the lightest that still holds together a point is on a tight thread.
+const STEADY: f64 = 0.75
+/// However large the cells are, a step is no longer than this, in seconds: what falls at 1 m/s meets
+/// an edge within half a millimetre.
+const QUICK: f64 = 0.0005
+/// How near two points of a thread come that have one between them, as a share of a cell: this much and
+/// as far as layers keep apart. Sharper folds would slip through themselves.
+const BLUNT: f64 = 0.5
+/// A piece of thread between two points may fold, and then they come together, up to this share of a cell.
+const SHORT: f64 = 0.5
+/// How far one side of a cell turns against the opposite one, as a share of the cell: 1 is 60 degrees.
+const TURN: f64 = 1.0
+/// Cells that are this much longer than wide are looked at between their points too.
+const LONG: f64 = 1.5
+/// Held points go to their places at this speed, in m/s.
+const PULL: f64 = 0.5
+/// What is slower than this, in m/s, would lose a twentieth of its speed to the air within a second. That is
+/// left out.
+const SLOW: f64 = 0.005
+/// Bending dies out within a few times this, in seconds: threads rub on each other.
+const RUB: f64 = 0.0045
+
+pub struct Sheet {
+    pub fabric: Fabric
+    /// Size of the pattern in metres.
+    pub width: f64
+    pub length: f64
+    /// Points across the width and along the length. They go row by row.
+    pub cols: u64
+    pub rows: u64
+    /// Where the points are and how fast they go: x, y, z of each.
+    x: Vec<f64> = []
+    v: Vec<f64> = []
+    /// Mass of each point. Without an end it stays where it is put.
+    mass: Vec<f64> = []
+    // How hard each piece of thread pushes, below 0 pulls, in newtons, and how hard each cell resists its
+    // skew, in newton metres. A step begins with the forces of the one before. The rest is room for a step.
+    weft: Vec<f64> = []
+    warp: Vec<f64> = []
+    skew: Vec<f64> = []
+    // The same for folds that are as sharp as the cells can show: seven kinds of stops, each with one for
+    // every point, in newtons.
+    stops: Vec<f64> = []
+    next: Vec<f64> = []
+    force: Vec<f64> = []
+    line: Vec<Piece> = []
+    // The bends along both threads, the twist and the skew of each cell that the threads hold on to, if
+    // they rub.
+    set_weft: Vec<f64> = []
+    set_warp: Vec<f64> = []
+    set_twist: Vec<f64> = []
+    set_skew: Vec<f64> = []
+    // What lies around each point, and where the point was when its walls were found.
+    near: Vec<contact.Near> = []
+    walls: Vec<contact.Walls> = []
+    seen: Vec<contact.V> = []
+    // The force of the walls on each point, and whether there are any.
+    hold: Vec<f64> = []
+    held: Vec<bool> = []
+    // The edges that it bends over, its own faces as they were when the beads last looked, and when
+    // they look again.
+    beads: Vec<Bead> = []
+    // Before the points of the sheet have gone this far, in metres, none of them can be at the bead, and
+    // which beads have some of the sheet near them.
+    wakes: Vec<f64> = []
+    crests: Vec<Crest> = []
+    // Beads that each bring one thread out of something, and how far the points go until that is looked at again.
+    helpers: Vec<u32> = []
+    checks: f64 = 0.0
+    flocks: Vec<Flock> = []
+    busy: Vec<u32> = []
+    // What the beads do to the threads of one direction, and which piece of thread has some of it.
+    hands: Vec<Hand> = []
+    under_weft: Vec<u32> = []
+    under_warp: Vec<u32> = []
+    loom: Loom = Loom {}
+    tree: Vec<collide.Mesh> = []
+    looks: u64 = 0
+    /// How far a point went within the last step, and within all of them, at the most.
+    quick: f64 = 0.0
+    gone: f64 = 0.0
+    /// When the next bead wakes up: as far as they have to go for that.
+    watch: f64 = 0.0
+    /// Where it lies on itself, if it is allowed to be asked, and how far its points may still go before it is looked for again.
+    folds: bool = false
+    /// The share of a cell that its layers keep apart.
+    loose: f64 = 0.7
+    touch: Vec<Touch> = []
+    slack: f64 = 0.0
+    drift: contact.V = contact.V { x: 0.0, y: 0.0, z: 0.0 }
+    /// The bands around it, and does it slip through them and along itself without rubbing?
+    bands: Vec<Band> = []
+    slick: bool = false
+    /// The points that are held, and where they go.
+    pins: Vec<Pin> = []
+    /// What brings points out of the things they are in, and is there any? That is no motion, and gives them
+    /// no speed.
+    lift: Vec<f64> = []
+    lifts: bool = false
+    /// How much of its weight the cloth has. Below 0 it floats up.
+    heavy: f64 = 1.0
+    /// How stiff the pulled threads hold a point from the sides, in N/m, and one over the mass it moves with.
+    taut: Vec<f64> = []
+    light: Vec<f64> = []
+}
+
+@inline fn at(x: [f64], i: u64) -> contact.V { contact.vec(x[3 * i], x[3 * i + 1], x[3 * i + 2]) }
+@inline fn put(mut x: Vec<f64>, i: u64, p: contact.V) { x[3 * i] = p.x; x[3 * i + 1] = p.y; x[3 * i + 2] = p.z }
+@inline fn plus(mut x: Vec<f64>, i: u64, p: contact.V) { x[3 * i] += p.x; x[3 * i + 1] += p.y; x[3 * i + 2] += p.z }
+
+/// Distance between two threads that lie side by side.
+fn Sheet.across(s: Sheet) -> f64 { s.width / (s.cols - 1).to_f64() }
+fn Sheet.along(s: Sheet) -> f64 { s.length / (s.rows - 1).to_f64() }
+
+/// A flat sheet at rest. `place` gives the middle of the pattern, the direction of its width and the
+/// direction of its length.
+fn Sheet.flat(fabric: Fabric, size: (f64, f64), points: (u64, u64), place: (contact.V, contact.V, contact.V)) -> Sheet {
+    let s = Sheet { fabric, width: size.0, length: size.1, cols: points.0, rows: points.1 }
+    let (middle, right, down) = place
+    for j in 0..s.rows {
+        for i in 0..s.cols {
+            let (a, b) = (i.to_f64() / (s.cols - 1).to_f64() - 0.5, j.to_f64() / (s.rows - 1).to_f64() - 0.5)
+            let p = middle.add(right.mul(a * s.width)).add(down.mul(b * s.length))
+            s.x.push(p.x); s.x.push(p.y); s.x.push(p.z)
+        }
+    }
+    s.weigh()
+    s
+}
+
+/// Masses by the area that each point stands for.
+fn Sheet.weigh(mut s: Sheet) {
+    let n = s.cols * s.rows
+    while s.x.len() <= 3 * n { s.x.push(0.0) }
+    let cell = s.fabric.weight * s.across() * s.along()
+    s.mass = Vec.with_capacity(n)
+    for j in 0..s.rows {
+        for i in 0..s.cols {
+            let half = (if i == 0 || i + 1 == s.cols { 0.5 } else { 1.0 }) * (if j == 0 || j + 1 == s.rows { 0.5 } else { 1.0 })
+            s.mass.push(half * cell)
+        }
+    }
+    s.v = Vec.filled(3 * n + 1, 0.0)
+    s.next = Vec.filled(3 * n + 1, 0.0)
+    s.force = Vec.filled(3 * n + 1, 0.0)
+    s.taut = Vec.filled(n, 0.0)
+    s.light = Vec.filled(n, 0.0)
+    s.hold = Vec.filled(3 * n + 1, 0.0)
+    s.lift = Vec.filled(3 * n + 1, 0.0)
+    s.held = Vec.filled(n, false)
+    s.near = Vec.filled(n, contact.NOWHERE)
+    s.walls = Vec.filled(n, contact.Walls {})
+    s.seen = Vec.filled(n, contact.vec(0.0, 0.0, 0.0))
+    s.line = Vec.filled(std.num.max(s.cols, s.rows), Piece {})
+    s.weft = Vec.filled((s.cols - 1) * s.rows, 0.0)
+    s.warp = Vec.filled(s.cols * (s.rows - 1), 0.0)
+    s.skew = Vec.filled((s.cols - 1) * (s.rows - 1), 0.0)
+    s.stops = Vec.filled(7 * n, 0.0)
+    s.under_weft = Vec.filled(s.weft.len(), 0u32)
+    s.under_warp = Vec.filled(s.warp.len(), 0u32)
+}
+
+/// How fast the smallest ripple of this grid springs back, in radians a second.
+priv fn Sheet.ripple(s: Sheet) -> f64 { 4.0 * (1.0 / (s.across() * s.across()) + 1.0 / (s.along() * s.along())) * std.f64.sqrt(s.fabric.bend / s.fabric.weight) }
+
+/// The longest step at which the stiffest ripples of this grid still die out, in bending and in skew.
+/// Skew runs along threads that slide past each other, so there the smaller side of a cell counts alone.
+fn Sheet.quickest(s: Sheet) -> f64 {
+    let slides = std.f64.sqrt(0.4 * s.fabric.weight / (s.fabric.shear * (if s.rubs() { 2.0f64 } else { 1.0f64 }))) * std.f64.min(s.across(), s.along())
+    std.f64.min(QUICK, std.f64.min(0.7 / s.ripple(), slides))
+}
+
+/// Are the cells so long that a thread would slip through between two of its points?
+fn Sheet.long(s: Sheet) -> bool { s.along() > LONG * s.across() }
+
+/// Forces of bending: three points of a thread want to lie on a line and four of a cell in a plane.
+priv fn Sheet.bend(mut s: Sheet, dt: f64) {
+    let (cols, rows) = (s.cols, s.rows)
+    let (a, b) = (s.across(), s.along())
+    // More rubbing than this would throw a small ripple back harder than it came.
+    let fast = s.ripple()
+    let rub = std.f64.min(RUB, 0.8 / (fast * fast * dt))
+    for i in 0..s.force.len() { s.force[i] = 0.0; s.next[i] = s.x[i] + rub * s.v[i] }
+    let across = s.fabric.bend * b / (a * a * a)
+    for j in 0..rows {
+        let k = if j == 0 || j + 1 == rows { across * 0.5 } else { across }
+        for i in 3 * (j * cols + 1)..3 * (j * cols + cols - 1) {
+            let f = k * (s.next[i - 3] - 2.0 * s.next[i] + s.next[i + 3])
+            s.force[i - 3] -= f
+            s.force[i] += 2.0 * f
+            s.force[i + 3] -= f
+        }
+    }
+    let along = s.fabric.bend * a / (b * b * b)
+    let w = 3 * cols
+    for j in 1..rows - 1 {
+        for i in j * w..j * w + w {
+            let col = (i - j * w) / 3
+            let k = if col == 0 || col + 1 == cols { along * 0.5 } else { along }
+            let f = k * (s.next[i - w] - 2.0 * s.next[i] + s.next[i + w])
+            s.force[i - w] -= f
+            s.force[i] += 2.0 * f
+            s.force[i + w] -= f
+        }
+    }
+    let twist = 2.0 * s.fabric.bend / (a * b)
+    for j in 0..rows - 1 {
+        for i in j * w..j * w + w - 3 {
+            let f = twist * (s.next[i] - s.next[i + 3] - s.next[i + w] + s.next[i + w + 3])
+            s.force[i] -= f
+            s.force[i + 3] += f
+            s.force[i + w] += f
+            s.force[i + w + 3] -= f
+        }
+    }
+}
+
+/// Do the threads rub on each other?
+fn Sheet.rubs(s: Sheet) -> bool { s.set_weft.len() > 0 }
+
+/// From now on the threads rub on each other: they hold the bends and the skew that are there now.
+fn Sheet.set(mut s: Sheet) {
+    let (n, w) = (3 * s.cols * s.rows, 3 * s.cols)
+    s.set_weft = Vec.filled(n + 1, 0.0)
+    s.set_warp = Vec.filled(n + 1, 0.0)
+    s.set_twist = Vec.filled(n + 1, 0.0)
+    for i in 3..n - 3 { s.set_weft[i] = s.x[i - 3] - 2.0 * s.x[i] + s.x[i + 3] }
+    for i in w..n - w { s.set_warp[i] = s.x[i - w] - 2.0 * s.x[i] + s.x[i + w] }
+    for i in 0..n - w - 3 { s.set_twist[i] = s.x[i] - s.x[i + 3] - s.x[i + w] + s.x[i + w + 3] }
+    s.set_skew = Vec.filled(s.skew.len(), 0.0)
+    for j in 0..s.rows - 1 { for i in 0..s.cols - 1 { s.set_skew[j * (s.cols - 1) + i] = s.skewed(s.x, j * s.cols + i) } }
+}
+
+/// How far a bend is from the one that the threads hold on to. Beyond `most` they slide along with it.
+@inline(always) priv fn held_bend(bend: simd<f64, 4>, mut set: Vec<f64>, i: u64, most: f64) -> simd<f64, 4> {
+    let off = bend - get(set, i)
+    let long = dot(off, off)
+    if long <= most * most { return off }
+    let left = times(off, most / std.f64.sqrt(long))
+    more(mut set, i, off - left)
+    left
+}
+
+/// Forces of the threads that rub on each other: a bend up to `keeps` stays as it is, as if the cloth were
+/// twice as stiff for it, and a larger one goes on against that.
+priv fn Sheet.keep(mut s: Sheet) {
+    let (cols, rows, a, b) = (s.cols, s.rows, s.across(), s.along())
+    let (across, along, twist) = (s.fabric.bend * b / (a * a * a), s.fabric.bend * a / (b * b * b), 2.0 * s.fabric.bend / (a * b))
+    let (most_weft, most_warp, most_twist) = (s.fabric.keeps * a * a, s.fabric.keeps * b * b, s.fabric.keeps * a * b)
+    for j in 0..rows {
+        let row = j * cols
+        let stiff = if j == 0 || j + 1 == rows { 0.5 * across } else { across }
+        let (left, here) = (get(s.x, row), get(s.x, row + 1))
+        for k in row + 1..row + cols - 1 {
+            let right = get(s.x, k + 1)
+            let f = times(held_bend(left - here - here + right, mut s.set_weft, k, most_weft), stiff)
+            more(mut s.force, k - 1, -f); more(mut s.force, k, f + f); more(mut s.force, k + 1, -f)
+            left = here
+            here = right
+        }
+        if j + 1 == rows { continue }
+        if j > 0 {
+            for k in row..row + cols {
+                let here = get(s.x, k)
+                let stiff = if k == row || k + 1 == row + cols { 0.5 * along } else { along }
+                let f = times(held_bend(get(s.x, k - cols) - here - here + get(s.x, k + cols), mut s.set_warp, k, most_warp), stiff)
+                more(mut s.force, k - cols, -f); more(mut s.force, k, f + f); more(mut s.force, k + cols, -f)
+            }
+        }
+        let side = get(s.x, row) - get(s.x, row + cols)
+        for k in row..row + cols - 1 {
+            let next = get(s.x, k + 1) - get(s.x, k + cols + 1)
+            let f = times(held_bend(side - next, mut s.set_twist, k, most_twist), twist)
+            more(mut s.force, k, -f); more(mut s.force, k + 1, f); more(mut s.force, k + cols, f); more(mut s.force, k + cols + 1, -f)
+            side = next
+        }
+    }
+}
+
+/// Forces of the threads and of the skew, as the last step left them.
+priv fn Sheet.carry(mut s: Sheet, square: f64) {
+    let (cols, rows) = (s.cols, s.rows)
+    for i in 0..s.taut.len() { s.taut[i] = 0.0 }
+    for i in 0..s.hold.len() { s.force[i] += s.hold[i] }
+    for j in 0..rows {
+        let row = j * cols
+        for i in 0..cols - 1 { s.pull(row + i, row + i + 1, s.weft[j * (cols - 1) + i]) }
+        if j + 1 < rows { for i in 0..cols { s.pull(row + i, row + cols + i, s.warp[i * (rows - 1) + j]) } }
+    }
+    // Cells are not solved together as threads are, so a force that one of them carried on would lag
+    // behind and swing up. They begin with what their skew asks for now.
+    let half = 0.5 / (s.across() * s.along())
+    let rubs = s.rubs()
+    for j in 0..rows - 1 {
+        for i in 0..cols - 1 {
+            let k = j * cols + i
+            let (p, q) = (get(s.x, k + cols + 1) - get(s.x, k), get(s.x, k + cols) - get(s.x, k + 1))
+            let (pp, qq) = (dot(p, p), dot(q, q))
+            let sum = square * half * half * (pp * (s.light[k] + s.light[k + cols + 1]) + qq * (s.light[k + 1] + s.light[k + cols]))
+            let slot = j * (cols - 1) + i
+            let (soft, off) = (s.soft(sum), (pp - qq) * half * 0.5)
+            if rubs {
+                // Threads that rub hold a skew as if they were as stiff again, up to where they slide.
+                let kept = std.num.clamp(off - s.set_skew[slot], -s.fabric.keeps_skew, s.fabric.keeps_skew)
+                s.set_skew[slot] = off - kept
+                off -= 0.5 * s.set_skew[slot]
+            }
+            s.skew[slot] = -off / soft
+            let f = half * s.skew[slot]
+            p = times(p, f)
+            q = times(q, f)
+            more(mut s.force, k, -p)
+            more(mut s.force, k + 1, q)
+            more(mut s.force, k + cols, -q)
+            more(mut s.force, k + cols + 1, p)
+            let side = std.f64.abs(f)
+            s.taut[k] += side; s.taut[k + 1] += side; s.taut[k + cols] += side; s.taut[k + cols + 1] += side
+        }
+    }
+    let n = cols * rows
+    for k in 0..n {
+        for (kind, far) in [(NEXT_ACROSS, 1u64), (OTHER_ACROSS, 2), (NEXT_ALONG, cols), (OTHER_ALONG, 2 * cols)] {
+            let f = s.stops[kind * n + k]
+            if f > 0.0 { s.pull(k, k + far, f) }
+        }
+        for (kind, far) in [(NEXT_HALFWAY, 1u64), (OTHER_HALFWAY, 2)] {
+            let f = s.stops[kind * n + k]
+            if f == 0.0 { continue }
+            let d = at(s.x, k + far).add(at(s.x, k + far + cols)).sub(at(s.x, k)).sub(at(s.x, k + cols))
+            let u = d.mul(0.5 * f / std.f64.max(d.long(), 1.0e-9))
+            plus(mut s.force, k, u.mul(-1.0)); plus(mut s.force, k + cols, u.mul(-1.0))
+            plus(mut s.force, k + far, u); plus(mut s.force, k + far + cols, u)
+        }
+        let f = s.stops[TURNED * n + k]
+        if f == 0.0 { continue }
+        let d = at(s.x, k).sub(at(s.x, k + 1)).sub(at(s.x, k + cols)).add(at(s.x, k + cols + 1))
+        let u = d.mul(f / std.f64.max(d.long(), 1.0e-9))
+        plus(mut s.force, k, u.mul(-1.0)); plus(mut s.force, k + 1, u)
+        plus(mut s.force, k + cols, u); plus(mut s.force, k + cols + 1, u.mul(-1.0))
+    }
+}
+
+/// How far one newton metre skews a cell that one alone would skew by `sum` within a step. Steps that
+/// are long for the cell make it softer, for otherwise it would swing up.
+@inline priv fn Sheet.soft(s: Sheet, sum: f64) -> f64 { std.f64.max((if s.rubs() { 0.5 } else { 1.0 }) / (s.fabric.shear * s.across() * s.along()), sum / 8.0) }
+/// How far the angle between the threads of the cell that begins at point `k` is from a right one.
+@inline fn Sheet.skewed(s: Sheet, x: [f64], k: u64) -> f64 {
+    let (p, q) = (at(x, k + s.cols + 1).sub(at(x, k)), at(x, k + s.cols).sub(at(x, k + 1)))
+    0.25 * (p.dot(p) - q.dot(q)) / (s.across() * s.along())
+}
+
+/// The piece from point `a` to `b` pushes with `f`.
+@inline priv fn Sheet.pull(mut s: Sheet, a: u64, b: u64, f: f64) {
+    let d = get(s.x, b) - get(s.x, a)
+    let far = dot(d, d)
+    if !(far > 0.0) { return }
+    let side = f / std.f64.sqrt(far)
+    let u = times(d, side)
+    more(mut s.force, a, -u)
+    more(mut s.force, b, u)
+    if side < 0.0 { s.taut[a] -= side; s.taut[b] -= side }
+}
+
+/// Which way the cloth faces at a point.
+fn Sheet.facing(s: Sheet, i: u64, j: u64) -> contact.V {
+    let n = std.simd.f64x4.to_array(s.faces(i, j))
+    contact.vec(n[0], n[1], n[2])
+}
+@inline(always) priv fn Sheet.faces(s: Sheet, i: u64, j: u64) -> simd<f64, 4> {
+    let here = j * s.cols + i
+    let (l, r) = (if i > 0 { here - 1 } else { here }, if i + 1 < s.cols { here + 1 } else { here })
+    let (u, d) = (if j > 0 { here - s.cols } else { here }, if j + 1 < s.rows { here + s.cols } else { here })
+    let n = crossed(get(s.x, d) - get(s.x, u), get(s.x, r) - get(s.x, l))
+    let far = dot(n, n)
+    if far > 0.0 { times(n, 1.0 / std.f64.sqrt(far)) } else { four(0.0, 1.0, 0.0) }
+}
+
+/// One step of `dt` seconds. `calm` is how fast all motion dies out, in 1/s, and `brake` is the share of
+/// every change of speed that is lost on top of that. What swings changes its speed all the time and
+/// what creeps to its place does not, so the first stops soon and the second is not held up.
+fn Sheet.step(mut s: Sheet, ground: contact.Shape, dt: f64, calm: f64, brake: f64) {
+    let (cols, rows) = (s.cols, s.rows)
+    let (a, b) = (s.across(), s.along())
+    let square = dt * dt
+    s.bend(dt)
+    if s.rubs() { s.keep() }
+    s.carry(square)
+    if s.looks == 0 || s.early() { s.thread(ground) }
+    s.looks -= 1
+    s.lean(dt)
+    if s.folds {
+        if s.slack <= 0.0 { s.meet(); s.slack = 0.5 * AROUND * std.f64.min(a, b) }
+        s.press()
+    }
+    for k in 0..s.bands.len() { s.bind(k, dt) }
+    let keep = std.f64.exp(-calm * dt)
+    // Nothing holds a cloth that lies free, so what calms its folds must not slow all of it down.
+    let along = if s.pins.len() == 0 && s.bands.len() == 0 { times(four(s.drift.x, s.drift.y, s.drift.z), (1.0 - keep) / dt) } else { four(0.0, 0.0, 0.0) }
+    let wind = 0.5 * AIR / s.fabric.weight * dt
+    for j in 0..rows {
+        for i in 0..cols {
+            let k = j * cols + i
+            // A tight thread swings to the sides faster than a step can follow. There a point moves as
+            // if it were heavier, but weighs the same.
+            let mass = s.mass[k]
+            let w = 1.0 / std.f64.max(mass, STEADY * square * s.taut[k])
+            s.light[k] = w
+            if w == 0.0 { lay(mut s.next, k, get(s.x, k)); lay(mut s.v, k, four(0.0, 0.0, 0.0)); continue }
+            let v = get(s.v, k) + times(get(s.force, k), w * dt) - four(0.0, s.heavy * GRAVITY * mass * w * dt, 0.0)
+            // The air hardly holds what is slow.
+            if dot(v, v) > SLOW * SLOW {
+                let n = s.faces(i, j)
+                let through = dot(v, n)
+                v = v - times(n, through - through / (1.0 + wind * std.f64.abs(through)))
+            }
+            lay(mut s.next, k, get(s.x, k) + times(times(v, keep) + along, dt))
+        }
+    }
+    for p in s.pins {
+        let way = p.to.sub(at(s.x, p.i))
+        let long = way.long()
+        put(mut s.next, p.i, if long > PULL * dt { at(s.x, p.i).add(way.mul(PULL * dt / long)) } else { p.to })
+    }
+    // A piece of thread gives way to a push like a slender column.
+    let column = std.f64.PI * std.f64.PI * s.fabric.bend
+    let weft = Thread { step: 1, n: cols, rest: a, soft: a / (s.fabric.stretch * b), most: column / (a * a) * b, square }
+    let warp = Thread { step: cols, n: rows, rest: b, soft: b / (s.fabric.stretch * a), most: column / (b * b) * a, square }
+    s.square(square)
+    for down in [false, true] {
+        s.prop(down)
+        let held: Vec<bool> = Vec.filled(if down { cols } else { rows }, false)
+        for h in s.hands { held[h.slot / (if down { rows - 1 } else { cols - 1 })] = true }
+        for l in 0..held.len() {
+            if !down && !held[l] { weft.solve(l * cols, l * (cols - 1), mut s.next, s.light, mut s.weft, mut s.line) }
+            if !down && held[l] { weft.solve_held(l * cols, l * (cols - 1), mut s.next, s.light, mut s.weft, mut s.hands, s.under_weft, mut s.loom) }
+            if down && !held[l] { warp.solve(l, l * (rows - 1), mut s.next, s.light, mut s.warp, mut s.line) }
+            if down && held[l] { warp.solve_held(l, l * (rows - 1), mut s.next, s.light, mut s.warp, mut s.hands, s.under_warp, mut s.loom) }
+        }
+        s.unprop(down)
+    }
+    s.open(square)
+    if s.folds { s.rub(dt) }
+    for k in 0..s.bands.len() { s.tighten(k, dt) }
+    s.bow(ground, dt)
+    s.lie(ground, dt)
+    // What is far too long after the cells were halved is set right little by little.
+    let far = 0.1 * std.f64.min(a, b)
+    let (sum, most, quick) = (four(0.0, 0.0, 0.0), 0.0f64, 0.0f64)
+    let drift = four(s.drift.x, s.drift.y, s.drift.z)
+    for i in 0..s.light.len() {
+        let way = get(s.next, i) - get(s.x, i)
+        let long = dot(way, way)
+        if long > far * far { way = times(way, far / std.f64.sqrt(long)); long = far * far }
+        if long > quick { quick = long }
+        let v = times(way, 1.0 / dt)
+        let speed = dot(v, v)
+        if speed > 0.0 { v = times(v, std.f64.max(0.0, 1.0 - brake * std.f64.abs(dot(v - get(s.v, i), v)) / speed)) }
+        lay(mut s.v, i, v)
+        if s.lifts { let up = s.clear(i); way = way + four(up.x, up.y, up.z); lay(mut s.lift, i, four(0.0, 0.0, 0.0)); if dot(way, way) > far * far { way = times(way, far / std.f64.sqrt(dot(way, way))) } }
+        if s.near[i].count > 0 {
+            let part = s.free(ground, i, way)
+            if part < 1.0 { way = times(way, part); lay(mut s.v, i, times(v, part)) }
+        }
+        more(mut s.x, i, way)
+        // What the whole sheet does together brings no two parts of it closer.
+        let apart = way - drift
+        sum = sum + way
+        let far = dot(apart, apart)
+        if far > most { most = far }
+    }
+    s.lifts = false
+    let all = std.simd.f64x4.to_array(times(sum, 1.0 / s.light.len().to_f64()))
+    s.drift = contact.vec(all[0], all[1], all[2])
+    s.slack -= std.f64.sqrt(most)
+    s.quick = std.f64.sqrt(quick)
+    s.gone += s.quick
+}
+
+/// The threads of one direction: `n` points, `step` apart, with pieces `rest` long. `soft` is how far
+/// a newton stretches a piece, `most` is the push that folds it, and `square` the square of the step.
+@derive(Copy)
+struct Thread { step: u64, n: u64, rest: f64, soft: f64, most: f64, square: f64 }
+
+/// One piece while its thread is solved: its direction, how much too long it is, what the piece before
+/// does to it, the push it has already, the pivot, its share of the answer, and whether it is folded.
+@derive(Copy)
+struct Piece {
+    u: simd<f64, 4> = four(0.0, 0.0, 0.0), over: f64 = 0.0, link: f64 = 0.0, had: f64 = 0.0
+    pivot: f64 = 1.0, share: f64 = 0.0, folded: bool = false
+}
+
+/// How many times a thread is solved until it is known which of its pieces are folded.
+const GUESSES: u64 = 6
+
+/// Bring all pieces of the thread from point `first` to their length at once. Its forces begin at
+/// `slot` of `push`.
+priv fn Thread.solve(t: Thread, first: u64, slot: u64, mut x: Vec<f64>, light: [f64], mut push: Vec<f64>, mut line: Vec<Piece>) {
+    let last = t.n - 1
+    let was = four(0.0, 0.0, 0.0)
+    let p = get(x, first)
+    for k in 0..last {
+        let q = get(x, first + (k + 1) * t.step)
+        let d = q - p
+        let long = std.f64.sqrt(dot(d, d))
+        let u = if long > 0.0 { times(d, 1.0 / long) } else { d }
+        let had = push[slot + k]
+        line[k] = Piece { u, over: long - t.rest, link: -t.square * light[first + k * t.step] * dot(was, u), had, folded: had >= t.most }
+        was = u
+        p = q
+    }
+    // A thread cannot push. A piece that would have to is folded, and one that has to pull after all is
+    // let go; the rest is solved again until nothing changes.
+    for _ in 0..GUESSES {
+        let (pivot, share) = (1.0e300f64, 0.0f64)
+        for k in 0..last {
+            let c = line[k]
+            if c.folded {
+                pivot = 1.0e300
+                share = t.most - c.had
+            } else {
+                let a = first + k * t.step
+                pivot = t.square * (light[a] + light[a + t.step]) + t.soft - c.link * c.link / pivot
+                share = (-(c.over + t.soft * c.had) - c.link * share) / pivot
+            }
+            line[k].pivot = pivot
+            line[k].share = share
+        }
+        let after = 0.0f64
+        for i in 0..last {
+            let k = last - 1 - i
+            if !line[k].folded { line[k].share -= after / line[k].pivot }
+            after = line[k].link * line[k].share
+        }
+        let (same, before) = (true, 0.0f64)
+        for k in 0..last {
+            let c = line[k]
+            if c.folded {
+                let a = first + k * t.step
+                let next = if k + 1 < last { line[k + 1].link * line[k + 1].share } else { 0.0 }
+                let left = c.over + t.square * (light[a] + light[a + t.step]) * c.share + t.soft * (c.had + c.share) + c.link * before + next
+                if left > 0.0 { line[k].folded = false; same = false }
+            } else if c.had + c.share > t.most { line[k].folded = true; same = false }
+            before = c.share
+        }
+        if same { break }
+    }
+    for k in 0..last {
+        let c = line[k]
+        let now = std.f64.min(c.had + c.share, t.most)
+        push[slot + k] = now
+        let f = times(c.u, t.square * (now - c.had))
+        let (a, b) = (first + k * t.step, first + (k + 1) * t.step)
+        more(mut x, a, times(f, -light[a]))
+        more(mut x, b, times(f, light[b]))
+    }
+}
+
+/// The threads of each cell want to cross at a right angle. `square` is the square of the step.
+priv fn Sheet.square(mut s: Sheet, square: f64) {
+    let cols = s.cols
+    let area = s.across() * s.along()
+    let half = 0.5 / area
+    for j in 0..s.rows - 1 {
+        for i in 0..cols - 1 {
+            let k = j * cols + i
+            let (p, q) = (get(s.next, k + cols + 1) - get(s.next, k), get(s.next, k + cols) - get(s.next, k + 1))
+            let (pp, qq) = (dot(p, p), dot(q, q))
+            let slot = j * (cols - 1) + i
+            let had = s.skew[slot]
+            let sum = square * half * half * (pp * (s.light[k] + s.light[k + cols + 1]) + qq * (s.light[k + 1] + s.light[k + cols]))
+            let soft = s.soft(sum)
+            let off = (pp - qq) * half * 0.5 - (if s.rubs() { 0.5 * s.set_skew[slot] } else { 0.0 })
+            let f = -(off + soft * had) / (sum + soft)
+            s.skew[slot] = had + f
+            let (u, w) = (times(p, square * half * f), times(q, square * half * f))
+            more(mut s.next, k, times(u, -s.light[k]))
+            more(mut s.next, k + cols + 1, times(u, s.light[k + cols + 1]))
+            more(mut s.next, k + 1, times(w, s.light[k + 1]))
+            more(mut s.next, k + cols, times(w, -s.light[k + cols]))
+        }
+    }
+}
+
+/// The kinds of stops, in the order in which `Sheet.stops` has them.
+const NEXT_ACROSS: u64 = 0
+const OTHER_ACROSS: u64 = 1
+const NEXT_ALONG: u64 = 2
+const OTHER_ALONG: u64 = 3
+const NEXT_HALFWAY: u64 = 4
+const OTHER_HALFWAY: u64 = 5
+const TURNED: u64 = 6
+/// Folds give way to this much pressure, in Pa, by their whole size.
+const FIRMNESS: f64 = 2000.0
+
+/// A fold is no sharper than the cells can show: every other point of a thread stays about a cell away,
+/// and the next one half as far. Nor does one side of a cell turn over against the opposite one.
+/// `square` is the square of the step.
+priv fn Sheet.open(mut s: Sheet, square: f64) {
+    let cols = s.cols
+    let soft = 1.0 / (FIRMNESS * std.f64.sqrt(s.across() * s.along()))
+    for (step, rest, kind) in [(1u64, s.across(), NEXT_ACROSS), (cols, s.along(), NEXT_ALONG)] {
+        let (next, other) = (SHORT * rest, (BLUNT + s.loose) * rest)
+        for (far, least, kind) in [(1u64, next, kind), (2, other, kind + 1)] {
+            let (wide, last) = if step == 1 { (cols - far, s.rows) } else { (cols, s.rows - far) }
+            for j in 0..last { for k in j * cols..j * cols + wide { s.part(k, k + far * step, least, kind, soft, square) } }
+        }
+    }
+    if s.long() {
+        // Between two points that are far apart the threads beside each other could cross.
+        for (far, least, kind) in [(1u64, SHORT * s.across(), NEXT_HALFWAY), (2, (BLUNT + s.loose) * s.across(), OTHER_HALFWAY)] {
+            for j in 0..s.rows - 1 { for k in j * cols..j * cols + cols - far { s.part_halfway(k, k + far, least, kind, soft, square) } }
+        }
+    }
+    let most = TURN * std.f64.min(s.across(), s.along())
+    let first = TURNED * s.light.len()
+    for j in 0..s.rows - 1 {
+        for k in j * cols..j * cols + cols - 1 {
+            let t = get(s.next, k) - get(s.next, k + 1) - get(s.next, k + cols) + get(s.next, k + cols + 1)
+            let (far, had) = (dot(t, t), s.stops[first + k])
+            if far <= most * most && had == 0.0 { continue }
+            let sum = square * (s.light[k] + s.light[k + 1] + s.light[k + cols] + s.light[k + cols + 1])
+            if sum == 0.0 || far == 0.0 { continue }
+            let long = std.f64.sqrt(far)
+            let new = std.f64.max(0.0, had + (long - most - soft * had) / (sum + soft))
+            s.stops[first + k] = new
+            let u = times(t, square * (new - had) / long)
+            more(mut s.next, k, times(u, -s.light[k]))
+            more(mut s.next, k + 1, times(u, s.light[k + 1]))
+            more(mut s.next, k + cols, times(u, s.light[k + cols]))
+            more(mut s.next, k + cols + 1, times(u, -s.light[k + cols + 1]))
+        }
+    }
+}
+
+/// Two points of a thread come no closer than this. The stop has pushed them already as hard as in the
+/// step before.
+@inline priv fn Sheet.part(mut s: Sheet, a: u64, b: u64, least: f64, kind: u64, soft: f64, square: f64) {
+    let d = get(s.next, b) - get(s.next, a)
+    let (far, slot) = (dot(d, d), kind * s.light.len() + a)
+    let had = s.stops[slot]
+    if (far >= least * least && had == 0.0) || far == 0.0 { return }
+    let sum = square * (s.light[a] + s.light[b])
+    if sum == 0.0 { return }
+    let long = std.f64.sqrt(far)
+    let new = std.f64.max(0.0, had + (least - long - soft * had) / (sum + soft))
+    s.stops[slot] = new
+    let u = times(d, square * (new - had) / long)
+    more(mut s.next, a, times(u, -s.light[a]))
+    more(mut s.next, b, times(u, s.light[b]))
+}
+
+/// Nor do the middles of the pieces that go down from them.
+@inline priv fn Sheet.part_halfway(mut s: Sheet, a: u64, b: u64, least: f64, kind: u64, soft: f64, square: f64) {
+    let (c, e) = (a + s.cols, b + s.cols)
+    let d = times(get(s.next, b) + get(s.next, e) - get(s.next, a) - get(s.next, c), 0.5)
+    let (far, slot) = (dot(d, d), kind * s.light.len() + a)
+    let had = s.stops[slot]
+    if (far >= least * least && had == 0.0) || far == 0.0 { return }
+    let sum = 0.25 * square * (s.light[a] + s.light[b] + s.light[c] + s.light[e])
+    if sum == 0.0 { return }
+    let long = std.f64.sqrt(far)
+    let new = std.f64.max(0.0, had + (least - long - soft * had) / (sum + soft))
+    s.stops[slot] = new
+    let u = times(d, 0.5 * square * (new - had) / long)
+    more(mut s.next, a, times(u, -s.light[a]))
+    more(mut s.next, c, times(u, -s.light[c]))
+    more(mut s.next, b, times(u, s.light[b]))
+    more(mut s.next, e, times(u, s.light[e]))
+}
+
+/// How wide the strips are that cloth is pulled in to learn how it stretches, in metres. A single thread
+/// where a ring holds it may be tighter: the thinner it is, the tighter.
+const STRIP: f64 = 0.025
+
+/// The largest stretch of a strip of the cloth, as a share of its length, and where that is.
+fn Sheet.tightest(s: Sheet) -> (f64, contact.V) {
+    let (most, place) = (0.0f64, at(s.x, 0))
+    for down in [false, true] {
+        // Pieces of threads, how many threads lie side by side, and how far apart.
+        let (n, lines, step, over) = if down { (s.rows - 1, s.cols, s.cols, 1u64) } else { (s.cols - 1, s.rows, 1u64, s.cols) }
+        let (rest, wide) = if down { (s.along(), s.across()) } else { (s.across(), s.along()) }
+        let near = std.f64.ceil(0.5 * STRIP / wide + 0.5).to_u64()
+        let more: Vec<f64> = Vec.filled(lines, 0.0)
+        for i in 0..n {
+            for l in 0..lines {
+                let k = l * over + i * step
+                more[l] = std.f64.max(0.0, at(s.x, k + step).sub(at(s.x, k)).long() / rest - 1.0)
+            }
+            for l in 0..lines {
+                // Each thread counts by how much of its own width is in the strip.
+                let (sum, all) = (0.0f64, 0.0f64)
+                for m in (if l > near { l - near } else { 0 })..std.num.min(l + near + 1, lines) {
+                    let off = std.f64.abs(m.to_f64() - l.to_f64()) * wide
+                    let part = std.f64.min(0.5 * STRIP, off + 0.5 * wide) - std.f64.max(-0.5 * STRIP, off - 0.5 * wide)
+                    if part <= 0.0 { continue }
+                    sum += part * more[m]
+                    all += part
+                }
+                if sum > most * all {
+                    most = sum / all
+                    let k = l * over + i * step
+                    place = at(s.x, k).add(at(s.x, k + step)).mul(0.5)
+                }
+            }
+        }
+    }
+    (most, place)
+}
+
+/// Where its fastest point is.
+fn Sheet.liveliest(s: Sheet) -> contact.V {
+    let (most, place) = (-1.0f64, at(s.x, 0))
+    for i in 0..s.mass.len() { let v = at(s.v, i).long(); if v > most { most = v; place = at(s.x, i) } }
+    place
+}

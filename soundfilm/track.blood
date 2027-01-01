@@ -1,0 +1,168 @@
+namespace soundfilm
+
+const BLOCK: u64 = 4096
+
+// Emit a stereo channel pair element in ALAC's verbatim mode. The 23-bit
+// header carries an explicit length for the final short packet only.
+// Samples are signed 16-bit interleaved little-endian at the API.
+fn packet(pcm: [u8], mut bytes: Vec<u8>) {
+    let frames = pcm.len()/4
+    bytes.push(0x20)
+    bytes.push(0)
+    let carry = 2u64
+    if frames!=BLOCK {
+        bytes.push(18) // short block, verbatim, top bit of the count is zero
+        bytes.push(((frames>>23u64)&255u64).to_u8())
+        bytes.push(((frames>>15u64)&255u64).to_u8())
+        bytes.push(((frames>>7u64)&255u64).to_u8())
+        carry = (frames&127u64)*2
+    }
+    for i in 0u64..(2*frames) {
+        let value = pcm[2*i+1].to_u64()*256+pcm[2*i].to_u64()
+        bytes.push((carry+value/32768).to_u8())
+        bytes.push((value/128%256).to_u8())
+        carry = 2*(value%128)
+    }
+    bytes.push((carry+1).to_u8())
+    bytes.push(192)
+}
+
+fn audio_entry(hz: u64) -> Vec<u8> {
+    let config = words([0u64,BLOCK,0x0010280a,0x0e020000,BLOCK*4+8,hz*32,hz])
+    let record = words([0u64,1,0,0,0x00020010,0,hz*65536])
+    record.push_bytes(atom("alac",config))
+    atom("alac",record)
+}
+
+fn samples(sizes: [u64], offset: u64) -> Vec<u8> {
+    let head = table("stsc",[0u64,1,1,sizes.len(),1])
+    let z = words([0u64,0,sizes.len()])
+    z.push_bytes(words(sizes))
+    head.push_bytes(atom("stsz",z))
+    head.push_bytes(table("stco",[0u64,1,offset]))
+    head
+}
+
+fn sound(hz: u64, frames: u64, offset: u64, sizes: [u64]) -> Vec<u8> {
+    let sd = words([0u64,1])
+    sd.push_bytes(audio_entry(hz))
+    let b = atom("stsd",sd)
+    let full = frames/BLOCK
+    let partial = frames%BLOCK
+    let time = if full==0 { words([0u64,1,1,partial]) }
+        else if partial==0 { words([0u64,1,full,BLOCK]) }
+        else { words([0u64,2,full,BLOCK,1,partial]) }
+    b.push_bytes(atom("stts",time))
+    b.push_bytes(samples(sizes,offset))
+    b
+}
+
+fn video(v: Movie, offset: u64) -> Vec<u8> fails { Problem } {
+    let n = v.sizes.len()
+    let sd = words([0u64,1])
+    sd.push_bytes(v.desc)
+    let b = atom("stsd",sd)
+    b.push_bytes(table("stts",[0u64,1,n,v.period]))
+    let keys = words([0u64,v.sync.len()])
+    keys.push_bytes(words(v.sync))
+    b.push_bytes(atom("stss",keys))
+    if v.delay>0 {
+        let comp = words([0u64,n])
+        for k in 0u64..n {
+            let delta = v.delay+v.presentation[k]*v.period-k*v.period
+            if delta>LIMIT { fail bad("offset","ctts","use shorter presentation offsets") }
+            comp.push_u32_be(1)
+            comp.push_u32_be(delta.to_u32())
+        }
+        b.push_bytes(atom("ctts",comp))
+    }
+    b.push_bytes(samples(v.sizes,offset))
+    b
+}
+
+fn identity() -> Vec<u8> {
+    words([65536u64,0,0, 0,65536,0, 0,0,0x40000000])
+}
+
+fn track(id: u64, hz: u64, total: u64, duration: u64, delay: u64, width: u64, height: u64,
+         entries: [u8]) -> Vec<u8> {
+    let image = id==1
+    let volume = if image {0u64} else {256u64}
+    let header = words([3u64,0,0,id,0,duration,0,0,0,volume*65536])
+    header.push_bytes(identity())
+    header.push_bytes(words([width*65536,height*65536]))
+    let t = atom("tkhd",header)
+    if delay>0 { t.push_bytes(atom("edts",table("elst",[0u64,1,duration,delay,65536]))) }
+    let media = table("mdhd",[0u64,0,0,hz,total,0x55c40000])
+    let handler = words([0u64,0])
+    handler.push_str(if image {"vide"} else {"soun"})
+    handler.push_bytes(words([0u64,0,0,0]))
+    media.push_bytes(atom("hdlr",handler))
+    let media_info = if image {table("vmhd",[1u64,0,0])} else {table("smhd",[0u64,0])}
+    let ref = words([0u64,1])
+    ref.push_bytes(table("url ",[1u64]))
+    media_info.push_bytes(atom("dinf",atom("dref",ref)))
+    media_info.push_bytes(atom("stbl",entries))
+    media.push_bytes(atom("minf",media_info))
+    t.push_bytes(atom("mdia",media))
+    atom("trak",t)
+}
+
+// stco uses fixed-width offsets, so relocating both tracks cannot change moov size.
+fn metadata(v: Movie, hz: u64, count: u64, sizes: [u64], first: u64) -> Vec<u8> fails { Problem } {
+    let duration = v.sizes.len()*v.period
+    let second = first+v.data.len()
+    let w = v.desc[32].to_u64()*256+v.desc[33].to_u64()
+    let h = v.desc[34].to_u64()*256+v.desc[35].to_u64()
+    if w==0 || h==0 { fail bad("video","avc1","use nonzero dimensions") }
+    let master = words([0u64,0,0,hz,count,65536,0x01000000,0,0])
+    master.push_bytes(identity())
+    master.push_bytes(words([0u64,0,0,0,0,0,3]))
+    let info = atom("mvhd",master)
+    info.push_bytes(track(1,v.frequency,duration,count,v.delay,w,h,video(v,first)?))
+    info.push_bytes(track(2,hz,count,count,0,0,0,sound(hz,count,second,sizes)))
+    atom("moov",info)
+}
+
+/// Add synchronous PCM to one or more complete compatible takes of film.
+/// Preserve the AVC packets, including presentation order, without decoding.
+pub fn assemble(takes: [Vec<u8>], pcm: [u8], hz: u64) -> Vec<u8> fails { Problem } {
+    if takes.len()==0 { fail bad("empty","takes","supply at least one film") }
+    let count = pcm.len()/4
+    if count==0 || pcm.len()%4!=0 || hz==0 || hz>65535 || pcm.len()>LIMIT {
+        fail bad("pcm","pcm","use complete stereo s16le frames and a positive 16-bit sample rate")
+    }
+    let v = Movie {}
+    for b in takes { v.add(b)? }
+    let duration = v.sizes.len()*v.period
+    if duration*hz!=count*v.frequency {
+        fail bad("length","pcm","match the PCM duration to the exact duration of all frames")
+    }
+    if v.delay>2147483647 { fail bad("delay","elst","use a positive signed 32-bit offset") }
+    let ftyp: Vec<u8> = []
+    ftyp.push_str("isom")
+    ftyp.push_u32_be(512)
+    ftyp.push_str("isomiso2avc1mp41")
+    let out = atom("ftyp",ftyp)
+    let first = out.len()+8
+    let second = first+v.data.len()
+    let n = (count+BLOCK-1)/BLOCK
+    if second+pcm.len()+8*n>LIMIT { fail bad("limit","mdat","split the movie into shorter runs") }
+    let sizes: Vec<u64> = []
+    for k in 0u64..n {
+        let frames = std.num.min(BLOCK,count-k*BLOCK)
+        sizes.push(4*frames + if frames==BLOCK {4u64} else {8u64})
+    }
+    let data = v.data.len()+pcm.len()+4*n+if count%BLOCK==0 {0u64} else {4u64}
+    let length = metadata(v,hz,count,sizes,0)?.len()
+    if first+data+length>LIMIT { fail bad("limit","moov","shorten the movie or audio") }
+    out.push_bytes(metadata(v,hz,count,sizes,first+length)?)
+    out.push_u32_be((data+8).to_u32())
+    out.push_str("mdat")
+    out.push_bytes(v.data)
+    for k in 0u64..n {
+        let a = k*BLOCK*4
+        packet(pcm[a..std.num.min(a+BLOCK*4,pcm.len())],mut out)
+    }
+    out
+}

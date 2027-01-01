@@ -1,0 +1,10 @@
+namespace cloth
+
+test "cloth: measured strip chord and weak load limit" {
+    let p = cantilever(0.0338, 0.081, 0.000003825, 128)?
+    let angle = std.f64.atan2(-p[385].to_f64(), p[386].to_f64()) * 180.0 / std.f64.PI
+    assert std.f64.abs(angle - 41.5) < 3.0
+    let weak = cantilever(0.01, 0.1, 0.001, 128)?
+    // Малий прогин рівномірно навантаженої консолі дорівнює qL⁴/(8B).
+    assert std.f32.abs(-weak[385] / 0.00000122625 - 1.0) < 0.001
+}

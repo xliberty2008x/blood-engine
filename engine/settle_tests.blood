@@ -1,0 +1,271 @@
+/// Cloths of a scene: laid once, kept beside the scene, and laid again when something about them changes.
+namespace engine
+
+/// A block of wood, 20 cm wide and 30 cm high, another one far away, and the cloths given.
+priv fn block_with(cloths: str) -> str {
+    r##"{"format":"blood.scene/1","name":"block","materials":[{"id":"wood","recipe":"plain","color":"#8a6a4a"},{"id":"linen","recipe":"plain","color":"#c8c0b0"}],
+"objects":[{"id":"block","shape":{"kind":"box","size":[0.2,0.3,0.2]},"at":[0,0.15,0],"material":"wood"},
+{"id":"far","shape":{"kind":"box","size":[0.2,0.2,0.2]},"at":[3,0.1,0],"material":"wood"}],
+"cloths":[CLOTHS],"roblox":{"max_error_mm":0.5,"texture_px":256},
+"lights":[{"id":"lamp","at":[1,2,1],"power":30,"kind":{"kind":"point"}}],"cameras":[{"id":"front","eye":[0.6,0.6,0.8],"target":[0,0.25,0]}]}"##.replace("CLOTHS", cloths)
+}
+priv const NAPKIN: str = r##"{"id":"napkin","material":"linen","size":[0.3,0.3],"fabric":"cotton","at":[0,0.31,0],"cell_mm":25}"##
+priv const RUNNER: str = r##"{"id":"runner","material":"wood","size":[0.1,0.4],"fabric":"terry","at":[0,0.33,0],"cell_mm":25}"##
+
+/// The scene and its world, as every command begins with them.
+priv fn opened(text: str) -> (SceneDoc, World) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(text, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: "the test scene does not parse: ${codes(r)}" } }
+    d.check(mut r)
+    if !r.ok { fail bloodshot.Error { kind: .InvalidInput, detail: "the test scene is wrong: ${codes(r)}" } }
+    let w = World.load(d, ".", d.roblox.texture_px, mut r)?
+    (d, w)
+}
+
+priv fn codes(r: Report) -> str {
+    let out: Vec<str> = []
+    for f in r.findings { out.push("${f.code} ${f.at}") }
+    std.text.join(out, ", ")
+}
+
+/// What `settle` says about a scene.
+priv fn settled(text: str, path: str) -> str
+needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { bloodshot.Error, std.sys.IoError } {
+    let (d, w) = opened(text)?
+    let r = Report.new("settle")
+    w.settle(d, path, mut r)?
+    codes(r)
+}
+
+/// What the other commands say when they lay the cloths of a scene, and the world after that.
+priv fn worn(text: str, path: str) -> (World, str) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let (d, w) = opened(text)?
+    let r = Report.new("render")
+    w.lay(d, path, mut r)
+    (w, codes(r))
+}
+
+priv fn rests(path: str) -> Vec<Rested> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    read_rest(data) catch { NoRest { .. } => [] }
+}
+
+test "engine: a cloth is laid once and lies there until something that matters to it changes" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("cloth")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = rest_path(std.path.join(dir, "block.json"))
+        assert path == std.path.join(dir, "block.rest.glb")
+        let scene = block_with(NAPKIN)
+        assert worn(scene, path)?.1 == "not_settled $path"
+        assert settled(scene, path)? == ""
+        let first = std.sys.Fs.read(path)?
+
+        let (w, said) = worn(scene, path)?
+        assert said == ""
+        assert w.parts.len() == 3 && w.parts[2].id == "napkin" && w.looks[w.parts[2].look].id == "linen"
+        // It lies on the block, 0.3 m high, with a small bulge where it turns over the edge. Its corners
+        // hang down 7.1 cm, the diagonal of 5 by 5, less what its stiffness holds up.
+        let b = Bounds.of(w.parts[2].mesh.positions)
+        assert b.hi.y > 0.3 && b.hi.y < 0.305
+        assert b.lo.y > 0.2293 && b.lo.y < 0.25
+
+        // Again there is nothing to do, and from nothing it comes out the same.
+        assert settled(scene, path)? == ""
+        assert std.sys.Fs.read(path)? == first
+        std.sys.Fs.remove(path)?
+        assert settled(scene, path)? == ""
+        assert std.sys.Fs.read(path)? == first
+
+        // Looks, lamps, cameras and what doesn't stand right beside it don't bend a cloth.
+        for (from, to) in [(r##""material":"linen","size""##, r##""material":"wood","color":"#ff0000","size""##), ("\"power\":30", "\"power\":50"), ("[0.6,0.6,0.8]", "[0.7,0.6,0.8]"), ("\"at\":[3,0.1,0]", "\"at\":[0.35,0.1,0]")] {
+            let other = scene.replace(from, to)
+            assert other != scene
+            assert worn(other, path)?.1 == ""
+        }
+        // What it is made of and what it lies on do.
+        for (from, to) in [("cotton", "jersey"), ("[0.3,0.3]", "[0.3,0.32]"), ("\"at\":[0,0.31,0]", "\"at\":[0,0.32,0]"), ("[0.2,0.3,0.2]", "[0.2,0.3,0.21]"), ("\"cell_mm\":25", "\"cell_mm\":24")] {
+            let other = scene.replace(from, to)
+            assert other != scene
+            assert worn(other, path)?.1 == "not_settled cloths[0]"
+        }
+    }
+}
+
+test "engine: a cloth lies on the ones before it, and only what changed is laid again" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("cloths")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "block.rest.glb")
+        let both = block_with("$NAPKIN,$RUNNER")
+        assert settled(both, path)? == ""
+        let (w, said) = worn(both, path)?
+        assert said == "" && w.parts.len() == 4
+        // In the middle the upper one lies on the lower one: no deeper than half a millimetre and no higher than two.
+        let (under, over) = (0.0f32, 1.0e30f32)
+        for p in w.parts[2].mesh.positions { if std.f32.abs(p.x) < 0.03 && std.f32.abs(p.z) < 0.06 { under = std.f32.max(under, p.y) } }
+        for p in w.parts[3].mesh.positions { if std.f32.abs(p.x) < 0.03 && std.f32.abs(p.z) < 0.06 { over = std.f32.min(over, p.y) } }
+        assert over > under - 0.0005 && over < under + 0.002
+
+        let before = rests(path)?
+        let changed = both.replace("terry", "fleece")
+        assert worn(changed, path)?.1 == "not_settled cloths[1]"
+        assert settled(changed, path)? == ""
+        let after = rests(path)?
+        assert after[0].hash == before[0].hash && after[0].points == before[0].points
+        assert after[1].hash != before[1].hash
+        // The upper one rests on the lower one, so with that one it has to be laid again too.
+        assert worn(both.replace("cotton", "jersey"), path)?.1 == "not_settled cloths[0], not_settled cloths[1]"
+
+        // One that lay there alone is laid again on another that comes before it.
+        std.sys.Fs.remove(path)?
+        assert settled(block_with(RUNNER), path)? == ""
+        let alone = rests(path)?
+        assert worn(both, path)?.1 == "not_settled cloths[0]"
+        assert settled(both, path)? == ""
+        let on = rests(path)?
+        assert on.len() == 2 && on[1].points == before[1].points && on[1].points != alone[0].points
+    }
+}
+
+/// A square of cloth as it might be, 10 cm wide and level, with its middle at a place over the X axis.
+priv fn square_at(id: str, x: f64, y: f64, drift: f64) -> Rested {
+    let points: Vec<f32> = []
+    for (a, b) in [(-0.05f64, -0.05f64), (0.05, -0.05), (-0.05, 0.05), (0.05, 0.05)] { points.push((x + a).to_f32()); points.push(y.to_f32()); points.push(b.to_f32()) }
+    let here = contact.vec(x, y, 0.0)
+    Rested { id: id.clone(), hash: "", cols: 2, rows: 2, points, drift, stretch: 0.0, deep: 0.0, fast_at: here, tight_at: here, deep_at: here }
+}
+
+test "engine: a cloth that did not come to rest is in nobody's way, and the message says where it is" {
+    provide { bloodshot.FilmHost } {
+        let (d, w) = opened(block_with("$NAPKIN,$RUNNER"))?
+        let plans: Vec<cloth.Plan> = [d.cloths[0].plan(), d.cloths[1].plan()]
+        let near = (contact.vec(-0.5, 0.0, -0.5), contact.vec(0.5, 1.0, 0.5))
+        for (drift, there) in [(0.001f64, "block napkin"), (0.5, "block")] {
+            let names: Vec<str> = []
+            for t in w.things(plans, [.Some(square_at("napkin", 0.0, 0.31, drift)), .None], 1, near) { names.push(t.id.clone()) }
+            assert std.text.join(names, " ") == there
+        }
+        let caught = Rested { stretch: 0.5, tight_at: contact.vec(0.104, 0.3, 0.0), ..square_at("napkin", 0.0, 0.31, 1.24) }
+        let free = Rested { drift: 0.0071, ..square_at("runner", 1.0, 0.5, 0.0) }
+        let r = Report.new("settle")
+        for i in 0u64..2 { w.judge(plans, [.Some(caught.clone()), .Some(free.clone())], i, mut r) }
+        assert codes(r) == "falls cloths[0], restless cloths[1]"
+        assert r.findings[0].message.contains("50.0 % too long at [0.1, 0.3, 0.0] beside block")
+        assert r.findings[1].message.contains("7.1 mm/s at [1.0, 0.5, 0.0];")
+    }
+}
+
+test "engine: a rest that is cut, empty or something else is named, and settle writes it anew" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("rest")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "block.rest.glb")
+        let scene = block_with(NAPKIN)
+        assert settled(scene, path)? == ""
+        let good = std.sys.Fs.read(path)?
+        let ball = bloodshot.Mesh3D.sphere(0.05, 2)
+        let n = ball.positions.len()
+        let other = write_glb([GlbPart { name: "napkin", mesh: ball, paint: Vec.filled(n, bloodshot.v3(0.5, 0.1, 0.1)), center: bloodshot.v3(0.0, 0.3, 0.0), material: 0 }], [GlbMaterial { name: "paint", roughness: 0.5, metallic: 0.0 }])
+        let empty: Vec<u8> = []
+        let half: Vec<u8> = []
+        for q in good[0..good.len() / 2] { half.push(q) }
+        // A number in the points that is none.
+        let spoiled = good.clone()
+        let .Some((from, json, _)) = glb_chunks(good) else { assert false; return }
+        for (k, q) in [(0u64, 0u8), (1, 0), (2, 0xC0), (3, 0x7F)] { spoiled[from + json + 8 + k] = q }
+        for bad in [empty, half, other, spoiled] {
+            std.sys.Fs.write(path, bad)?
+            let (w, said) = worn(scene, path)?
+            assert said == "bad_rest $path" && w.parts.len() == 2
+            assert settled(scene, path)? == ""
+            assert std.sys.Fs.read(path)? == good
+        }
+    }
+}
+
+test "engine: a cloth that nothing catches does not count as laid" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("fall")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "block.rest.glb")
+        let scene = block_with(NAPKIN.replace("[0,0.31,0]", "[1,0.31,0]"))
+        assert settled(scene, path)? == "falls cloths[0]"
+        assert worn(scene, path)?.1 == "not_settled cloths[0]"
+        // A scene without cloths needs no rest and gets none.
+        let bare = block_with("")
+        std.sys.Fs.remove(path)?
+        assert settled(bare, path)? == "nothing_to_settle cloths"
+        assert !std.sys.Fs.exists(path)?
+        let (w, said) = worn(bare, path)?
+        assert said == "" && w.parts.len() == 2
+    }
+}
+
+test "engine: each mistake in a cloth has its own code" {
+    for (row, code) in [
+        (r##"{"id":"a","material":"linen","size":[1,1],"fabric":"silk"}"##, "unknown_fabric cloths[0].fabric")
+        (r##"{"id":"a","material":"linen","size":[1,1],"weight":0.1,"bend":4}"##, "unknown_fabric cloths[0].fabric")
+        (r##"{"id":"a","material":"glass","size":[1,1],"fabric":"cotton"}"##, "unknown_material cloths[0].material")
+        (r##"{"id":"block","material":"linen","size":[1,1],"fabric":"cotton"}"##, "duplicate_id cloths[0].id")
+        (r##"{"id":"a","material":"linen","color":"red","size":[1,1],"fabric":"cotton"}"##, "bad_color cloths[0].color")
+        (r##"{"id":"a","material":"linen","size":[1],"fabric":"cotton"}"##, "bad_size cloths[0].size")
+        (r##"{"id":"a","material":"linen","size":[1,-1],"fabric":"cotton"}"##, "positive cloths[0].size[1]")
+        (r##"{"id":"a","material":"linen","size":[1,1],"fabric":"cotton","weight":-0.1}"##, "positive cloths[0].weight")
+        (r##"{"id":"a","material":"linen","size":[1,1],"fabric":"cotton","at":[0,1]}"##, "bad_vector cloths[0].at")
+        (r##"{"id":"a","material":"linen","size":[1,1],"fabric":"cotton","hold":[{"on":[[0,0,0]],"at":[[0,1,0]]}]}"##, "bad_vector cloths[0].hold[0].on")
+        (r##"{"id":"a","material":"linen","size":[1,1],"fabric":"cotton","hold":[{"on":[[0,0],[1,0]],"at":[[0,1,0],[2,1,0]]}]}"##, "too_far cloths[0].hold[0].at")
+        (r##"{"id":"a","material":"linen","size":[1,1],"fabric":"cotton","tie":[{"at":[0,1,0],"radius":0}]}"##, "positive cloths[0].tie[0].radius")
+        (r##"{"id":"a","material":"linen","size":[30,30],"fabric":"cotton","cell_mm":1}"##, "too_fine cloths[0].cell_mm")
+    ] {
+        let r = Report.new("check")
+        let .Some(d) = SceneDoc.parse(block_with(row), mut r) else { assert code == "no parse"; continue }
+        d.check(mut r)
+        assert codes(r) == code
+    }
+}
+
+test "engine: a cloth goes into the package and is the same there" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("pack")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "block.rest.glb")
+        let scene = block_with(NAPKIN)
+        assert settled(scene, path)? == ""
+        let (d, w) = opened(scene)?
+        let r = Report.new("export")
+        w.lay(d, path, mut r)
+        w.export(d, std.path.join(dir, "package"), mut r)?
+        w.audit(d, std.path.join(dir, "package"), mut r)?
+        assert codes(r) == ""
+        assert r.ok
+        // Without the cloth the package is not the one of this scene.
+        let (d, bare) = opened(block_with(""))?
+        let r = Report.new("audit")
+        bare.audit(d, std.path.join(dir, "package"), mut r)?
+        assert !r.ok
+    }
+}
+
+test "engine: a scene is checked before its cloths are laid" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("early")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "block.json")
+        for (scene, said) in [(block_with(NAPKIN), "not_settled ${rest_path(path)}"), (block_with(NAPKIN).replace("[0.6,0.6,0.8]", "[0.105,0.25,0]"), "not_settled ${rest_path(path)}, camera_blind cameras[0]")] {
+            std.sys.Fs.write(path, std.bytes.of_str(scene))?
+            let r = Report.new("check")
+            assert run(Args { command: "check", scene: path.clone() }, mut r)?
+            assert codes(r) == said
+            let r = Report.new("render")
+            assert run(Args { command: "render", scene: path.clone(), out: dir.clone() }, mut r)?
+            assert codes(r) == "not_settled ${rest_path(path)}"
+        }
+    }
+}

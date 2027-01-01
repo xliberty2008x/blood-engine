@@ -1,0 +1,542 @@
+/// How a sheet bends over the sharp edges of what it lies on. Its points rest on faces, and between two
+/// points an edge would cut through. So the edges carry beads. A bead holds the thread that crosses its
+/// part of the edge, and goes along with it. In a corner it holds the spot of the sheet that is nearest.
+namespace cloth
+
+/// What a bead holds: any spot, a thread that goes across the sheet, or one that goes along it.
+@derive(Copy, Eq)
+enum Part { Spot, Weft, Warp }
+
+@derive(Copy)
+pub struct Bead {
+    part: Part
+    /// Its place on the edge, and where it is now.
+    home: contact.V
+    at: contact.V
+    /// The way of its edge, and how far from its place the edge begins and ends. It looks for a thread up to
+    /// `half` from its place, and goes along with it up to `reach`.
+    way: contact.V
+    from: f64 = 0.0
+    to: f64 = 0.0
+    half: f64 = 0.0
+    reach: f64 = 0.0
+    /// The way out that this bead looks after. Over a sharp edge the sheet comes from one face and goes on
+    /// along the other, and each part of it needs a bead of its own.
+    nose: contact.V
+    /// The middle of all the ways out of the edge, and how far from it the inside begins, as a cosine.
+    mid: contact.V
+    inner: f64
+    /// The spot of the sheet, in cells across and along, while it is near enough to matter.
+    on: bool = false
+    u: f64 = 0.0
+    v: f64 = 0.0
+    /// How hard the bead pushes the sheet, in newtons, and the way out to where the sheet belongs, once
+    /// that is known.
+    push: contact.V = contact.V { x: 0.0, y: 0.0, z: 0.0 }
+    out: contact.V = contact.V { x: 0.0, y: 0.0, z: 0.0 }
+    /// How hard it holds the sheet back from sliding.
+    rub: contact.V = contact.V { x: 0.0, y: 0.0, z: 0.0 }
+    /// Is the sheet where the bead can hold it, and how far over the gap?
+    holds: bool = false
+    high: f64 = 0.0
+    /// Is it there for one thread only, to bring that out of something?
+    own: bool = false
+}
+
+/// How far a spot is from the line of the edge.
+@inline priv fn Bead.off(b: Bead, d: contact.V) -> f64 { let along = d.dot(b.way); std.f64.sqrt(std.f64.max(0.0, d.dot(d) - along * along)) }
+/// Is a spot of the sheet in the way out that the bead looks after? `least` is the cosine of the widest turn.
+@inline priv fn Bead.faces(b: Bead, d: contact.V, least: f64) -> bool { d.dot(b.nose) >= least * b.off(d) }
+/// Is it behind both faces of the edge?
+@inline priv fn Bead.under(b: Bead, d: contact.V) -> bool { d.dot(b.mid) < -b.inner * b.off(d) }
+
+/// Steps after which the beads look for the sheet again.
+const LOOKS: u64 = 8
+/// A bead looks after the ways out that are turned from its own by up to this, in radians.
+const LEAN: f64 = 0.25
+/// The cosines of that, and of how far the sheet turns before a bead that holds it lets go. If these were
+/// one, the sheet would go to and fro between two beads.
+const FACES: f64 = 0.968912421710645
+const HOLDS: f64 = 0.921060994002885
+/// Between the points of larger cells an edge may have come through the sheet by up to this share of a cell.
+const CUT: f64 = 0.25
+/// A thread that goes nearly along the edge doesn't cross it: the square of the sine of 11 degrees.
+const ALONG: f64 = 0.04
+
+/// The cell under a spot of the sheet and how much each of its four points has to say there.
+@derive(Copy)
+struct Spot { a: u64, b: u64, c: u64, d: u64, wa: f64, wb: f64, wc: f64, wd: f64, fu: f64, fv: f64 }
+
+@inline fn Sheet.spot(s: Sheet, u: f64, v: f64) -> Spot {
+    let (i, j) = (std.num.min(u.to_u64(), s.cols - 2), std.num.min(v.to_u64(), s.rows - 2))
+    let (fu, fv) = (u - i.to_f64(), v - j.to_f64())
+    let a = j * s.cols + i
+    Spot { a, b: a + 1, c: a + s.cols, d: a + s.cols + 1, wa: (1.0 - fu) * (1.0 - fv), wb: fu * (1.0 - fv), wc: (1.0 - fu) * fv, wd: fu * fv, fu, fv }
+}
+/// How far an edge keeps this spot away. Close to points that are held there is hardly anything that could give
+/// way, and what holds them touches the sheet, so that is less there.
+@inline fn Sheet.away(s: Sheet, p: Spot) -> f64 {
+    if s.pins.len() == 0 { return s.gap() }
+    let loose = 0.0f64
+    for (k, w) in p.shares() { if s.mass[k] < FIRM { loose += w } }
+    s.gap() * std.num.clamp((loose - STUCK) / (GIVES - STUCK), 0.0, 1.0)
+}
+/// The shares of a spot that points have which are not held, where an edge begins to push and where it does so fully.
+const STUCK: f64 = 0.1
+const GIVES: f64 = 0.4
+@inline fn Spot.of(p: Spot, x: [f64]) -> contact.V { at(x, p.a).mul(p.wa).add(at(x, p.b).mul(p.wb)).add(at(x, p.c).mul(p.wc)).add(at(x, p.d).mul(p.wd)) }
+@inline fn Spot.shares(p: Spot) -> [(u64, f64); 4] { [(p.a, p.wa), (p.b, p.wb), (p.c, p.wc), (p.d, p.wd)] }
+
+/// An edge over which cells would sink too deep if it had no beads: where it begins, its way, the way out in
+/// its middle and the one square to both, its length, how far the surface turns there, and how many places
+/// for beads it has between its corners.
+@derive(Copy)
+struct Crest { a: contact.V, way: contact.V, mid: contact.V, side: contact.V, long: f64, bend: f64, n: u64 }
+
+/// How far a place is from its beginning. The first two are its corners.
+priv fn Crest.far(c: Crest, i: u64) -> f64 { if i == 0 { 0.0 } else if i == 1 { c.long } else { (i.to_f64() - 1.5) * c.long / c.n.to_f64() } }
+/// How far from its place a bead looks for threads. In a corner there may be none at all.
+priv fn Crest.half(c: Crest, i: u64) -> f64 { if i < 2 { 0.0 } else { 0.55 * c.long / c.n.to_f64() } }
+
+/// Beads close together. While the sheet is far from all of them, one look at it is enough, and until it comes
+/// near for the first time they are not even there.
+struct Flock {
+    /// The middle of its beads, and how far they and the threads they look for get from it.
+    mid: contact.V
+    wide: f64 = 0.0
+    /// The sheet can't come near any of them before its points have gone this far.
+    wakes: f64 = 0.0
+    /// Edges and places on them, and the beads that were put there.
+    places: Vec<(u32, u32)> = []
+    there: bool = false
+    beads: Vec<u32> = []
+}
+/// How wide a flock is, in cells.
+const FLOCK: f64 = 4.0
+
+/// Find the edges of the ground that the sheet has to bend over, and where their beads will be.
+fn Sheet.string(mut s: Sheet, ground: contact.Shape) {
+    let (cell, deep) = (std.f64.max(s.across(), s.along()), s.gap() * 0.5)
+    let room = FLOCK * cell
+    s.crests.clear()
+    s.flocks.clear()
+    s.beads.clear()
+    s.wakes.clear()
+    s.helpers.clear()
+    let known: Map<Cube, u64> = Map.new()
+    for r in ground.sharp(0.0) {
+        // Narrow faces turn the surface over several edges within one cell.
+        let bend = std.f64.min(std.f64.PI, r.bend * std.f64.max(1.0, cell / std.f64.max(r.wide, 1.0e-9)))
+        if cell * 0.5 * std.f64.sin(bend * 0.5) <= deep { continue }
+        let (way, long, mid) = (r.b.sub(r.a).unit(), r.b.sub(r.a).long(), r.nose())
+        let c = Crest { a: r.a, way, mid, side: way.cross(mid), long, bend: r.bend, n: std.f64.ceil(long / (cell * 0.5)).to_u64() }
+        let id = s.crests.len().to_u32()
+        s.crests.push(c)
+        for i in 0..c.n + 2 {
+            let p = r.a.add(way.mul(c.far(i)))
+            let q = Cube.around(p, room)
+            let f = known.get_cloned(q) ?? s.flocks.len()
+            if f == s.flocks.len() {
+                known.insert(q, f)
+                s.flocks.push(Flock { mid: contact.vec(q.x.to_f64() + 0.5, q.y.to_f64() + 0.5, q.z.to_f64() + 0.5).mul(room) })
+            }
+            s.flocks[f].places.push((id, i.to_u32()))
+            s.flocks[f].wide = std.f64.max(s.flocks[f].wide, p.sub(s.flocks[f].mid).long() + THIN * cell + 2.0 * c.half(i))
+        }
+    }
+}
+
+/// Put the beads of a flock on their edges. Something round has many edges close together, and some of them
+/// hold the sheet as well as all, as long as each way out has one and none sticks out farther. The sharpest
+/// ones choose their places first. No sheet gets to an edge that is inside of another thing or right at it.
+priv fn Sheet.hatch(mut s: Sheet, ground: contact.Shape, f: u64) {
+    let (cell, deep) = (std.f64.max(s.across(), s.along()), s.gap() * 0.5)
+    let room = THIN * cell
+    let places = s.flocks[f].places.clone()
+    places.sort_by(|a, b| -> std.Ordering {
+        let (p, q) = (s.crests[a.0.to_u64()].bend, s.crests[b.0.to_u64()].bend)
+        if p > q || (p == q && (a.0 < b.0 || (a.0 == b.0 && a.1 < b.1))) { .Less } else { .Greater }
+    })
+    let first = s.beads.len()
+    // The last bead in each cube, and the one before it in the same cube, counted from 1.
+    let (last, before): (Map<Cube, u64>, Vec<u64>) = (Map.new(), [])
+    for (id, place) in places {
+        let (r, i) = (s.crests[id.to_u64()], place.to_u64())
+        let (far, half) = (r.far(i), r.half(i))
+        let p = r.a.add(r.way.mul(far))
+        if ground.shuts(p, r.mid, 0.0, BURIED) { continue }
+        // Its part of the edge.
+        let (from, to) = (std.f64.min(far, half), std.f64.min(r.long - far, half))
+        let c = Cube.around(p, room)
+        let turns = if r.bend > 2.0 * LEAN { std.f64.ceil(r.bend / (2.0 * LEAN)).to_u64() } else { 0 }
+        for t in 0..=turns {
+            let turn = if turns > 0 { r.bend * (t.to_f64() / turns.to_f64() - 0.5) } else { 0.0 }
+            let nose = r.mid.mul(std.f64.cos(turn)).add(r.side.mul(std.f64.sin(turn)))
+            if ground.shuts(p, nose, 2.0 * s.gap(), 2.0 * s.gap()) { continue }
+            // The nearest one that does the same already.
+            let (same, near) = (0u64, room)
+            for q in 0i64..27 {
+                let b = last.get_cloned(Cube { x: c.x + q % 3 - 1, y: c.y + q / 3 % 3 - 1, z: c.z + q / 9 - 1 }) ?? 0
+                while b > 0 {
+                    let o = s.beads[first + b - 1]
+                    let away = o.home.sub(p).long()
+                    if (o.part == .Spot) == (i < 2) && away < near && o.nose.sub(nose).long() < LEAN && p.sub(o.home).dot(o.nose) <= deep { same = b; near = away }
+                    b = before[b - 1]
+                }
+            }
+            if same > 0 {
+                if i < 2 { continue }
+                // It looks after the threads that would have been for this one.
+                let k = first + same - 1
+                for n in [k, if s.beads[k].part == .Weft { k + 1 } else { k - 1 }] {
+                    let o = s.beads[n]
+                    for e in [p.sub(r.way.mul(from)), p.add(r.way.mul(to))] {
+                        let along = e.sub(o.home).dot(o.way)
+                        o.from = std.f64.min(o.from, along)
+                        o.to = std.f64.max(o.to, along)
+                        o.half = std.f64.max(o.half, std.f64.abs(along))
+                    }
+                    s.beads[n] = o
+                }
+                continue
+            }
+            let bead = Bead { part: .Spot, home: p, at: p, way: r.way, nose, mid: r.mid, inner: std.f64.sin(r.bend * 0.5) }
+            let parts: Vec<Part> = if i < 2 { [.Spot] } else { [.Weft, .Warp] }
+            for g in parts {
+                before.push(last.get_cloned(c) ?? 0)
+                s.beads.push(if g == .Spot { bead } else { Bead { part: g, from: -far, to: r.long - far, half, reach: cell, ..bead } })
+                last.insert(c, s.beads.len() - first)
+            }
+        }
+    }
+    // Beads in one place look together.
+    let k = first
+    while k < s.beads.len() {
+        let (n, all) = (k + 1, s.beads[k])
+        while n < s.beads.len() && s.beads[n].home.sub(all.home).long() == 0.0 && (s.beads[n].part == .Spot) == (all.part == .Spot) {
+            let o = s.beads[n]
+            all = Bead { from: std.f64.min(all.from, o.from), to: std.f64.max(all.to, o.to), half: std.f64.max(all.half, o.half), ..all }
+            n += 1
+        }
+        for i in k..n { s.beads[i] = Bead { from: all.from, to: all.to, half: all.half, ..s.beads[i] } }
+        k = n
+    }
+    for i in first..s.beads.len() { s.flocks[f].beads.push(i.to_u32()); s.wakes.push(0.0) }
+    s.flocks[f].there = true
+}
+
+/// An edge is inside of a thing that ends within this distance, in metres.
+const BURIED: f64 = 0.5
+/// Beads that look the same way keep this share of a cell between them.
+const THIN: f64 = 0.35
+@derive(Copy, Eq, Hash)
+priv struct Cube { x: i64, y: i64, z: i64 }
+/// The cube around a place, of those that are `room` metres wide.
+priv fn Cube.around(p: contact.V, room: f64) -> Cube { Cube { x: std.f64.floor(p.x / room).to_i64(), y: std.f64.floor(p.y / room).to_i64(), z: std.f64.floor(p.z / room).to_i64() } }
+
+/// A part of the sheet near a bead: the spot, where the bead would be for it, and the way from there to the spot.
+@derive(Copy)
+priv struct Nearby { part: Part, u: f64, v: f64, at: contact.V, way: contact.V }
+
+/// How far a point of the sheet may get until the beads look again, twice as far as at the speed of now.
+@inline priv fn Sheet.ahead(s: Sheet) -> f64 { 2.0 * LOOKS.to_f64() * s.quick }
+
+/// Does a sleeping bead have to look before its turn? Only when the sheet has become much faster.
+@inline fn Sheet.early(s: Sheet) -> bool { s.gone + 4.0 * s.quick >= s.watch }
+
+/// Find the sheet around the beads where it may have come since they looked last.
+fn Sheet.thread(mut s: Sheet, ground: contact.Shape) {
+    let cut = CUT * std.f64.max(s.across(), s.along())
+    let ahead = std.f64.max(s.gap() + s.ahead(), if s.gone == 0.0 { cut } else { 0.0 })
+    let grown = false
+    let hits: Vec<collide.Hit> = []
+    // Beads in one place share what is near them, or when to look again.
+    let (known, wake, spots): (u64, f64, Vec<Nearby>) = (0xFFFFFFFFu64, 0.0, [])
+    s.looks = LOOKS
+    s.watch = 1.0e30
+    s.busy.clear()
+    let now = s.gone + s.ahead()
+    let awake: Vec<u32> = []
+    for f in 0..s.flocks.len() {
+        if s.flocks[f].wakes <= now {
+            if !grown { grown = true; if !s.grow() { return } }
+            let m = s.flocks[f].mid
+            let near = s.tree[0].nearest([m.x.to_f32(), m.y.to_f32(), m.z.to_f32()]) catch { _ => continue }
+            let far = near.distance - s.flocks[f].wide
+            s.flocks[f].wakes = if far > ahead { s.gone + far - s.gap() } else { 0.0 }
+            if far <= ahead {
+                if !s.flocks[f].there { s.hatch(ground, f) }
+                for i in s.flocks[f].beads { awake.push(i) }
+                continue
+            }
+        }
+        s.watch = std.f64.min(s.watch, s.flocks[f].wakes)
+    }
+    awake.sort_by(|a, b| -> std.Ordering { if a < b { .Less } else { .Greater } })
+    for k in awake {
+        let i = k.to_u64()
+        if s.wakes[i] > now { s.watch = std.f64.min(s.watch, s.wakes[i]); continue }
+        let b = s.beads[i]
+        if b.push.dot(b.push) > 0.0 { s.busy.push(i.to_u32()); continue }
+        b.on = false
+        b.holds = false
+        b.out = contact.vec(0.0, 0.0, 0.0)
+        if known >= i || s.beads[known].home.sub(b.home).long() > 0.0 || (s.beads[known].part == .Spot) != (b.part == .Spot) {
+            known = i
+            let p = [b.home.x.to_f32(), b.home.y.to_f32(), b.home.z.to_f32()]
+            spots.clear()
+            wake = 0.0
+            s.tree[0].near(p, (ahead + b.half).to_f32(), mut hits) catch { _ => continue }
+            if hits.len() == 0 {
+                let near = s.tree[0].nearest(p) catch { _ => continue }
+                wake = s.gone + near.distance - b.half - s.gap()
+            }
+            for h in hits { s.around(b, h.triangle / 2, mut spots) }
+        }
+        // Where the sheet folds over an edge, more than one part of it is near. The bead holds the
+        // nearest one that lies the way in which its edge looks.
+        let (best, fits, near) = (1.0e30f64, false, 1.0e30f64)
+        let (low, inside) = (cut, spots.len())
+        for k in 0..spots.len() {
+            let n = spots[k]
+            if n.part != b.part { continue }
+            let far = n.way.long()
+            let fit = far > 1.0e-9 && b.faces(n.way, FACES)
+            near = std.f64.min(near, far)
+            if (fit && !fits) || (fit == fits && far < best) { best = far; fits = fit; b.u = n.u; b.v = n.v; b.at = n.at; b.on = true }
+            if !fit && far < low && b.under(n.way) { low = far; inside = k }
+        }
+        // A bead that the sheet cannot reach before the next look sleeps on, until it has come as near as that
+        // or another thread may have slid here.
+        if best > ahead { b.on = false }
+        s.wakes[i] = if b.on { 0.0 } else if near < 1.0e30 { s.gone + std.f64.min(near - s.gap(), 0.1 * std.f64.max(b.half, s.gap())) } else { wake }
+        if !b.on {
+            if near == 1.0e30 && wake > 0.0 { s.watch = std.f64.min(s.watch, wake) }
+            s.beads[i] = b
+            continue
+        }
+        s.busy.push(i.to_u32())
+        // Or the edge has come through the sheet, and that has to go back.
+        if !fits && inside < spots.len() {
+            let n = spots[inside]
+            let out = if low > 1.0e-6 { n.way.mul(-1.0 / low) } else { b.mid }
+            if b.faces(out, FACES) && s.cut(ground, b, n.u, n.v) {
+                b.u = n.u
+                b.v = n.v
+                b.at = n.at
+                b.out = out
+            }
+        }
+        s.beads[i] = b
+    }
+    for n in s.helpers {
+        let b = s.beads[n.to_u64()]
+        if b.on && b.holds && b.high < s.ahead() { s.busy.push(n) } else { s.beads[n.to_u64()].on = false }
+    }
+    if s.gone >= s.checks { let _ = s.rescue(ground) }
+}
+
+/// What a bead could hold of one cell: the nearest spot, or the threads around it that cross its part of the edge.
+priv fn Sheet.around(s: Sheet, b: Bead, cell: u64, mut spots: Vec<Nearby>) {
+    let (i, j) = (cell % (s.cols - 1), cell / (s.cols - 1))
+    let (x, y) = (i.to_f64(), j.to_f64())
+    if b.part == .Spot {
+        let (u, v) = (x + 0.5, y + 0.5)
+        for _ in 0u64..3 {
+            let (p, q) = s.track(u, v, b.home)
+            u = std.num.clamp(p, x, x + 1.0)
+            v = std.num.clamp(q, y, y + 1.0)
+        }
+        spots.push(Nearby { part: .Spot, u, v, at: b.home, way: s.spot(u, v).of(s.x).sub(b.home) })
+        return
+    }
+    let k = j * s.cols + i
+    for (warp, side, a) in [(true, 0.0f64, k), (true, 1.0, k + 1), (false, 0.0, k), (false, 1.0, k + s.cols)] {
+        let (p, q) = (at(s.x, a), at(s.x, if warp { a + s.cols } else { a + 1 }))
+        let .Some((t, far)) = b.crossed(p, q) else { continue }
+        if std.f64.abs(far) > b.half { continue }
+        t = std.num.clamp(t, 0.0, 1.0)
+        let place = b.home.add(b.way.mul(far))
+        spots.push(Nearby { part: if warp { .Warp } else { .Weft }, u: if warp { x + side } else { x + t }, v: if warp { y + t } else { y + side }, at: place, way: p.add(q.sub(p).mul(t)).sub(place) })
+    }
+}
+
+/// Where a piece of thread from `p` to `q` and the edge are nearest to each other: as a share of the piece,
+/// below 0 or above 1 where the thread before or after it may be nearer, and how far along the edge from
+/// the bead's place. Nothing if both go the same way.
+priv fn Bead.crossed(b: Bead, p: contact.V, q: contact.V) -> Option<(f64, f64)> {
+    let (d, e) = (q.sub(p), p.sub(b.home))
+    let (dd, dw, ew, de) = (d.dot(d), d.dot(b.way), e.dot(b.way), d.dot(e))
+    let det = dd - dw * dw
+    if !(det > ALONG * dd) { return .None }
+    let t = (dw * ew - de) / det
+    let far = ew + dw * std.num.clamp(t, 0.0, 1.0)
+    // Past its end, the end is what is nearest.
+    let end = std.num.clamp(far, b.from, b.to)
+    .Some((if end == far { t } else { (end * dw - de) / dd }, end))
+}
+
+/// Go along with the thread. False where the two have parted.
+priv fn Sheet.follow(s: Sheet, mut b: Bead) -> bool {
+    let warp = b.part == .Warp
+    let (first, step, last) = if warp { (b.u.to_u64(), s.cols, s.rows - 2) } else { (b.v.to_u64() * s.cols, 1u64, s.cols - 2) }
+    let k = std.num.min((if warp { b.v } else { b.u }).to_u64(), last)
+    let a = first + k * step
+    let .Some((t, far)) = b.crossed(at(s.x, a), at(s.x, a + step)) else { return false }
+    // Where two pieces meet, the one before or after may be nearer.
+    if t < 0.0 && k > 0 {
+        let .Some((q, end)) = b.crossed(at(s.x, a - step), at(s.x, a)) else { return false }
+        if q < 1.0 { k -= 1; t = q; far = end }
+    } else if t > 1.0 && k < last {
+        let .Some((q, end)) = b.crossed(at(s.x, a + step), at(s.x, a + 2 * step)) else { return false }
+        if q > 0.0 { k += 1; t = q; far = end }
+    }
+    b.at = b.home.add(b.way.mul(far))
+    let w = k.to_f64() + std.num.clamp(t, 0.0, 1.0)
+    if warp { b.v = w } else { b.u = w }
+    std.f64.abs(far) <= b.reach
+}
+
+/// Has the edge come through the sheet at this spot? Then faces that look the way in which it sticks out are
+/// between the spot and all the points around it.
+priv fn Sheet.cut(s: Sheet, ground: contact.Shape, b: Bead, u: f64, v: f64) -> bool {
+    let p = s.spot(u, v)
+    let m = p.of(s.x)
+    for (k, w) in p.shares() { if w > 0.0 && ground.passes(m, at(s.x, k), b.mid) == 0 { return false } }
+    true
+}
+
+/// Does a bead hold the sheet on the side where the points around the spot are? On the far side of
+/// something thin it would pull the sheet through.
+priv fn Sheet.beside(s: Sheet, ground: contact.Shape, b: Bead, p: Spot) -> bool {
+    let to = b.at.add(b.out.mul(s.gap()))
+    for (k, w) in p.shares() { if w > 0.0 && ground.passes(to, at(s.x, k), b.mid) != 0 { return false } }
+    true
+}
+
+/// Move a spot to where the sheet is nearest to a place, by one step of Newton's.
+@inline fn Sheet.track(s: Sheet, u: f64, v: f64, to: contact.V) -> (f64, f64) {
+    let p = s.spot(u, v)
+    let (pa, pb, pc, pd) = (at(s.x, p.a), at(s.x, p.b), at(s.x, p.c), at(s.x, p.d))
+    let across = pb.sub(pa).mul(1.0 - p.fv).add(pd.sub(pc).mul(p.fv))
+    let along = pc.sub(pa).mul(1.0 - p.fu).add(pd.sub(pb).mul(p.fu))
+    let away = to.sub(p.of(s.x))
+    let (aa, ab, bb) = (across.dot(across), across.dot(along), along.dot(along))
+    let (ra, rb) = (across.dot(away), along.dot(away))
+    let det = aa * bb - ab * ab
+    let (du, dv) = (0.0f64, 0.0f64)
+    if det > 1.0e-6 * aa * bb {
+        // Not farther than a cell at once: the sheet may be folded there.
+        du = std.num.clamp((ra * bb - rb * ab) / det, -1.0, 1.0)
+        dv = std.num.clamp((rb * aa - ra * ab) / det, -1.0, 1.0)
+    }
+    (std.num.clamp(u + du, 0.0, (s.cols - 1).to_f64()), std.num.clamp(v + dv, 0.0, (s.rows - 1).to_f64()))
+}
+
+/// Keep the sheet off the edges. Beads that share a cell depend on each other, so they go around again.
+fn Sheet.bow(mut s: Sheet, ground: contact.Shape, dt: f64) { for turn in 0..ROUNDS { s.bows(ground, dt, turn == 0) } }
+const ROUNDS: u64 = 3
+/// This share of the gap may be missing. Only what is deeper is lifted out.
+const SLOP: f64 = 0.1
+/// One bead carries no more than the cloth weighs so many times. Where the sheet can't get off an edge, say
+/// because it is held inside of the thing, the bead would push harder with every step.
+const BEARS: f64 = 5.0
+
+priv fn Sheet.bows(mut s: Sheet, ground: contact.Shape, dt: f64, first: bool) {
+    let square = dt * dt
+    let most = BEARS * GRAVITY * s.fabric.weight * s.width * s.length
+    for n in 0..s.busy.len() {
+        let i = s.busy[n].to_u64()
+        let b = s.beads[i]
+        if !b.on || !b.holds { continue }
+        let p = s.spot(b.u, b.v)
+        let give = square * (p.wa * p.wa * s.light[p.a] + p.wb * p.wb * s.light[p.b] + p.wc * p.wc * s.light[p.c] + p.wd * p.wd * s.light[p.d])
+        if !(give > 0.0) { continue }
+        // The bead has pushed the sheet already as hard as in the step before.
+        let now = p.of(s.next).sub(b.push.mul(give))
+        let gap = s.away(p)
+        let push = std.f64.max(0.0, std.f64.min(0.0, b.high) + gap - now.sub(b.at).dot(b.out))
+        let low = b.high + SLOP * gap
+        if b.push.dot(b.push) == 0.0 && (push > 0.0 || low < 0.0) && !b.own && !s.beside(ground, b, p) {
+            s.beads[i] = Bead { on: false, holds: false, out: contact.vec(0.0, 0.0, 0.0), ..b }
+            continue
+        }
+        // What is too deep already comes out without speed. Pushed out, it would swing.
+        if first && low < 0.0 { s.raise(p, b.out.mul(sunk(low, dt) - low), square / give) }
+        let new = b.out.mul(std.f64.min(most, push / give))
+        let f = new.sub(b.push).mul(square)
+        b.push = new
+        s.beads[i] = b
+        for (k, w) in p.shares() { plus(mut s.next, k, f.mul(w * s.light[k])) }
+    }
+}
+
+/// Move a spot of the sheet at the end of the step, over and above its motion. Close to a held point the
+/// next one would have to go many times as far. It doesn't.
+priv fn Sheet.raise(mut s: Sheet, p: Spot, way: contact.V, heavy: f64) {
+    for (i, w) in p.shares() { plus(mut s.lift, i, way.mul(std.f64.min(2.0, w * s.light[i] * heavy))) }
+    s.lifts = true
+}
+
+/// The sheet sticks to an edge as if by a stiff spring that slides when it is pulled too hard. The spring
+/// and what calms it, as shares of the stiffest ones that a step can follow.
+const STICK: f64 = 0.3
+const DASH: f64 = 0.3
+
+/// The forces of the beads at the spots where the sheet is now: the push of the last step, and what holds
+/// the sheet back from sliding.
+fn Sheet.lean(mut s: Sheet, dt: f64) {
+    let zero = contact.vec(0.0, 0.0, 0.0)
+    for n in 0..s.busy.len() {
+        let i = s.busy[n].to_u64()
+        let b = s.beads[i]
+        if !b.on { continue }
+        if b.part == .Spot {
+            let (u, v) = s.track(b.u, b.v, b.at)
+            b.u = u
+            b.v = v
+        } else if !s.follow(mut b) {
+            s.beads[i] = Bead { on: false, holds: false, push: zero, rub: zero, out: zero, ..b }
+            continue
+        }
+        let p = s.spot(b.u, b.v)
+        let d = p.of(s.x).sub(b.at)
+        let far = d.long()
+        // A sheet that was pressed into the edge goes back the way it came.
+        let back = b.out.dot(b.out) > 0.0 && b.under(d)
+        b.holds = back || (far > 1.0e-9 && b.faces(d, if b.push.dot(b.push) > 0.0 { HOLDS } else { FACES }))
+        if b.holds && !back { b.out = d.mul(1.0 / far) }
+        b.high = d.dot(b.out) - s.away(p)
+        // The push goes along with the sheet as it turns.
+        b.push = if b.holds { b.out.mul(b.push.long()) } else { zero }
+        if b.push.dot(b.push) > 0.0 { for (k, _) in p.shares() { s.next[3 * k] = 0.0 } } else { b.rub = zero }
+        s.beads[i] = b
+    }
+    // How much of the beads each point has. Together their springs may not be too stiff.
+    for i in s.busy {
+        let b = s.beads[i.to_u64()]
+        if !b.on || b.push.dot(b.push) == 0.0 { continue }
+        for (k, w) in s.spot(b.u, b.v).shares() { s.next[3 * k] += w }
+    }
+    for n in 0..s.busy.len() {
+        let i = s.busy[n].to_u64()
+        let b = s.beads[i]
+        if !b.on || b.push.dot(b.push) == 0.0 { continue }
+        let p = s.spot(b.u, b.v)
+        let give = 0.0f64
+        for (k, w) in p.shares() { give += w * s.next[3 * k] * s.light[k] }
+        let all = b.push
+        if give > 0.0 {
+            let slid = p.of(s.v)
+            slid = slid.sub(b.out.mul(slid.dot(b.out))).mul(1.0 / (give * dt))
+            let rub = b.rub.sub(b.out.mul(b.rub.dot(b.out))).sub(slid.mul(STICK))
+            let calmed = rub.sub(slid.mul(DASH))
+            let (long, most) = (calmed.long(), s.fabric.grip * b.push.long())
+            let part = if long > most { most / long } else { 1.0 }
+            b.rub = rub.mul(part)
+            s.beads[i] = b
+            all = all.add(calmed.mul(part))
+        }
+        for (k, w) in p.shares() { plus(mut s.force, k, all.mul(w)) }
+    }
+}
