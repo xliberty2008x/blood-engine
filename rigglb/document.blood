@@ -42,6 +42,9 @@ pub struct Surface {
     pub node: str
     /// Empty when the primitive has no material, or an unnamed one.
     pub material: str
+    /// The numbers of the node and of the primitive in its mesh, as `Print` has them.
+    pub node_id: u64
+    pub primitive: u64
     pub vertex: u64
     pub vertices: u64
     /// None where the surface has curves for hair in place of triangles.
