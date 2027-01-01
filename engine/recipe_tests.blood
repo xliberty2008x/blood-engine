@@ -1,0 +1,46 @@
+/// Recipes: what a scene may choose in a piece, and what it hears when it chooses wrong.
+namespace engine
+
+priv const POST: str = r##"{"version":3,"about":"a post","needs":{"bounces":32},
+"params":{"height":{"default":2,"min":1,"max":4},"paint":{"default":"#112233"},"count":{"default":3}},
+"objects":[{"id":"post","at":[0,"=height / 2",0],"size":["=(1 + height) * -0.5",0.5],"color":"=paint","seed":"=count * 2"}]}"##
+
+priv fn filled(set: str) -> (Option<Recipe>, Report) {
+    let r = Report.new("check")
+    let choices = try { std.json.decode<std.json.Value>(set)? } catch { _ => std.json.Value.Null }
+    let out = fill_recipe(POST, choices, "post.json", mut r)
+    (out, r)
+}
+
+test "engine: a recipe takes its defaults and drops what describes it" {
+    let (out, r) = filled("null")
+    assert r.ok
+    let .Some(p) = out else { assert false; return }
+    assert p.version == 3 && p.about == "a post" && p.bounces == .Some(32)
+    assert p.text == r##"{"objects":[{"id":"post","at":[0,1,0],"size":[-1.5,0.5],"color":"#112233","seed":6}]}"##
+}
+
+test "engine: a scene chooses the numbers and strings of a recipe" {
+    let (out, r) = filled(r##"{"height":3.5,"paint":"#ffffff"}"##)
+    assert r.ok
+    let .Some(p) = out else { assert false; return }
+    assert p.text == r##"{"objects":[{"id":"post","at":[0,1.75,0],"size":[-2.25,0.5],"color":"#ffffff","seed":6}]}"##
+}
+
+test "engine: a wrong choice is a finding, never a silent default" {
+    let (out, r) = filled(r##"{"height":9}"##)
+    assert out.is_none() && r.has("out_of_range")
+    let (out, r) = filled(r##"{"hieght":2}"##)
+    assert out.is_none() && r.has("unknown_param")
+    let (out, r) = filled(r##"{"height":"tall"}"##)
+    assert out.is_none() && r.has("bad_value")
+}
+
+test "engine: a broken expression is a finding" {
+    for bad in ["=nothing", "=1 +", "=(2", "=2 2", "=1 / 0", "=paint * 2"] {
+        let r = Report.new("check")
+        let text = "{\"params\":{\"paint\":{\"default\":\"red\"}},\"x\":\"$bad\"}"
+        assert fill_recipe(text, std.json.Value.Null, "f", mut r).is_none()
+        assert r.has("bad_expression")
+    }
+}
