@@ -406,6 +406,9 @@ pub struct SnowDoc {
     pub size: Vec<f64> = [5.0, 5.0]
     /// How far the snow goes on beyond it. 0: it ends there.
     pub far: f64 = 200.0
+    /// The pressure that presses the snow to half of its depth: about 2 for powder, 4 for snow a day old and
+    /// 15 for a crust. Things with a weight, in `bodies`, sink as deep as it lets them.
+    pub half_kpa: f64 = 4.0
     /// Gentle hills, up to this high and about a metre apart.
     pub swell: f64 = 0.03
     /// Share of the place that is covered with crumbs, and how wide the largest are.

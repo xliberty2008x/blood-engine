@@ -1,0 +1,42 @@
+{
+  "format": "blood.scene/1",
+  "name": "weights in the snow",
+  "materials": [
+    {"id": "snow", "color": "#e9edf2", "roughness": 0.9},
+    {"id": "wood", "recipe": "oak_quartersawn", "scale": 0.4},
+    {"id": "bark", "color": "#5d4636", "roughness": 0.95},
+    {"id": "blue", "color": "#3f6f9f", "roughness": 0.5},
+    {"id": "red", "color": "#a8352a", "roughness": 0.5},
+    {"id": "twigs", "color": "#4b3f38", "roughness": 0.9},
+    {"id": "needles", "color": "#3f4d38", "roughness": 0.7}
+  ],
+  "snow": [
+    {"id": "ground", "material": "snow", "depth": 0.1, "size": [2.4, 2.4], "cell_mm": 5, "crumbs": 0.04, "crumb_mm": 60}
+  ],
+  "woods": [
+    {"id": "pines", "kind": "pine", "area": [[-45, -8], [45, -8], [60, -90], [-60, -90]], "spacing": 4.2, "height": [10, 17], "bark": "bark", "needles": "needles", "snow": "snow"},
+    {"id": "brush", "kind": "bush", "area": [[-30, -6], [30, -6], [40, -40], [-40, -40]], "spacing": 1.8, "height": [0.6, 1.8], "bark": "twigs", "snow": "snow"}
+  ],
+  "objects": [
+    {"id": "stool__seat", "shape": {"kind": "cylinder", "radius": 0.17, "height": 0.03, "round": 0.006}, "at": [-0.42, 0.435, -0.1], "material": "wood"},
+    {"id": "stool__a", "shape": {"kind": "cylinder", "radius": 0.018, "height": 0.42, "round": 0.003}, "at": [-0.42, 0.21, 0.02], "material": "wood"},
+    {"id": "stool__b", "shape": {"kind": "cylinder", "radius": 0.018, "height": 0.42, "round": 0.003}, "at": [-0.524, 0.21, -0.16], "material": "wood"},
+    {"id": "stool__c", "shape": {"kind": "cylinder", "radius": 0.018, "height": 0.42, "round": 0.003}, "at": [-0.316, 0.21, -0.16], "material": "wood"},
+    {"id": "light_box", "shape": {"kind": "box", "size": [0.13, 0.13, 0.13], "round": 0.005}, "at": [-0.06, 0.065, 0.2], "turn": [0, 20, 0], "material": "blue"},
+    {"id": "heavy_box", "shape": {"kind": "box", "size": [0.13, 0.13, 0.13], "round": 0.005}, "at": [0.18, 0.065, 0.2], "turn": [0, 20, 0], "material": "red"},
+    {"id": "log", "shape": {"kind": "cylinder", "radius": 0.06, "height": 0.6, "round": 0.008}, "at": [0.22, 0.3, -0.25], "turn": [78, 0, 80], "material": "bark"}
+  ],
+  "bodies": [
+    {"node": "stool__*", "kind": "rigid", "mass_kg": 4.2},
+    {"node": "light_box", "kind": "rigid", "mass_kg": 0.5},
+    {"node": "heavy_box", "kind": "rigid", "mass_kg": 20},
+    {"node": "log", "kind": "rigid", "mass_kg": 5}
+  ],
+  "lights": [
+    {"id": "sun", "at": [-11, 4.5, 3], "color": "#ffe3c0", "power": 8000, "kind": {"kind": "area", "size": [1.5, 1.5], "target": [0, 0, 0]}}
+  ],
+  "cameras": [
+    {"id": "near", "eye": [0.02, 0.5, 1.1], "target": [-0.07, 0.1, 0.0], "fov_deg": 37}
+  ],
+  "render": {"width": 960, "height": 720, "samples": 24, "exposure": 0.86, "ambient": "#dfe5ec", "ambient_power": 0.8, "haze": {"half_m": 80, "from_m": 8}}
+}
