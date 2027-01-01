@@ -1,0 +1,207 @@
+/// Where a cloth is held: points and lines of its pattern, and their places in the world.
+namespace cloth
+
+pub struct Hold {
+    /// One point of the pattern or the two ends of a line on it, in metres from its left upper corner.
+    pub on: Vec<(f64, f64)>
+    /// The place of the point, or the way that the line follows: two places or more. Where the way is
+    /// shorter than the line, the cloth gathers in folds.
+    pub at: Vec<contact.V>
+    /// Hold only this many points of the line, evenly from end to end, as rings and hooks do. 0 holds
+    /// all of it.
+    pub rings: u64 = 0
+    /// How uneven the folds are, from 0 to 1. Rings slide, so they never hang at equal distances.
+    pub uneven: f64 = 0.0
+    pub seed: u64 = 1
+}
+
+/// Folds of a line that is held all along are this many bending lengths wide, front and back together.
+const RIPPLE: f64 = 3.0
+
+/// A held line that can be asked where each of its points goes.
+struct Rail {
+    /// Where the line begins on the pattern, which way it goes there, and how long it is.
+    from: (f64, f64)
+    way: (f64, f64)
+    long: f64
+    at: Vec<contact.V>
+    /// Length of the way up to each of its corners.
+    far: Vec<f64>
+    /// The cloth crosses the way at these lengths of it, every `half` metres of cloth, and this is the
+    /// largest angle at which it goes from one crossing to the next.
+    half: f64
+    cross: Vec<f64>
+    turn: Vec<f64>
+    /// Places of the line at even distances from end to end, where its folds don't have all the room that
+    /// they would take. Empty if they have.
+    tape: Vec<contact.V> = []
+}
+
+/// How long the way of a hold is, in metres.
+fn Hold.way(h: Hold) -> f64 {
+    let sum = 0.0f64
+    for i in 1..h.at.len() { sum += h.at[i].sub(h.at[i - 1]).long() }
+    sum
+}
+
+/// `ripple` is the width of half a fold where no rings give one.
+fn Hold.rail(h: Hold, ripple: f64) -> Rail {
+    let (dx, dy) = (h.on[1].0 - h.on[0].0, h.on[1].1 - h.on[0].1)
+    let long = std.f64.sqrt(dx * dx + dy * dy)
+    let far: Vec<f64> = [0.0]
+    for i in 1..h.at.len() { far.push(far[i - 1] + h.at[i].sub(h.at[i - 1]).long()) }
+    let way = far[far.len() - 1]
+    let parts = if h.rings > 1 { h.rings - 1 } else { std.f64.max(1.0, std.f64.round(long / ripple)).to_u64() }
+    let half = long / parts.to_f64()
+    // No part can be longer than its cloth, so little slack leaves little room for uneven folds.
+    let room = std.f64.max(0.0, std.f64.min(h.uneven, 0.98 * long / way - 1.0))
+    let (shares, sum): (Vec<f64>, f64) = ([], 0.0)
+    let seed = h.seed.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(0x632BE59BD9B4E019)
+    for _ in 0..parts {
+        let share = 1.0 + room * (2.0 * chance(mut seed) - 1.0)
+        shares.push(share)
+        sum += share
+    }
+    let (cross, turn): (Vec<f64>, Vec<f64>) = ([0.0], [])
+    for k in 0..parts {
+        let part = way * shares[k] / sum
+        cross.push(cross[k] + part)
+        turn.push(if part > 0.998 * half { 0.0 } else { swerve(part / half) })
+    }
+    Rail { from: h.on[0], way: (dx / long, dy / long), long, at: h.at.clone(), far, half, cross, turn }
+}
+
+/// Does the cloth fold along the line?
+fn Rail.folds(r: Rail) -> bool { for t in r.turn { if t > 0.0 { return true } }; false }
+
+/// The next number of a row that looks like chance and is always the same, from 0 to 1.
+fn chance(mut seed: u64) -> f64 {
+    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (seed >> 40).to_f64() / 16777216.0
+}
+
+/// The curve that a strip bends least in when its ends come together turns by an angle that goes to
+/// and fro like a wave. This is the largest angle, for a strip that takes `share` of its length.
+priv fn swerve(share: f64) -> f64 {
+    let (lo, hi) = (0.0f64, 2.3f64)
+    for _ in 0u64..50 {
+        let mid = 0.5 * (lo + hi)
+        if wave(mid, 1.0, 1.0).0 > share { lo = mid } else { hi = mid }
+    }
+    0.5 * (lo + hi)
+}
+
+/// How far along and to the side the curve gets within `s` metres, when it crosses the way after `half`.
+priv fn wave(turn: f64, half: f64, s: f64) -> (f64, f64) {
+    let (x, z) = (0.0f64, 0.0f64)
+    let step = s / 16.0
+    for i in 0u64..=16 {
+        let share = if i == 0 || i == 16 { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 }
+        let angle = turn * std.f64.cos(std.f64.PI * step * i.to_f64() / half)
+        x += share * std.f64.cos(angle)
+        z += share * std.f64.sin(angle)
+    }
+    (x * step / 3.0, z * step / 3.0)
+}
+
+/// The place of the point of the line that is `s` metres from its beginning, folds and all.
+fn Rail.place(r: Rail, s: f64) -> contact.V {
+    if r.tape.len() == 0 || s < 0.0 || s > r.long { let (on, aside) = r.fold(s); return on.add(aside) }
+    let far = s / r.long * (r.tape.len() - 1).to_f64()
+    let k = std.num.min(far.to_u64(), r.tape.len() - 2)
+    r.tape[k].add(r.tape[k + 1].sub(r.tape[k]).mul(far - k.to_f64()))
+}
+
+/// Where the line is `s` metres from its beginning, and how far to the side its fold goes there.
+priv fn Rail.fold(r: Rail, s: f64) -> (contact.V, contact.V) {
+    let inside = std.num.clamp(s, 0.0, r.long)
+    let part = std.num.min((inside / r.half).to_u64(), r.turn.len() - 1)
+    let rest = inside - part.to_f64() * r.half
+    let (along, aside) = if r.turn[part] > 0.0 { wave(r.turn[part], r.half, rest) } else { (rest / r.half * (r.cross[part + 1] - r.cross[part]), 0.0f64) }
+    along += r.cross[part]
+    // Folds go to the front and to the back by turns.
+    if part % 2 == 1 { aside = -aside }
+    let k = 0u64
+    while k + 2 < r.at.len() && along > r.far[k + 1] { k += 1 }
+    let way = r.at[k + 1].sub(r.at[k]).unit()
+    let side = way.cross(contact.vec(0.0, 1.0, 0.0))
+    side = if side.long() > 0.01 { side.unit() } else { contact.vec(1.0, 0.0, 0.0) }
+    (r.at[k].add(way.mul(along - r.far[k] + s - inside)), side.mul(aside))
+}
+
+/// The folds are looked at every so many metres of the line.
+const TAPE: f64 = 0.002
+
+/// Folds of a line beside a wall or above things have only the room that is there: they stay `gap` metres
+/// away from what they would go into.
+fn Rail.beside(mut r: Rail, ground: contact.Shape, gap: f64) {
+    if ground.is_empty() || !r.folds() { return }
+    let n = std.f64.ceil(r.long / TAPE).to_u64() + 1
+    let step = r.long / (n - 1).to_f64()
+    let (on, off, share): (Vec<contact.V>, Vec<contact.V>, Vec<f64>) = ([], [], [])
+    let free = true
+    for i in 0..n {
+        let (p, d) = r.fold(step * i.to_f64())
+        let to = ground.enters(p, p.add(d), gap, CLEAR)
+        on.push(p)
+        off.push(d)
+        share.push(if d.long() > 0.0 { to.sub(p).long() / d.long() } else { 1.0 })
+        if share[i] < 0.9999 { free = false }
+    }
+    if free { return }
+    // Two places on the line get no farther apart than the cloth between them reaches.
+    for _ in 0u64..2 {
+        for i in 1..n { share[i] = near(on[i].sub(on[i - 1]).sub(off[i - 1].mul(share[i - 1])), off[i], share[i], step) }
+        for k in 1..n { let i = n - 1 - k; share[i] = near(on[i].sub(on[i + 1]).sub(off[i + 1].mul(share[i + 1])), off[i], share[i], step) }
+    }
+    r.tape = Vec.from_fn(n, |i| on[i].add(off[i].mul(share[i])))
+}
+
+/// The largest share up to `most` at which `d` and this share of `off` together are no longer than `long`, if
+/// there is any.
+priv fn near(d: contact.V, off: contact.V, most: f64, long: f64) -> f64 {
+    let (a, b, c) = (off.dot(off), d.dot(off), d.dot(d) - long * long)
+    if a * most * most + 2.0 * b * most + c <= 0.0 || a == 0.0 { return most }
+    let root = b * b - a * c
+    if root < 0.0 { return most }
+    std.num.clamp((std.f64.sqrt(root) - b) / a, 0.0, most)
+}
+
+/// A point of the grid that is held, and where it has to be.
+@derive(Copy)
+struct Pin { i: u64, to: contact.V }
+
+/// The points of this grid that the holds take. Where two of them want the same point, the first has it.
+fn Sheet.pins(s: Sheet, holds: [Hold], ripple: f64, ground: contact.Shape) -> Vec<Pin> {
+    let out: Vec<Pin> = []
+    let taken = Vec.filled(s.cols * s.rows, false)
+    for h in holds {
+        if h.on.len() == 1 {
+            let i = s.index(h.on[0])
+            if !taken[i] { taken[i] = true; out.push(Pin { i, to: ground.outside(h.at[0], s.gap()) }) }
+            continue
+        }
+        let r = h.rail(ripple)
+        r.beside(ground, s.gap())
+        // As many places as there are rings, or so many that no point of the grid is left out.
+        let n = if h.rings > 1 { h.rings - 1 } else { std.f64.ceil(2.0 * r.long / std.f64.min(s.across(), s.along())).to_u64() }
+        for k in 0..=n {
+            let far = r.long * k.to_f64() / n.to_f64()
+            let i = s.index((r.from.0 + r.way.0 * far, r.from.1 + r.way.1 * far))
+            if taken[i] { continue }
+            taken[i] = true
+            // The point that is there may be a little farther along.
+            let (x, y) = ((i % s.cols).to_f64() * s.across() - r.from.0, (i / s.cols).to_f64() * s.along() - r.from.1)
+            let on = if h.rings > 1 { far } else { std.num.clamp(x * r.way.0 + y * r.way.1, 0.0, r.long) }
+            out.push(Pin { i, to: ground.outside(r.place(on), s.gap()) })
+        }
+    }
+    out
+}
+
+/// The point of the grid that is nearest to a place on the pattern.
+priv fn Sheet.index(s: Sheet, on: (f64, f64)) -> u64 {
+    let i = std.num.min((std.f64.max(0.0, on.0) / s.across() + 0.5).to_u64(), s.cols - 1)
+    let j = std.num.min((std.f64.max(0.0, on.1) / s.along() + 0.5).to_u64(), s.rows - 1)
+    j * s.cols + i
+}

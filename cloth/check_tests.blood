@@ -1,0 +1,36 @@
+namespace cloth
+
+priv fn refused(p: Plan) -> str { try { p.check()?; "" } catch { Problem { code, at, .. } => "$code $at" } }
+priv fn held(move at: Vec<contact.V>, rings: u64) -> Plan {
+    Plan { fabric: COTTON, width: 1.0, length: 0.5, holds: [Hold { on: [(0.0, 0.0), (1.0, 0.0)], at, rings }] }
+}
+
+test "cloth: a plan that cannot be laid is refused with a code and the field" {
+    let (o, x, y) = (contact.vec(0.0, 0.0, 0.0), contact.vec(1.0, 0.0, 0.0), contact.vec(0.0, 1.0, 0.0))
+    let good = Plan { fabric: COTTON, width: 1.0, length: 0.5 }
+    assert refused(good) == ""
+    assert refused(Plan { fabric: Fabric { weight: -0.1, ..COTTON }, width: 1.0, length: 0.5 }) == "positive fabric.weight"
+    assert refused(Plan { fabric: Fabric { grip: -0.1, ..COTTON }, width: 1.0, length: 0.5 }) == "range fabric.grip"
+    assert refused(Plan { fabric: COTTON, width: 0.0, length: 0.5 }) == "positive width"
+    assert refused(Plan { fabric: COTTON, width: 1.0, length: std.f64.NAN }) == "positive length"
+    assert refused(Plan { fabric: COTTON, width: 1.0, length: 0.5, cell: 0.0001 }) == "too_fine cell"
+    assert refused(Plan { fabric: COTTON, width: 1.0, length: 0.5, across: x, along: x }) == "direction across"
+    assert refused(Plan { fabric: COTTON, width: 1.0, length: 0.5, ties: [Tie { at: o, radius: 0.0 }] }) == "positive ties[0].radius"
+    assert refused(Plan { fabric: COTTON, width: 1.0, length: 0.5, holds: [Hold { on: [(0.0, 0.6)], at: [o] }] }) == "range holds[0].on"
+    assert refused(Plan { fabric: COTTON, width: 1.0, length: 0.5, holds: [Hold { on: [(0.0, 0.0)], at: [o, x] }] }) == "count holds[0].at"
+    assert refused(held(move [o, contact.vec(0.5, 0.0, 0.0)], 5)) == ""
+    assert refused(held(move [o, contact.vec(1.2, 0.0, 0.0)], 0)) == "too_far holds[0].at"
+    assert refused(held(move [o, contact.vec(0.5, 0.0, 0.0)], 1)) == "count holds[0].rings"
+    // Two corners half a metre apart cannot be a metre apart in the world.
+    let far = Plan { fabric: COTTON, width: 1.0, length: 0.5, holds: [Hold { on: [(0.0, 0.0)], at: [o] }, Hold { on: [(0.0, 0.5)], at: [y] }] }
+    assert refused(far) == "too_far holds[1].at"
+}
+
+test "cloth: every fabric has a name, and an unknown name has none" {
+    for name in FABRICS {
+        let f = Fabric.named(name) ?? Fabric { weight: 0.0, bend: 0.0, thickness: 0.0 }
+        Plan { fabric: f, width: 1.0, length: 1.0 }.check()?
+        assert f.bending_length() > 0.005 && f.bending_length() < 0.03
+    }
+    assert Fabric.named("Cotton").is_none()
+}

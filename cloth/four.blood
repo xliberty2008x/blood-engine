@@ -1,0 +1,18 @@
+/// Points as the processor likes them best: four numbers at once, x, y, z and a zero. For that every list
+/// of points is one number longer than its points are.
+namespace cloth
+
+@inline(always) fn get(x: [f64], i: u64) -> simd<f64, 4> { std.simd.f64x4.load_slice(x, 3 * i) * std.simd.f64x4.from_array([1.0, 1.0, 1.0, 0.0]) }
+/// Add to a point of a list. The first number of the next point stays as it is.
+@inline(always) fn more(mut x: Vec<f64>, i: u64, by: simd<f64, 4>) { std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(x, 3 * i) + by, mut x, 3 * i) }
+@inline(always) fn times(a: simd<f64, 4>, k: f64) -> simd<f64, 4> { a * std.simd.f64x4.splat(k) }
+@inline(always) fn dot(a: simd<f64, 4>, b: simd<f64, 4>) -> f64 { std.simd.f64x4.reduce_add(a * b) }
+@inline(always) fn four(x: f64, y: f64, z: f64) -> simd<f64, 4> { std.simd.f64x4.from_array([x, y, z, 0.0]) }
+/// Give a point of a list another place.
+@inline(always) fn lay(mut x: Vec<f64>, i: u64, p: simd<f64, 4>) {
+    std.simd.f64x4.store_slice(std.simd.f64x4.select(std.simd.boolx4.from_array([true, true, true, false]), p, std.simd.f64x4.load_slice(x, 3 * i)), mut x, 3 * i)
+}
+@inline(always) fn crossed(a: simd<f64, 4>, b: simd<f64, 4>) -> simd<f64, 4> {
+    let (p, q) = (std.simd.f64x4.to_array(a), std.simd.f64x4.to_array(b))
+    four(p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0])
+}

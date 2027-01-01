@@ -1,0 +1,224 @@
+/// How a cloth begins: hanging in folds from the longest line at its rim, with nothing in its way. For that it
+/// is turned around the line, or folded to and fro under it where it is longer than its way down. From there
+/// it comes down onto the things. Held by a line in its middle, like a towel over a bar, it goes down on both
+/// sides of that. What is held nowhere, or only at points, begins flat.
+namespace cloth
+
+/// How a cloth hangs from its line as it begins.
+@derive(Copy, Show)
+pub struct Begin {
+    /// How far it is turned around the line, in radians. 0 is straight down. Held in its middle, its two parts
+    /// are turned away from each other by this much each.
+    pub tilt: f64 = 0.0
+    /// The share of its length that it takes. The rest is in folds that go to and fro.
+    pub share: f64 = 1.0
+    /// To which side of the line the folds go: 1 or -1.
+    pub side: f64 = 1.0
+}
+fn Begin.straight(b: Begin) -> bool { b.tilt == 0.0 && b.share == 1.0 }
+
+/// The angle between two ways that are tried, in radians: 10 degrees.
+const TRY: f64 = 0.17453292519943295
+/// The shares of the length that are tried are this far apart. The last one is the smallest.
+const FOLDED: f64 = 0.1
+const TIGHTEST: f64 = 0.3
+/// Cloth between two folds of the beginning, in metres, or one cell where that is more.
+const FOLD: f64 = 0.08
+/// This close to the line that holds it, or to the place of a held point, a cloth may touch what holds it, in metres.
+const CLEAR: f64 = 0.04
+/// The same for a line in the middle of a cloth, which lies on something.
+const ON: f64 = 0.01
+/// A line is at the rim of a cloth where no more than this share of the cloth is beyond it.
+const RIM: f64 = 0.15
+/// Threads this far apart look for things in the way, in metres.
+const FEEL: f64 = 0.02
+
+/// The line that a cloth hangs from at first, and the way in which the rest of it goes away from there.
+struct Hang {
+    rail: Rail
+    /// On which side of the line most of the pattern is.
+    sign: f64
+    way: contact.V
+    down: contact.V
+    /// The line is in the middle, and the cloth goes down on both sides of it.
+    both: bool
+}
+
+fn Plan.hang(plan: Plan, ripple: f64, ground: contact.Shape) -> Option<Hang> {
+    let best = 0.0f64
+    let from: Option<Hang> = .None
+    // A line in the middle counts only where there is none at the rim.
+    for both in [false, true] {
+        if from.is_some() { break }
+        for h in plan.holds {
+            if h.on.len() < 2 || h.way() <= best { continue }
+            let r = h.rail(ripple)
+            // How much of the pattern is on either side of the line.
+            let (lo, hi) = r.sides(plan.width, plan.length)
+            if (std.f64.min(-lo, hi) > RIM * (hi - lo)) != both { continue }
+            best = h.way()
+            r.beside(ground, plan.fabric.gap())
+            let way = r.at[r.at.len() - 1].sub(r.at[0]).unit()
+            let down = contact.vec(0.0, -1.0, 0.0)
+            down = down.sub(way.mul(down.dot(way)))
+            if down.long() < 0.3 { down = plan.at.sub(r.at[0]); down = down.sub(way.mul(down.dot(way))) }
+            down = if down.long() > 1.0e-6 { down.unit() } else { contact.vec(1.0, 0.0, 0.0) }
+            from = .Some(Hang { rail: r, sign: if hi > -lo { 1.0 } else { -1.0 }, way, down, both })
+        }
+    }
+    from
+}
+
+/// The sheet as it begins.
+fn Plan.start(plan: Plan, points: (u64, u64), ripple: f64, begin: Begin, ground: contact.Shape) -> Sheet {
+    let s = Sheet.flat(plan.fabric, (plan.width, plan.length), points, (plan.at, plan.across, plan.along))
+    let .Some(h) = plan.hang(ripple, ground) else { return s }
+    let r = h.rail
+    // Folds are at threads of the grid.
+    let cell = if std.f64.abs(r.way.1) < 0.001 { s.along() } else { s.across() }
+    let fold = cell * std.f64.ceil(FOLD / cell - 0.001)
+    let aside = h.way.cross(h.down).mul(begin.side * std.f64.sqrt(1.0 - begin.share * begin.share))
+    for j in 0..s.rows {
+        for i in 0..s.cols {
+            let (x, y) = (i.to_f64() * s.across() - r.from.0, j.to_f64() * s.along() - r.from.1)
+            let far = y * r.way.0 - x * r.way.1
+            let on = r.place(x * r.way.0 + y * r.way.1)
+            if h.both {
+                // Its right side stays up. The two parts are each other's mirror image.
+                let much = std.f64.abs(far)
+                let turn = if far > 0.0 { -1.0 } else { 1.0 }
+                let away = h.down.mul(begin.share * much).add(aside.mul(turn * to_and_fro(much, fold)))
+                put(mut s.x, j * s.cols + i, on.add(turned(away, h.way, turn * begin.tilt)))
+                continue
+            }
+            far *= h.sign
+            let p = on.add(h.down.mul(begin.share * far)).add(aside.mul(to_and_fro(far, fold)))
+            put(mut s.x, j * s.cols + i, if begin.tilt == 0.0 { p } else { r.at[0].add(turned(p.sub(r.at[0]), h.way, begin.tilt)) })
+        }
+    }
+    s
+}
+
+/// From 0 up to `fold` and back again, as `far` goes on.
+priv fn to_and_fro(far: f64, fold: f64) -> f64 {
+    let rest = std.f64.abs(far) / fold
+    let k = std.f64.floor(rest * 0.5) * 2.0
+    fold * (1.0 - std.f64.abs(rest - k - 1.0))
+}
+
+/// `v` turned around the axis `way` by `angle`.
+fn turned(v: contact.V, way: contact.V, angle: f64) -> contact.V {
+    let (s, c) = (std.f64.sin(angle), std.f64.cos(angle))
+    v.mul(c).add(way.cross(v).mul(s)).add(way.mul(way.dot(v) * (1.0 - c)))
+}
+
+/// How far the pattern goes to the one and the other side of the line.
+priv fn Rail.sides(r: Rail, width: f64, length: f64) -> (f64, f64) {
+    let (lo, hi) = (0.0f64, 0.0f64)
+    for (x, y) in [(0.0f64, 0.0f64), (width, 0.0), (0.0, length), (width, length)] {
+        let far = (y - r.from.1) * r.way.0 - (x - r.from.0) * r.way.1
+        lo = std.f64.min(lo, far)
+        hi = std.f64.max(hi, far)
+    }
+    (lo, hi)
+}
+
+/// How a cloth has to begin so that nothing on `ground` is in its way: as near to hanging straight down as it
+/// can. What is held elsewhere too begins above the way to there, so that its held points come to their places
+/// from above.
+pub fn Plan.find_begin(plan: Plan, ground: contact.Shape) -> Begin {
+    let g = plan.grid()
+    let .Some(h) = plan.hang(g.ripple, ground) else { return Begin {} }
+    if ground.is_empty() { return if h.both { Begin { tilt: TRY } } else { Begin {} } }
+    let s = plan.start(g.points, g.ripple, Begin {}, ground)
+    let pins: Vec<Pin> = []
+    let goal = contact.vec(0.0, 0.0, 0.0)
+    for p in s.pins(plan.holds, g.ripple, ground) {
+        if p.to.sub(at(s.x, p.i)).long() < 0.01 { continue }
+        pins.push(p)
+        goal = goal.add(p.to.sub(h.rail.at[0]))
+    }
+    // Where the other held points are, as an angle around the line.
+    let side = h.way.cross(h.down)
+    let turn = if pins.len() == 0 { 0.0 } else { std.f64.atan2(goal.dot(side), goal.dot(h.down)) }
+    let all = tries(turn, h.both)
+    for b in all { if plan.start(g.points, g.ripple, b, ground).blocked(h, pins, ground, 1) == 0 { return b } }
+    // Something is in every way. The least of it is the best.
+    let (best, least) = (Begin {}, 0xFFFFFFFFu64)
+    for b in all {
+        let n = plan.start(g.points, g.ripple, b, ground).blocked(h, pins, ground, least)
+        if n < least { best = b; least = n }
+    }
+    best
+}
+
+/// The ways to begin, the best first. A cloth turned by a radian swings as much as one is folded that takes
+/// nothing of its length.
+priv fn tries(turn: f64, both: bool) -> Vec<Begin> {
+    let far = std.f64.abs(turn)
+    let sign = if turn < 0.0 { -1.0 } else { 1.0 }
+    let angles: Vec<f64> = []
+    if both {
+        for k in 1u64..18 { angles.push(TRY * k.to_f64()) }
+    } else if far > 2.0 * TRY {
+        // The held points come down from above, the whole way.
+        for k in 0u64..18 { let a = TRY * k.to_f64(); if a >= far + TRY { angles.push(sign * a) } }
+    } else {
+        angles.push(0.0)
+        for k in 1u64..18 { angles.push(TRY * k.to_f64()); angles.push(-TRY * k.to_f64()) }
+    }
+    let out: Vec<(f64, Begin)> = []
+    for tilt in angles {
+        let share = 1.0f64
+        while share > TIGHTEST - 0.001 {
+            let cost = std.f64.abs(tilt) + 1.0 - share
+            out.push((cost, Begin { tilt, share, side: 1.0 }))
+            if share < 1.0 { out.push((cost, Begin { tilt, share, side: -1.0 })) }
+            share = std.f64.round((share - FOLDED) * 100.0) / 100.0
+        }
+    }
+    // The sort keeps the order of equal ones.
+    out.sort_by(|a, b| -> std.Ordering { if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    Vec.from_fn(out.len(), |i| out[i].1)
+}
+
+/// How many pieces of the sheet, and of the ways of its held points to their places, have something in
+/// them. Counting ends at `most`.
+priv fn Sheet.blocked(s: Sheet, h: Hang, pins: [Pin], ground: contact.Shape, most: u64) -> u64 {
+    let n = 0u64
+    for p in pins {
+        let way = p.to.sub(at(s.x, p.i))
+        let long = way.long()
+        if long > CLEAR && ground.between(at(s.x, p.i), p.to.sub(way.mul(CLEAR / long))) { n += 1 }
+        if n >= most { return n }
+    }
+    let clear = if h.both { ON } else { CLEAR }
+    // Threads along and across, closer together than the points of the sheet.
+    let (p, q) = (std.f64.ceil(s.across() / FEEL).to_u64(), std.f64.ceil(s.along() / FEEL).to_u64())
+    for j in 0..s.rows - 1 {
+        for i in 0..s.cols - 1 {
+            let c = [s.leash(h, i, j), s.leash(h, i + 1, j), s.leash(h, i, j + 1), s.leash(h, i + 1, j + 1)]
+            for e in 0..p { let f = e.to_f64() / p.to_f64(); if crosses(ground, c[0].to(c[1], f), c[2].to(c[3], f), clear) { n += 1 } }
+            for e in 0..q { let f = e.to_f64() / q.to_f64(); if crosses(ground, c[0].to(c[2], f), c[1].to(c[3], f), clear) { n += 1 } }
+        }
+        if n >= most { return n }
+    }
+    n
+}
+
+/// A place on the sheet and how much cloth is between it and the line that holds the sheet.
+@derive(Copy)
+struct Place { at: contact.V, far: f64 }
+priv fn Sheet.leash(s: Sheet, h: Hang, i: u64, j: u64) -> Place {
+    let (x, y) = (i.to_f64() * s.across() - h.rail.from.0, j.to_f64() * s.along() - h.rail.from.1)
+    Place { at: at(s.x, j * s.cols + i), far: std.f64.abs(y * h.rail.way.0 - x * h.rail.way.1) }
+}
+@inline priv fn Place.to(a: Place, b: Place, f: f64) -> Place { Place { at: a.at.add(b.at.sub(a.at).mul(f)), far: a.far + (b.far - a.far) * f } }
+
+/// Is something between two places, farther from the line than what it hangs on, which is `clear`?
+priv fn crosses(ground: contact.Shape, a: Place, b: Place, clear: f64) -> bool {
+    if a.far < clear && b.far < clear { return false }
+    let from = if a.far < clear { a.to(b, (clear - a.far) / (b.far - a.far)) } else { a }
+    let to = if b.far < clear { b.to(a, (clear - b.far) / (a.far - b.far)) } else { b }
+    ground.between(from.at, to.at)
+}

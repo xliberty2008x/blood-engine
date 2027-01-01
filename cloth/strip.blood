@@ -20,9 +20,9 @@ priv fn trace(mut angles: Vec<f64>, tip: f64, load: f64) -> f64 {
 /// Статичний профіль xyz від краю столу вздовж +Z. Довжина в м,
 /// поверхнева густина в кг/м², жорсткість на згин у Н·м.
 pub fn cantilever(length: f32, density: f32, rigidity: f32, segments: u32) -> Vec<f32> fails { Problem } {
-    positive(length, "length")?
-    positive(density, "density")?
-    positive(rigidity, "rigidity")?
+    positive(length.to_f64(), "length")?
+    positive(density.to_f64(), "density")?
+    positive(rigidity.to_f64(), "rigidity")?
     if segments == 0 {
         fail Problem { code: "segments", at: "segments", message: "Порожній профіль.", hint: "Задайте хоча б один відрізок." }
     }

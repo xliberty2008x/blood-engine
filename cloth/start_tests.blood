@@ -1,0 +1,92 @@
+/// Where a cloth begins: never in the things around it, and longer than its way down it ends on the floor.
+namespace cloth
+
+/// How many pieces of thread have a face between their two ends.
+priv fn Draped.pierced(d: Draped, ground: contact.Shape) -> u64 {
+    let n = 0u64
+    for j in 0..d.rows {
+        for i in 0..d.cols {
+            if i + 1 < d.cols && ground.between(d.at(i, j), d.at(i + 1, j)) { n += 1 }
+            if j + 1 < d.rows && ground.between(d.at(i, j), d.at(i, j + 1)) { n += 1 }
+        }
+    }
+    n
+}
+priv fn Things.floor(mut t: Things) { t.quad(contact.vec(-2.0, 0.0, -2.0), contact.vec(-2.0, 0.0, 2.0), contact.vec(2.0, 0.0, 2.0), contact.vec(2.0, 0.0, -2.0)) }
+/// A curtain on rings over the X axis, 30 cm wide.
+priv fn curtain(name: str, width: f64, length: f64, high: f64, rings: u64) -> Plan {
+    Plan { fabric: Fabric.named(name) ?? COTTON, width, length, cell: 0.025, holds: [Hold { on: [(0.0, 0.0), (width, 0.0)], at: [contact.vec(-0.15, high, 0.0), contact.vec(0.15, high, 0.0)], rings }] }
+}
+
+test "cloth: what is longer than its way down lies on the floor, however thin that is" {
+    let t = Things {}
+    t.floor()
+    let ground = t.shape()?
+    let plan = curtain("tulle", 0.4, 0.75, 0.6, 5)
+    let d = drape(plan, ground)?
+    assert d.begin.tilt == 0.0 && d.begin.share < 1.0 && d.calm() && d.pierced(ground) == 0
+    // 15 cm of it are too much. They lie on the floor or stand on it in folds.
+    let (low, lying) = (1.0f64, 0u64)
+    for i in 0..d.cols * d.rows { low = std.f64.min(low, at(d.points, i).y); if at(d.points, i).y < 0.03 { lying += 1 } }
+    assert low > 0.0 && low < 0.001
+    assert lying.to_f64() > 0.1 * (d.cols * d.rows).to_f64()
+}
+
+test "cloth: a curtain begins beside what stands in its way, and hangs down over it" {
+    // A sill 10 cm deep under the rail, with a box on it and a wall behind.
+    let t = Things {}
+    t.floor()
+    t.block(contact.vec(-0.4, 0.0, -0.12), contact.vec(0.4, 1.0, -0.1))
+    t.block(contact.vec(-0.4, 0.27, -0.1), contact.vec(0.4, 0.3, 0.05))
+    t.block(contact.vec(-0.05, 0.3, -0.05), contact.vec(0.05, 0.4, 0.03))
+    let ground = t.shape()?
+    let plan = curtain("cotton", 0.4, 0.6, 0.7, 5)
+    // Straight down the sill is in the way, and behind it is the wall. In front there is room.
+    let side = contact.vec(1.0, 0.0, 0.0).cross(contact.vec(0.0, -1.0, 0.0)).z
+    assert plan.find_begin(ground).tilt * side > 0.0
+    let d = drape(plan, ground)?
+    assert d.calm() && d.pierced(ground) == 0
+    // Below the sill it hangs from the front edge of that, in folds.
+    for i in 0..d.cols { assert d.at(i, d.rows - 1).z > 0.03 && d.at(i, d.rows - 1).y < 0.2 }
+    // With nothing around it begins straight down.
+    assert plan.find_begin(contact.Shape {}).straight()
+}
+
+/// Threads across a sheet 20 cm wide, `on` metres from its beginning, held at `y` and `z`.
+priv fn across(on: f64, y: f64, z: f64) -> Hold { Hold { on: [(0.0, on), (0.2, on)], at: [contact.vec(-0.1, y, z), contact.vec(0.1, y, z)] } }
+
+test "cloth: what is held behind a thing comes there from above, not through it" {
+    // A sheet from a bar over a box to its far edge: 0.55 m of cloth for 0.45 m of way.
+    let t = Things {}
+    t.floor()
+    t.block(contact.vec(-0.2, 0.0, 0.1), contact.vec(0.2, 0.3, 0.4))
+    let ground = t.shape()?
+    let d = drape(Plan { fabric: COTTON, width: 0.2, length: 0.7, cell: 0.025, holds: [across(0.0, 0.5, 0.0), across(0.6, 0.305, 0.38)] }, ground)?
+    assert d.calm() && d.pierced(ground) == 0
+    // What is over the box is on it, not under its lid, and the end hangs down behind.
+    for j in 0..d.rows { let p = d.at(d.cols / 2, j); if p.z > 0.12 && p.z < 0.38 { assert p.y > 0.3 } }
+    assert d.at(d.cols / 2, d.rows - 1).y < 0.28 && d.at(d.cols / 2, d.rows - 1).z > 0.4
+}
+
+test "cloth: a towel over a bar hangs down on both sides of it, its long part in front" {
+    // A bar 6 cm wide with a wall 8 cm behind its middle, over a floor that the towel doesn't reach.
+    let t = Things {}
+    t.floor()
+    t.block(contact.vec(-0.3, 0.7, -0.03), contact.vec(0.3, 0.76, 0.03))
+    t.block(contact.vec(-0.4, 0.0, -0.1), contact.vec(0.4, 1.0, -0.08))
+    let ground = t.shape()?
+    let d = drape(Plan { fabric: Fabric.named("terry") ?? COTTON, width: 0.2, length: 0.6, cell: 0.025, holds: [across(0.14, 0.764, 0.0)] }, ground)?
+    assert d.calm() && d.pierced(ground) == 0 && d.stretch < 0.03
+    for i in 0..d.cols {
+        // Down from the line there are 3 cm to the edge of the bar on either side.
+        let (short, long) = (d.at(i, 0), d.at(i, d.rows - 1))
+        assert short.z < -0.03 && short.y > 0.63 && short.y < 0.67
+        assert long.z > 0.03 && long.y > 0.32 && long.y < 0.36
+    }
+}
+
+test "cloth: held by its middle in the air, a cloth hangs down in two parts" {
+    let d = drape(Plan { fabric: COTTON, width: 0.2, length: 0.5, cell: 0.025, holds: [across(0.2, 1.0, 0.0)] }, contact.Shape {})?
+    assert d.calm() && d.stretch < 0.03
+    for i in 0..d.cols { assert d.at(i, 0).y < 0.82 && d.at(i, d.rows - 1).y < 0.72 }
+}
