@@ -1,0 +1,46 @@
+/// Вигаданий майданчик 3,2 × 4 м: чистий сніг далі, витоптаний ближче, ланцюжок слідів і сліди лап.
+namespace snow
+
+const WIDTH: u64 = 640
+const ROWS: u64 = 800
+const PITCH: f32 = 0.005
+
+/// Рівномірно розкидані числа від 0 до 1, без повторів і ліній.
+priv fn spread(k: u64, step: f32) -> f32 { let v = (k+1).to_f32()*step; v-std.f32.floor(v) }
+
+pub fn main() fails { sand.Problem, meshframe.Problem, std.sys.IoError } {
+    let h = Vec.filled(WIDTH*ROWS, 0.18f32)
+    let pack = Vec.filled(WIDTH*ROWS, 0.0f32)
+    sand.swell(WIDTH, PITCH, sand.Swell { size: 0.9, height: 0.05, seed: 3u32 }, mut h)?
+    // Старі затоптані сліди різного напрямку, поверх них уламки: це і є витоптане місце.
+    for k in 0u64..60 {
+        sand.tread(WIDTH, PITCH, sand.Tread {
+            x: 3.2*spread(k, 0.7548777), z: 1.9+2.1*spread(k, 0.5698403), turn: 360.0*spread(k, 0.618034)
+            length: 0.24, width: 0.11, depth: 0.015+0.025*spread(k, 0.4142136)
+            waist: 0.15, ragged: 0.02, spill: 0.35, seed: (k+100).to_u32()
+        }, mut h, mut pack)?
+    }
+    sand.scatter(WIDTH, PITCH, sand.Clumps { size: 0.16, height: 0.055, cover: 0.6, x: 1.6, z: 3.3, reach: 0.9, seed: 5u32 }, mut h)?
+    // Свіжий ланцюжок слідів через чисте місце.
+    for k in 0u64..7 {
+        let side = if k%2 == 0 { -0.09f32 } else { 0.09f32 }
+        sand.tread(WIDTH, PITCH, sand.Tread {
+            x: 0.9+0.2*k.to_f32()+side, z: 3.5-0.5*k.to_f32()+0.4*side, turn: 158.0
+            length: 0.25, width: 0.1, depth: 0.055, waist: 0.2, ragged: 0.008, spill: 0.3, seed: (k+1).to_u32()
+        }, mut h, mut pack)?
+    }
+    // Малі круглі лапи поруч.
+    for k in 0u64..16 {
+        let side = if k%2 == 0 { -0.045f32 } else { 0.045f32 }
+        sand.tread(WIDTH, PITCH, sand.Tread {
+            x: 2.5-0.06*k.to_f32()+side, z: 3.4-0.16*k.to_f32(), length: 0.055, width: 0.048, depth: 0.03
+            ragged: 0.005, spill: 0.4, seed: (k+30).to_u32()
+        }, mut h, mut pack)?
+    }
+    // Дрібна крихта всюди, стінки осипаються до крутого, але не прямовисного схилу.
+    sand.swell(WIDTH, PITCH, sand.Swell { size: 0.05, height: 0.004, seed: 9u32 }, mut h)?
+    sand.settle(WIDTH, PITCH, 62.0, 4, mut h)?
+    let s = sand.sheet(WIDTH, PITCH, h, pack)?
+    let ground = meshframe.Part { name: "snow", positions: s.positions, normals: s.normals, colors: s.colors, indices: s.indices }
+    provide { std.sys.SystemFs } { std.sys.Fs.write("snow.glb", meshframe.encode([ground])?)? }
+}

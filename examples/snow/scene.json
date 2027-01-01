@@ -1,0 +1,21 @@
+{
+  "format": "blood.scene/1",
+  "name": "snow",
+  "source": {"glb": "snow.glb"},
+  "materials": [
+    {"id": "snow", "roughness": 0.9},
+    {"id": "post", "color": "#4a2c22", "roughness": 0.8}
+  ],
+  "bind": [{"nodes": "snow", "material": "snow"}],
+  "objects": [
+    {"id": "post", "shape": {"kind": "cylinder", "radius": 0.045, "height": 1.2, "round": 0.01}, "at": [2.55, 0.6, 0.7], "material": "post"}
+  ],
+  "lights": [
+    {"id": "sky", "at": [-2.5, 5.0, -1.5], "color": "#dfe9f5", "power": 300, "kind": {"kind": "area", "size": [4, 4], "target": [1.6, 0, 2]}}
+  ],
+  "cameras": [
+    {"id": "walk", "eye": [1.6, 1.45, 4.6], "target": [1.6, 0.1, 2.2], "fov_deg": 52},
+    {"id": "near", "eye": [1.2, 0.75, 3.9], "target": [1.15, 0.12, 3.05], "fov_deg": 42}
+  ],
+  "render": {"width": 960, "height": 720, "samples": 16, "bounces": 4, "exposure": 1.15, "ambient": "#cfe0f2", "ambient_power": 0.45}
+}
