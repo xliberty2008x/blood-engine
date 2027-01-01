@@ -1,5 +1,5 @@
-/// How the cloths of a scene come to rest: what each of them may lie on, the calculation itself, which
-/// `settle` does once, and the check whether what it left beside the scene still belongs to it.
+/// `settle`: how the things and then the cloths of a scene come to rest. What each cloth may lie on, the
+/// calculation itself, which is done once, and the check whether what it left still belongs to the scene.
 namespace engine
 
 /// The numbers of a cloth as the solver takes them. Call it for a row whose vectors are whole.
@@ -78,16 +78,22 @@ fn meet(a: (contact.V, contact.V), b: (contact.V, contact.V)) -> bool {
 }
 
 /// The triangles of a part that reach into a room: x, y, z of three corners for each.
-fn Part.corners(p: Part, room: (contact.V, contact.V)) -> Vec<f32> {
-    let out: Vec<f32> = []
-    if p.mesh.positions.len() == 0 { return out }
+fn Part.corners(p: Part, room: (contact.V, contact.V)) -> Vec<f32> { p.taken(room).0 }
+
+/// The same, and which triangles of the part they are.
+fn Part.taken(p: Part, room: (contact.V, contact.V)) -> (Vec<f32>, Vec<u32>) {
+    let (out, which): (Vec<f32>, Vec<u32>) = ([], [])
+    if p.mesh.positions.len() == 0 { return (out, which) }
     let b = Bounds.of(p.mesh.positions)
-    if !meet(room, (solid(b.lo), solid(b.hi))) { return out }
+    if !meet(room, (solid(b.lo), solid(b.hi))) { return (out, which) }
     for t in 0..p.mesh.indices.len() / 3 {
         let (a, b, c) = (p.mesh.positions[p.mesh.indices[3 * t].to_u64()], p.mesh.positions[p.mesh.indices[3 * t + 1].to_u64()], p.mesh.positions[p.mesh.indices[3 * t + 2].to_u64()])
-        if meet(room, (solid(a.min(b).min(c)), solid(a.max(b).max(c)))) { for q in [a, b, c] { out.push(q.x); out.push(q.y); out.push(q.z) } }
+        if meet(room, (solid(a.min(b).min(c)), solid(a.max(b).max(c)))) {
+            for q in [a, b, c] { out.push(q.x); out.push(q.y); out.push(q.z) }
+            which.push(t.to_u32())
+        }
     }
-    out
+    (out, which)
 }
 
 /// The triangles of the still parts that reach into a room.
@@ -143,7 +149,8 @@ priv fn World.keys(w: World, d: SceneDoc, laid: [Option<Rested>]) -> Vec<str> {
     out
 }
 
-/// The cloths of a scene as a file has them, without those that something has changed since.
+/// The cloths of a scene as a file has them, without those that something has changed since, and
+/// without those that an older engine wrote though they were torn.
 priv fn World.kept(w: World, d: SceneDoc, things: [Rested]) -> Vec<Option<Rested>> {
     let laid: Vec<Option<Rested>> = []
     for c in d.cloths {
@@ -154,19 +161,26 @@ priv fn World.kept(w: World, d: SceneDoc, things: [Rested]) -> Vec<Option<Rested
     let keys = w.keys(d, laid)
     for i in 0..laid.len() {
         let .Some(t) = laid[i] else { continue }
-        if t.hash != keys[i] { laid[i] = .None }
+        if t.hash != keys[i] || !t.lies() { laid[i] = .None }
     }
     laid
 }
 
-/// Lay every cloth that has no valid rest yet, and write the file.
-pub fn World.settle(w: World, d: SceneDoc, path: str, mut r: Report) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+/// Lay every thing and every cloth that has no valid rest yet, and write the file.
+pub fn World.settle(mut w: World, d: SceneDoc, path: str, mut r: Report) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let n = d.cloths.len()
-    if n == 0 { r.warn("nothing_to_settle", "cloths", "the scene has no cloths"); return }
+    if n == 0 && d.bodies.len() == 0 { r.warn("nothing_to_settle", "cloths", "the scene has neither cloths nor bodies"); return }
     let plans: Vec<cloth.Plan> = []
     for c in d.cloths { plans.push(c.plan()) }
     // What an earlier run left is good as long as nothing about it changed. A broken file is written anew.
-    let old = try { read_rest(std.sys.Fs.read(path)?)? } catch { NoRest { .. } => [], std.sys.IoError { .. } => [] }
+    let (old, stood): (Vec<Rested>, Vec<Settled>) = try { read_rest(std.sys.Fs.read(path)?)? } catch { NoRest { .. } => ([], []), std.sys.IoError { .. } => ([], []) }
+    // Things first: cloths are laid on them.
+    let lumps = w.lumps(d, mut r)
+    let fallen = w.fall(d, lumps, stood)
+    w.judge_things(d, lumps, fallen, mut r)
+    w.put(d, lumps, fallen)
+    let standing: Vec<Settled> = []
+    for t in fallen { if t is .Some(x) { standing.push(x.clone()) } }
     let laid = w.kept(d, old)
     let missing: Vec<u64> = []
     for i in 0..n { if laid[i].is_none() { missing.push(i) } }
@@ -214,10 +228,10 @@ pub fn World.settle(w: World, d: SceneDoc, path: str, mut r: Report) needs { std
     for i in 0..n {
         let .Some(t) = laid[i] else { continue }
         w.judge(plans, laid, i, mut r)
-        // What never stopped is not at rest, so the other commands go on asking for it.
+        // What never stopped or is torn is not at rest, so the other commands go on asking for it.
         if t.lies() { things.push(Rested { hash: keys[i].clone(), ..t.clone() }) }
     }
-    r.write(path, write_rest(things))?
+    r.write(path, write_rest(things, standing))?
 }
 
 /// How cloth `i` has to begin so that nothing is in its way.
@@ -237,8 +251,10 @@ priv fn World.drape(w: World, plans: [cloth.Plan], laid: [Option<Rested>], i: u6
 
 priv fn Rested.shell(t: Rested, plan: cloth.Plan) -> cloth.Shell { cloth.shell(t.points, t.cols, t.rows, plan.width, plan.length, plan.fabric.thickness) }
 
-/// Does it lie, or is it still on its way?
-priv fn Rested.lies(t: Rested) -> bool { t.drift <= 0.1 }
+/// Does it lie, or is it still on its way, or torn between things?
+priv fn Rested.lies(t: Rested) -> bool { t.drift <= 0.1 && t.stretch <= TORN }
+/// Threads this much too long are caught in something, as a share of their length.
+const TORN: f64 = 0.2
 
 /// The space around it in which something may touch it.
 priv fn Rested.room(t: Rested) -> (contact.V, contact.V) {
@@ -262,7 +278,9 @@ fn World.judge(w: World, plans: [cloth.Plan], laid: [Option<Rested>], i: u64, mu
     let tight = "its threads are ${tenths(t.stretch * 100.0)} % too long ${w.beside(plans, laid, i, t.tight_at)}"
     let fast = w.beside(plans, laid, i, t.fast_at)
     if !t.lies() {
-        if t.stretch > 0.03 {
+        if t.drift <= 0.1 {
+            r.error("overstretched", at, "${t.id} is caught, and nothing can be so long: $tight. Hold it higher or farther from there")
+        } else if t.stretch > 0.03 {
             r.error("falls", at, "${t.id} is caught and does not come to rest: $tight. Hold it higher or farther from there")
         } else {
             r.error("falls", at, "${t.id} does not come to rest, it still moves at ${tenths(t.drift)} m/s $fast: it has nothing under it, or it slides off")
@@ -290,14 +308,29 @@ priv fn World.beside(w: World, plans: [cloth.Plan], laid: [Option<Rested>], i: u
 }
 priv fn cm(x: f64) -> f64 { std.f64.round(x * 100.0) / 100.0 }
 
-/// Put the cloths among the parts as `settle` left them.
+/// Put the things where `settle` left them, and the cloths among them.
 pub fn World.lay(mut w: World, d: SceneDoc, path: str, mut r: Report) needs { std.sys.Fs } {
-    if d.cloths.len() == 0 { return }
+    let lumps = w.lumps(d, mut r)
+    let wanted = w.groups(d, lumps)
+    if d.cloths.len() == 0 && wanted.len() == 0 { return }
     let how = "run blood-engine settle on this scene"
-    let things = try { read_rest(std.sys.Fs.read(path)?)? } catch {
-        std.sys.IoError { kind, .. } => { r.error("not_settled", path, "the cloths have no rest yet, $kind; $how"); return }
+    let (things, stood) = try { read_rest(std.sys.Fs.read(path)?)? } catch {
+        std.sys.IoError { kind, .. } => { r.error("not_settled", path, "nothing of the scene has been laid yet, $kind; $how"); return }
         NoRest { why } => { r.error("bad_rest", path, "$why; $how again"); return }
     }
+    let fallen = w.settled(d, lumps, stood)
+    let whole = true
+    for g in wanted {
+        for i in g {
+            let at = "bodies[${lumps[i].row}]"
+            if fallen[i] is .Some(t) {
+                if t.drift > FALLING { whole = false; r.error("not_settled", at, "${t.id} did not come to rest; change what is around it, and $how again") }
+            } else { whole = false; r.error("not_settled", at, "${lumps[i].id}, or something that it may touch, is not as it was when it was laid; $how") }
+        }
+    }
+    // Without them nobody knows what the cloths lie on.
+    if !whole { return }
+    w.put(d, lumps, fallen)
     let laid = w.kept(d, things)
     for i in 0..d.cloths.len() {
         let c = d.cloths[i]

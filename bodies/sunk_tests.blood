@@ -1,0 +1,265 @@
+/// Things that begin a little inside of what they stand on.
+namespace bodies
+
+/// A box without the end that looks along x: it is open, and has no inside.
+priv fn cut(a: contact.V, b: contact.V) -> Thing { bare(a, b, 0) }
+/// A box without the end that looks along an axis, 0 for x, 1 for y and 2 for z.
+priv fn bare(a: contact.V, b: contact.V, axis: u64) -> Thing {
+    let whole = thing(a, b)
+    let most = [b.x, b.y, b.z][axis].to_f32()
+    let indices: Vec<u32> = []
+    for i in 0..whole.indices.len() / 3 {
+        let end = true
+        for k in 0u64..3 { if whole.positions[3 * whole.indices[3 * i + k].to_u64() + axis] < most { end = false } }
+        if !end { for k in 0u64..3 { indices.push(whole.indices[3 * i + k]) } }
+    }
+    Thing { positions: whole.positions.clone(), indices }
+}
+/// A tub with walls and a bottom so thick: one closed skin, outside and inside, with a rim between them.
+priv fn tub(a: contact.V, b: contact.V, wall: f64) -> Thing {
+    let (outer, faces) = box(a, b)
+    let (inner, _) = box(contact.vec(a.x + wall, a.y + wall, a.z + wall), contact.vec(b.x - wall, b.y, b.z - wall))
+    let (positions, indices): (Vec<f32>, Vec<u32>) = ([], [])
+    for q in outer { positions.push(q) }
+    for q in inner { positions.push(q) }
+    // Both without a lid, and the inner one looks into the tub.
+    for i in 0..faces.len() / 3 - 2 {
+        for k in [0u64, 1, 2] { indices.push(faces[3 * i + k]) }
+        for k in [0u64, 2, 1] { indices.push(faces[3 * i + k] + 8) }
+    }
+    for k in [2u32, 10, 3, 3, 10, 11, 6, 7, 14, 7, 15, 14, 2, 6, 10, 6, 14, 10, 3, 11, 7, 7, 11, 15] { indices.push(k) }
+    Thing { positions, indices }
+}
+
+/// Sheets without an inside, two metres wide, at these heights, as one thing.
+fn sheets(heights: [f64], faces: [u32]) -> Thing {
+    let (positions, indices): (Vec<f32>, Vec<u32>) = ([], [])
+    for h in heights {
+        let from = (positions.len() / 3).to_u32()
+        for q in [-1.0f64, h, -1.0, 1.0, h, -1.0, 1.0, h, 1.0, -1.0, h, 1.0] { positions.push(q.to_f32()) }
+        for k in faces { indices.push(from + k) }
+    }
+    Thing { positions, indices }
+}
+
+test "bodies: a box that begins a hair deep in a board comes out on top of it, if the board is closed or not" {
+    let floor = thing(contact.vec(-2.0, -0.1, -2.0), contact.vec(2.0, 0.0, 2.0))
+    for thick in [0.02f64, 0.04] {
+        for board in [thing(contact.vec(-1.0, 1.0 - thick, -0.15), contact.vec(1.0, 1.0, 0.15)), cut(contact.vec(-1.0, 1.0 - thick, -0.15), contact.vec(1.0, 1.0, 0.15))] {
+            for sink in [0.0f64, 0.000001, 0.00003, 0.001, 0.015] {
+                let small = thing(contact.vec(-0.8, 1.0 - sink, -0.075), contact.vec(-0.78, 1.2 - sink, 0.075))
+                small.mass = 0.3
+                let r = settle([floor.clone(), board.clone(), small], 3.0)?
+                let p = r.things[2].place
+                provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("thick $thick faces ${board.indices.len() / 3} sink $sink: moved ${p.at.x * 1000.0} ${p.at.y * 1000.0} ${p.at.z * 1000.0} mm, ${r.steps} steps, drift ${r.drift}") }
+                assert near(p.at.y, sink + GAP, 0.00005) && std.f64.abs(p.at.x) < 0.0001 && std.f64.abs(p.at.z) < 0.0001 && r.jammed.len() == 0
+            }
+        }
+    }
+}
+
+test "bodies: boxes side by side that reach a little into each other stay on an open board" {
+    let floor = thing(contact.vec(-2.0, -0.1, -2.0), contact.vec(2.0, 0.0, 2.0))
+    let board = cut(contact.vec(-1.0, 0.98, -0.15), contact.vec(1.0, 1.0, 0.15))
+    let things: Vec<Thing> = [floor, board]
+    for i in 0u64..12 {
+        let x = -0.8 + 0.0299 * i.to_f64()
+        let small = thing(contact.vec(x, 1.0, -0.075), contact.vec(x + 0.03, 1.2, 0.075))
+        small.mass = 0.3
+        things.push(small)
+    }
+    let t = std.perf.now_ns()
+    let r = settle(things, 4.0)?
+    let (low, far) = (0.0f64, 0.0f64)
+    for i in 2u64..14 { low = std.f64.min(low, r.things[i].place.at.y); far = std.f64.max(far, r.things[i].place.at.sub(contact.vec(0.0, r.things[i].place.at.y, 0.0)).long()) }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("lowest ${low * 1000.0} mm, farthest aside ${far * 1000.0} mm, ${r.steps} steps, drift ${r.drift}, ${(std.perf.now_ns() - t) / 1000000} ms") }
+    assert low > -0.0005 && far < 0.003 && r.drift < 0.001
+}
+
+test "bodies: books that are modelled a little in a shelf and in each other stand on it side by side" {
+    let shelf = thing(contact.vec(-0.5, -0.02, -0.15), contact.vec(0.5, 0.0, 0.15))
+    // How deep they are in the shelf at most, and how deep in each other. Ten of them need nine times that of room.
+    for (sink, over) in [(0.001f64, 0.0003f64), (0.0, 0.0003), (0.0015, 0.0), (0.0005, 0.001)] {
+        let things: Vec<Thing> = [shelf.clone()]
+        let x = -0.3f64
+        for i in 0u64..10 {
+            let (wide, high, low) = (0.02 + 0.004 * (3 * i % 7).to_f64(), 0.18 + 0.01 * (5 * i % 8).to_f64(), sink * (0.3 + 0.1 * (7 * i % 8).to_f64()))
+            let book = thing(contact.vec(x, -low, -0.08), contact.vec(x + wide, high - low, 0.07))
+            book.mass = 0.3
+            things.push(book)
+            x += wide - over
+        }
+        let t = std.perf.now_ns()
+        let r = settle(things, 6.0)?
+        let (low, far, tip) = (1.0f64, 0.0f64, 0.0f64)
+        for i in 1u64..11 { let p = r.things[i].place; low = std.f64.min(low, p.at.y); far = std.f64.max(far, std.f64.abs(p.at.x)); tip = std.f64.max(tip, tipped(p)) }
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("sink ${sink * 1000.0} over ${over * 1000.0}: lowest ${low * 1000.0}, farthest aside ${far * 1000.0} mm, tipped $tip, ${r.steps} steps, drift ${r.drift}, jammed ${r.jammed.len()}, ${(std.perf.now_ns() - t) / 1000000} ms") }
+        assert r.jammed.len() == 0 && r.drift < 0.0002 && low > 0.00005 && far < 9.0 * over + 0.001 && tip < 0.3
+    }
+}
+
+test "bodies: a ball stays on a sheet that has no inside, whichever way its faces look" {
+    for faces in [[0u32, 1, 2, 0, 2, 3], [0u32, 2, 1, 0, 3, 2]] {
+        let sheet = Thing { positions: [-1.0f32, 0.0, -1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, -1.0, 0.0, 1.0], indices: faces.to_vec() }
+        for sink in [0.0f64, 0.000001, 0.0005] {
+            let round = ball(contact.vec(0.1, 0.05 - sink, 0.2), 0.05, 48)
+            round.mass = 0.5
+            let r = settle([sheet.clone(), round], 3.0)?
+            let p = r.things[1].place
+            provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("sink $sink: moved ${p.at.x * 1000.0} ${p.at.y * 1000.0} ${p.at.z * 1000.0} mm, ${r.steps} steps, drift ${r.drift}") }
+            assert near(p.at.y, sink + GAP, 0.0002) && r.drift < 0.001
+        }
+    }
+}
+
+test "bodies: what lies deep in something closed stays there, and that holds it like a room" {
+    // A room of one closed skin, a metre wide, with a slab in it, all of it one thing that stays.
+    let room = thing(contact.vec(-0.5, 0.0, -0.5), contact.vec(0.5, 1.0, 0.5))
+    let slab = thing(contact.vec(-0.3, 0.0, -0.3), contact.vec(0.3, 0.2, 0.3))
+    let both = Thing { positions: room.positions.clone(), indices: room.indices.clone() }
+    for q in slab.positions { both.positions.push(q) }
+    for k in slab.indices { both.indices.push(k + (room.positions.len() / 3).to_u32()) }
+    // A crate over the floor of the room, one a millimetre in it, and one a millimetre in the slab.
+    for (still, low, rests) in [(room.clone(), 0.05f64, 0.0f64), (room.clone(), -0.001, 0.0), (both.clone(), 0.199, 0.2), (both.clone(), 0.25, 0.2)] {
+        let crate = thing(contact.vec(0.05, low, 0.05), contact.vec(0.15, low + 0.1, 0.15))
+        crate.mass = 0.4
+        let r = settle([still.clone(), crate], 3.0)?
+        let p = r.things[1].place
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("low $low: moved ${p.at.x * 1000.0} ${p.at.y * 1000.0} ${p.at.z * 1000.0} mm, ${r.steps} steps, drift ${r.drift}, jammed ${r.jammed.len()}") }
+        assert near(low + p.at.y, rests + GAP, 0.0002) && std.f64.abs(p.at.x) < 0.0005 && std.f64.abs(p.at.z) < 0.0005 && r.jammed.len() == 0 && r.drift < 0.001
+    }
+}
+
+test "bodies: a tile that lies wholly in a closed board comes out of it, and a ball in a crate stays in the crate" {
+    let floor = thing(contact.vec(-2.0, -0.1, -2.0), contact.vec(2.0, 0.0, 2.0))
+    // Three millimetres thick, with its top three millimetres under the top of the floor.
+    let tile = thing(contact.vec(0.2, -0.006, 0.1), contact.vec(0.3, -0.003, 0.2))
+    tile.mass = 0.05
+    let r = settle([floor.clone(), tile], 3.0)?
+    let p = r.things[1].place
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("tile: moved ${p.at.x * 1000.0} ${p.at.y * 1000.0} ${p.at.z * 1000.0} mm, ${r.steps} steps, drift ${r.drift}") }
+    assert near(p.at.y, 0.006 + GAP, 0.00005) && std.f64.abs(p.at.x) < 0.0001 && std.f64.abs(p.at.z) < 0.0001 && r.jammed.len() == 0
+    // A closed crate of one skin that falls 2 cm, and a ball 3 cm over its bottom: both move, and the ball
+    // comes down with its crate and in it.
+    let crate = thing(contact.vec(-0.15, 0.02, -0.15), contact.vec(0.15, 0.32, 0.15))
+    crate.mass = 1.0
+    let round = ball(contact.vec(0.02, 0.1, -0.03), 0.05, 32)
+    round.mass = 0.2
+    let r = settle([floor, crate, round], 5.0)?
+    let (c, b) = (r.things[1].place, r.things[2].place)
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("crate: moved ${c.at.y * 1000.0} mm, ball: ${b.at.x * 1000.0} ${b.at.y * 1000.0} ${b.at.z * 1000.0} mm, ${r.steps} steps, drift ${r.drift}, jammed ${r.jammed.len()}") }
+    assert near(c.at.y, -0.02 + GAP, 0.0003) && near(b.at.y, -0.05 + 2.0 * GAP, 0.0005) && r.jammed.len() == 0 && r.drift < 0.001
+    assert std.f64.abs(b.at.x) < 0.002 && std.f64.abs(b.at.z) < 0.002
+}
+
+test "bodies: a thin card lies on a sheet that has no inside, a hair deep in it or just over it" {
+    let (wrong, cases) = (0u64, 0u64)
+    for faces in [[0u32, 1, 2, 0, 2, 3], [0u32, 2, 1, 0, 3, 2]] {
+        // A floor of boards without thickness, alone and with a second sheet a millimetre and a half under it.
+        for floor in [sheets([0.0f64], faces), sheets([0.0f64, -0.0015], faces)] {
+            for thick in [0.0005f64, 0.001, 0.005] {
+                // How far its underside begins under the sheet, or over it if that is less than nothing.
+                for sink in [0.00001f64, 0.3 * thick, 0.0, -GAP, -0.0004] {
+                    let card = thing(contact.vec(0.1, -sink, 0.05), contact.vec(0.2, thick - sink, 0.11))
+                    card.mass = 0.02
+                    let r = settle([floor.clone(), card], 3.0)?
+                    let p = r.things[1].place
+                    let good = near(p.at.y, sink + GAP, 0.00005) && std.f64.abs(p.at.x) < 0.0001 && std.f64.abs(p.at.z) < 0.0001 && r.drift < 0.001 && r.jammed.len() == 0
+                    if !good { wrong += 1 }
+                    if !good { provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("wrong: sheets ${floor.indices.len() / 6} first ${faces[1]} thick ${thick * 1000.0} sink ${sink * 1000.0}: moved ${p.at.x * 1000.0} ${p.at.y * 1000.0} ${p.at.z * 1000.0} mm, ${r.steps} steps, drift ${r.drift}") } }
+                    cases += 1
+                }
+            }
+        }
+    }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("$cases cards, $wrong of them wrong") }
+    assert wrong == 0
+}
+
+test "bodies: a stool on thin pads stands on a sheet that has no inside" {
+    let floor = sheets([0.0f64], [0u32, 2, 1, 0, 3, 2])
+    for sink in [0.00001f64, 0.0, -GAP] {
+        // Four legs, each on a pad 0.8 mm thick that is wider than the leg, and a seat on them.
+        let parts: Vec<Thing> = [thing(contact.vec(-0.2, 0.4 - sink, -0.2), contact.vec(0.2, 0.43 - sink, 0.2))]
+        for (x, z) in [(-0.17f64, -0.17f64), (0.17, -0.17), (0.17, 0.17), (-0.17, 0.17)] {
+            parts.push(thing(contact.vec(x - 0.015, 0.0008 - sink, z - 0.015), contact.vec(x + 0.015, 0.4 - sink, z + 0.015)))
+            parts.push(thing(contact.vec(x - 0.02, -sink, z - 0.02), contact.vec(x + 0.02, 0.0008 - sink, z + 0.02)))
+        }
+        let stool = joined(parts, 3.0)
+        let r = settle([floor.clone(), stool], 3.0)?
+        let p = r.things[1].place
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("stool sink ${sink * 1000.0}: moved ${p.at.x * 1000.0} ${p.at.y * 1000.0} ${p.at.z * 1000.0} mm, turned ${tipped(p)}, ${r.steps} steps, drift ${r.drift}") }
+        assert near(p.at.y, sink + GAP, 0.00005) && std.f64.abs(p.at.x) < 0.0001 && std.f64.abs(p.at.z) < 0.0001 && r.drift < 0.001 && r.jammed.len() == 0
+    }
+}
+
+test "bodies: a flat case rests on a basket that stands on a floor without an inside" {
+    let floor = sheets([0.0f64, -0.0015], [0u32, 2, 1, 0, 3, 2])
+    // A basket of one skin without a lid, which has no inside, and one with walls a centimetre thick, made of five boards.
+    let thin = bare(contact.vec(-0.2, 0.0, -0.15), contact.vec(0.2, 0.3, 0.15), 1)
+    let boards: Vec<Thing> = [thing(contact.vec(-0.2, 0.0, -0.15), contact.vec(0.2, 0.01, 0.15))]
+    for (a, b) in [(contact.vec(-0.2, 0.01, -0.15), contact.vec(-0.19, 0.3, 0.15)), (contact.vec(0.19, 0.01, -0.15), contact.vec(0.2, 0.3, 0.15)), (contact.vec(-0.19, 0.01, -0.15), contact.vec(0.19, 0.3, -0.14)), (contact.vec(-0.19, 0.01, 0.14), contact.vec(0.19, 0.3, 0.15))] { boards.push(thing(a, b)) }
+    let thick = joined(boards, 0.0)
+    // And one of a single closed skin whose bottom and walls are thinner than a millimetre.
+    let fine = tub(contact.vec(-0.2, 0.0, -0.15), contact.vec(0.2, 0.3, 0.15), 0.0006)
+    for (name, basket) in [("thin", thin), ("thick", thick), ("fine", fine)] {
+        for sink in [0.00001f64, 0.0, -GAP] {
+            let under = Thing { positions: Vec.from_fn(basket.positions.len(), |i| if i % 3 == 1 { basket.positions[i] - sink.to_f32() } else { basket.positions[i] }), indices: basket.indices.clone(), mass: 0.8 }
+            // Wider than the basket, and a little off its middle.
+            let case = thing(contact.vec(-0.27, 0.3 - 2.0 * sink, -0.2), contact.vec(0.25, 0.34 - 2.0 * sink, 0.18))
+            case.mass = 1.5
+            let r = settle([floor.clone(), under, case], 4.0)?
+            let (b, c) = (r.things[1].place, r.things[2].place)
+            provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("$name basket sink ${sink * 1000.0}: basket moved ${b.at.x * 1000.0} ${b.at.y * 1000.0} ${b.at.z * 1000.0} mm, case ${c.at.x * 1000.0} ${c.at.y * 1000.0} ${c.at.z * 1000.0} mm, turned ${tipped(b)} ${tipped(c)}, ${r.steps} steps, drift ${r.drift}") }
+            assert b.at.sub(contact.vec(0.0, b.at.y, 0.0)).long() < 0.0005 && c.at.sub(contact.vec(0.0, c.at.y, 0.0)).long() < 0.0005 && r.drift < 0.001 && r.jammed.len() == 0
+            assert near(b.at.y, sink + GAP, 0.0001) && near(c.at.y, 2.0 * sink + 2.0 * GAP, 0.0002)
+        }
+    }
+}
+
+test "bodies: thin cards rest over the rim of a sheet and across each other" {
+    let floor = sheets([0.0f64], [0u32, 1, 2, 0, 2, 3])
+    for thick in [0.0003f64, 0.0008] {
+        // A third of it hangs over the rim of the sheet, which is at x = 1.
+        let card = thing(contact.vec(0.94, GAP, 0.05), contact.vec(1.03, thick + GAP, 0.11))
+        card.mass = 0.02
+        let r = settle([floor.clone(), card], 3.0)?
+        let p = r.things[1].place
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("over the rim, thick ${thick * 1000.0}: moved ${p.at.x * 1000.0} ${p.at.y * 1000.0} ${p.at.z * 1000.0} mm, turned ${tipped(p)}, ${r.steps} steps, drift ${r.drift}") }
+        assert p.at.long() < 0.00005 && tipped(p) < 0.01 && r.drift < 0.001
+        // One on a table, and another one across it, which bends down over its ends no more than the air under it lets it.
+        let table = thing(contact.vec(-0.5, -0.03, -0.5), contact.vec(0.5, 0.0, 0.5))
+        let (low, high) = (thing(contact.vec(-0.05, GAP, -0.01), contact.vec(0.05, thick + GAP, 0.01)), thing(contact.vec(-0.01, thick + 2.0 * GAP, -0.05), contact.vec(0.01, 2.0 * thick + 2.0 * GAP, 0.05)))
+        low.mass = 0.004
+        high.mass = 0.004
+        let r = settle([table, low, high], 3.0)?
+        let (a, b) = (r.things[1].place, r.things[2].place)
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("crossed, thick ${thick * 1000.0}: lower moved ${a.at.x * 1000.0} ${a.at.y * 1000.0} ${a.at.z * 1000.0} mm, upper ${b.at.x * 1000.0} ${b.at.y * 1000.0} ${b.at.z * 1000.0} mm, turned ${tipped(a)} ${tipped(b)}, ${r.steps} steps, drift ${r.drift}") }
+        assert a.at.long() < 0.00005 && b.at.long() < 0.00005 && tipped(a) < 0.01 && tipped(b) < 0.01 && r.drift < 0.001
+    }
+}
+
+test "bodies: a basket of one skin whose bottom is of many faces stands on a floor without an inside" {
+    let floor = sheets([0.0f64], [0u32, 1, 2, 0, 2, 3])
+    for sink in [0.00001f64, 0.0, -GAP] {
+        // Its bottom is a net of 8 by 6 squares, and its four walls are two faces each.
+        let (positions, indices): (Vec<f32>, Vec<u32>) = ([], [])
+        for i in 0u64..9 { for k in 0u64..7 { for q in [-0.2 + 0.05 * i.to_f64(), -sink, -0.15 + 0.05 * k.to_f64()] { positions.push(q.to_f32()) } } }
+        for i in 0u64..8 { for k in 0u64..6 {
+            let (a, b, c, d) = ((7 * i + k).to_u32(), (7 * i + k + 1).to_u32(), (7 * i + k + 7).to_u32(), (7 * i + k + 8).to_u32())
+            for q in [a, c, b, b, c, d] { indices.push(q) }
+        } }
+        // The rim, over the four corners of the bottom.
+        for (x, z) in [(-0.2f64, -0.15f64), (0.2, -0.15), (0.2, 0.15), (-0.2, 0.15)] { for q in [x, 0.3 - sink, z] { positions.push(q.to_f32()) } }
+        let corners = [0u32, 56, 62, 6]
+        for i in 0u64..4 {
+            let (a, b, c, d) = (corners[i], corners[(i + 1) % 4], 63 + i.to_u32(), 63 + ((i + 1) % 4).to_u32())
+            for q in [a, b, c, b, d, c] { indices.push(q) }
+        }
+        let basket = Thing { positions, indices, mass: 0.8 }
+        let r = settle([floor.clone(), basket], 3.0)?
+        let p = r.things[1].place
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("net basket sink ${sink * 1000.0}: moved ${p.at.x * 1000.0} ${p.at.y * 1000.0} ${p.at.z * 1000.0} mm, turned ${tipped(p)}, ${r.steps} steps, drift ${r.drift}") }
+        assert near(p.at.y, sink + GAP, 0.00005) && std.f64.abs(p.at.x) < 0.0001 && std.f64.abs(p.at.z) < 0.0001 && r.drift < 0.001 && r.jammed.len() == 0
+    }
+}

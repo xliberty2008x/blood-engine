@@ -1,0 +1,258 @@
+/// The faces of a thing, joined where they meet and all looking out, in cells as small as they have to be.
+namespace bodies
+
+struct Net {
+    points: Vec<contact.V> = []
+    faces: Vec<[u32; 3]> = []
+    /// Which triangle of the thing each face is a part of.
+    from: Vec<u32> = []
+    /// Square to each face on its outer side, one metre long.
+    up: Vec<contact.V> = []
+    /// Faces that go on into each other without an edge have the same number.
+    sheet: Vec<u32> = []
+    /// Which face of each guest was the nearest one, to begin with the next time. It belongs to the skin.
+    hint: Vec<[u32; 4]> = []
+    /// How much room everything takes in m³, where its middle is, and its second moments around the origin.
+    /// `whole`: all of it closes.
+    room: f64 = 0.0
+    whole: bool = false
+    middle: contact.V = contact.V { x: 0.0, y: 0.0, z: 0.0 }
+    moments: Six = Six {}
+}
+
+/// A square of numbers that is the same on both sides of its diagonal.
+@derive(Copy)
+struct Six { xx: f64 = 0.0, yy: f64 = 0.0, zz: f64 = 0.0, xy: f64 = 0.0, yz: f64 = 0.0, zx: f64 = 0.0 }
+@inline fn Six.more(s: Six, a: contact.V, k: f64) -> Six { Six { xx: s.xx + k * a.x * a.x, yy: s.yy + k * a.y * a.y, zz: s.zz + k * a.z * a.z, xy: s.xy + k * a.x * a.y, yz: s.yz + k * a.y * a.z, zx: s.zx + k * a.z * a.x } }
+@inline fn Six.on(s: Six, v: contact.V) -> contact.V { contact.V { x: s.xx * v.x + s.xy * v.y + s.zx * v.z, y: s.xy * v.x + s.yy * v.y + s.yz * v.z, z: s.zx * v.x + s.yz * v.y + s.zz * v.z } }
+/// What undoes it. It has to be a square that has room.
+fn Six.undo(s: Six) -> Six {
+    let (a, b, c) = (s.yy * s.zz - s.yz * s.yz, s.yz * s.zx - s.xy * s.zz, s.xy * s.yz - s.yy * s.zx)
+    let k = 1.0 / (s.xx * a + s.xy * b + s.zx * c)
+    Six { xx: a * k, yy: (s.xx * s.zz - s.zx * s.zx) * k, zz: (s.xx * s.yy - s.xy * s.xy) * k, xy: b * k, yz: (s.xy * s.zx - s.xx * s.yz) * k, zx: c * k }
+}
+
+/// A thing whose faces don't close is taken for a shell this thick, in metres.
+const SHELL: f64 = 0.002
+/// Over an edge that turns by more than this, as a cosine, a new sheet begins.
+const SMOOTH: f64 = 0.77
+
+@derive(Copy, Eq, Hash)
+priv struct Spot { x: u32, y: u32, z: u32 }
+
+@inline fn edge(a: u32, b: u32) -> u64 { if a < b { a.to_u64() * 4294967296 + b.to_u64() } else { b.to_u64() * 4294967296 + a.to_u64() } }
+
+/// The first of the faces that hang together with a face, and joining two of them.
+fn head(mut first: Vec<u32>, i: u64) -> u64 {
+    let k = i
+    while first[k].to_u64() != k { first[k] = first[first[k].to_u64()]; k = first[k].to_u64() }
+    k
+}
+fn link(mut first: Vec<u32>, a: u64, b: u64) {
+    let (p, q) = (head(mut first, a), head(mut first, b))
+    if p < q { first[q] = p.to_u32() } else { first[p] = q.to_u32() }
+}
+
+/// `positions` holds x, y, z in metres, `indices` three points of each triangle.
+fn Net.build(positions: [f32], indices: [u32]) -> Net {
+    let n = Net {}
+    let ids: Map<Spot, u32> = Map.new()
+    let same: Vec<u32> = Vec.with_capacity(positions.len() / 3)
+    for i in 0..positions.len() / 3 {
+        let (x, y, z) = (positions[3 * i], positions[3 * i + 1], positions[3 * i + 2])
+        let spot = Spot { x: (x + 0.0).to_bits(), y: (y + 0.0).to_bits(), z: (z + 0.0).to_bits() }
+        if ids.get_cloned(spot) is .Some(k) { same.push(k) } else {
+            ids.insert(spot, n.points.len().to_u32())
+            same.push(n.points.len().to_u32())
+            n.points.push(contact.vec(x.to_f64(), y.to_f64(), z.to_f64()))
+        }
+    }
+    // The faces at each edge: how many, and the first two with their sides.
+    let (edges, order, sides): (Map<u64, u32>, Vec<u64>, Vec<[u32; 3]>) = (Map.new(), [], [])
+    for t in 0..indices.len() / 3 {
+        let f = [same[indices[3 * t].to_u64()], same[indices[3 * t + 1].to_u64()], same[indices[3 * t + 2].to_u64()]]
+        let up = n.across(f)
+        if !(up.long() > 0.0) { continue }
+        let id = n.faces.len().to_u32()
+        n.faces.push(f)
+        n.from.push(t.to_u32())
+        n.up.push(up.unit())
+        for k in 0u64..3 {
+            let key = edge(f[k], f[(k + 1) % 3])
+            if edges.get_cloned(key) is .Some(e) {
+                let e = e.to_u64()
+                if sides[e][0] == 1 { sides[e][2] = 4u32 * id + k.to_u32() }
+                sides[e][0] += 1
+            } else {
+                edges.insert(key, order.len().to_u32())
+                order.push(key)
+                sides.push([1u32, 4u32 * id + k.to_u32(), 0])
+            }
+        }
+    }
+    n.face_out(sides)
+    n.weigh(sides)
+    n
+}
+
+/// Square to a face, on the side from which its corners go round to the left, as long as twice its area.
+@inline priv fn Net.across(n: Net, f: [u32; 3]) -> contact.V { let a = n.points[f[0].to_u64()]; n.points[f[1].to_u64()].sub(a).cross(n.points[f[2].to_u64()].sub(a)) }
+
+/// Turn the faces so that those that hang together look to one side: out, if they close, and otherwise up.
+priv fn Net.face_out(mut n: Net, sides: [[u32; 3]]) {
+    let count = n.faces.len()
+    // The neighbours over each side, 0 where there is none or more than one.
+    let next: Vec<[u32; 3]> = Vec.filled(count, [0u32; 3])
+    for s in sides {
+        if s[0] != 2 { continue }
+        next[(s[1] / 4).to_u64()][(s[1] % 4).to_u64()] = s[2] / 4 + 1
+        next[(s[2] / 4).to_u64()][(s[2] % 4).to_u64()] = s[1] / 4 + 1
+    }
+    let (known, turned): (Vec<bool>, Vec<bool>) = (Vec.filled(count, false), Vec.filled(count, false))
+    let todo: Vec<u64> = []
+    for i in 0..count {
+        if known[i] { continue }
+        known[i] = true
+        todo.clear()
+        todo.push(i)
+        let (at, whole, room, high) = (0u64, true, 0.0f64, 0.0f64)
+        let from = n.points[n.faces[i][0].to_u64()]
+        while at < todo.len() {
+            let f = todo[at]
+            at += 1
+            let q = n.faces[f]
+            let up = n.across(q).mul(if turned[f] { -1.0 } else { 1.0 })
+            room += n.points[q[0].to_u64()].sub(from).dot(up) / 6.0
+            high += up.y
+            for k in 0u64..3 {
+                if next[f][k] == 0 { whole = false; continue }
+                let g = (next[f][k] - 1).to_u64()
+                if known[g] { continue }
+                known[g] = true
+                // Two faces look to one side if they run along their common edge in opposite ways.
+                let o = n.faces[g]
+                let same = false
+                for j in 0u64..3 { if o[j] == q[k] && o[(j + 1) % 3] == q[(k + 1) % 3] { same = true } }
+                turned[g] = turned[f] != same
+                todo.push(g)
+            }
+        }
+        if if whole { room < 0.0 } else { high < 0.0 } { for f in todo { turned[f] = !turned[f] } }
+    }
+    for i in 0..count {
+        if !turned[i] { continue }
+        let f = n.faces[i]
+        n.faces[i] = [f[0], f[2], f[1]]
+        n.up[i] = n.up[i].mul(-1.0)
+    }
+}
+
+/// How much room the thing takes, and which of its faces go on into each other.
+priv fn Net.weigh(mut n: Net, sides: [[u32; 3]]) {
+    let count = n.faces.len()
+    let (body, sheet): (Vec<u32>, Vec<u32>) = (Vec.from_fn(count, |i| i.to_u32()), Vec.from_fn(count, |i| i.to_u32()))
+    let whole: Vec<bool> = Vec.filled(count, true)
+    for s in sides {
+        let (a, b) = ((s[1] / 4).to_u64(), (s[2] / 4).to_u64())
+        if s[0] != 2 { whole[a] = false; if s[0] > 2 { whole[b] = false }; continue }
+        link(mut body, a, b)
+        if n.up[a].dot(n.up[b]) > SMOOTH { link(mut sheet, a, b) }
+    }
+    n.sheet = Vec.with_capacity(count)
+    for i in 0..count {
+        n.sheet.push(head(mut sheet, i).to_u32())
+        if !whole[i] { whole[head(mut body, i)] = false }
+    }
+    let sum = contact.vec(0.0, 0.0, 0.0)
+    for i in 0..count {
+        let f = n.faces[i]
+        let (a, b, c) = (n.points[f[0].to_u64()], n.points[f[1].to_u64()], n.points[f[2].to_u64()])
+        let all = a.add(b).add(c)
+        // Something closed is made of the wedges from the origin to its faces, a shell of the faces themselves.
+        let (room, part, spread) = if whole[head(mut body, i)] { (a.dot(b.cross(c)) / 6.0, 0.25f64, 0.05f64) } else { (n.across(f).long() * 0.5 * SHELL, 1.0f64 / 3.0, 1.0f64 / 12.0) }
+        n.room += room
+        sum = sum.add(all.mul(room * part))
+        n.moments = n.moments.more(a, room * spread).more(b, room * spread).more(c, room * spread).more(all, room * spread)
+    }
+    n.middle = if n.room > 0.0 { sum.mul(1.0 / n.room) } else { n.points[0] }
+    n.whole = count > 0
+    for i in 0..count { if !whole[head(mut body, i)] { n.whole = false } }
+}
+
+/// Cut every face whose longest side is longer than `most` allows for it. No hole appears: the faces beside
+/// it are cut as well. `free` belongs to the faces, and a part of a face gets -1 less what that had. Has
+/// anything been cut?
+fn Net.split(mut n: Net, most: [f64], mut free: Vec<f64>) -> bool {
+    let count = n.faces.len()
+    let ids: Map<u64, u32> = Map.new()
+    let (long, sides, longest): (Vec<f64>, Vec<[u32; 3]>, Vec<u8>) = ([], Vec.with_capacity(count), Vec.with_capacity(count))
+    for f in n.faces {
+        let own = [0u32; 3]
+        for k in 0u64..3 {
+            let key = edge(f[k], f[(k + 1) % 3])
+            if ids.get_cloned(key) is .Some(e) { own[k] = e } else {
+                own[k] = long.len().to_u32()
+                ids.insert(key, own[k])
+                long.push(n.points[f[k].to_u64()].sub(n.points[f[(k + 1) % 3].to_u64()]).long())
+            }
+        }
+        // Of equal sides both faces take the same one.
+        let best = 0u64
+        for k in 1u64..3 {
+            let (a, b) = (long[own[k].to_u64()], long[own[best].to_u64()])
+            if a > b || (a == b && own[k] < own[best]) { best = k }
+        }
+        sides.push(own)
+        longest.push(best.to_u8())
+    }
+    let cut: Vec<bool> = Vec.filled(long.len(), false)
+    let any = false
+    for i in 0..count { let e = sides[i][longest[i].to_u64()].to_u64(); if long[e] > most[i] { cut[e] = true; any = true } }
+    if !any { return false }
+    let more = true
+    while more {
+        more = false
+        for i in 0..count {
+            let s = sides[i]
+            let e = s[longest[i].to_u64()].to_u64()
+            if !cut[e] && (cut[s[0].to_u64()] || cut[s[1].to_u64()] || cut[s[2].to_u64()]) { cut[e] = true; more = true }
+        }
+    }
+    let halves: Vec<u32> = Vec.filled(long.len(), 0)
+    for i in 0..count {
+        for k in 0u64..3 {
+            let e = sides[i][k].to_u64()
+            if !cut[e] || halves[e] > 0 { continue }
+            halves[e] = n.points.len().to_u32()
+            n.points.push(n.points[n.faces[i][k].to_u64()].add(n.points[n.faces[i][(k + 1) % 3].to_u64()]).mul(0.5))
+        }
+    }
+    for i in 0..count {
+        let k = longest[i].to_u64()
+        let (f, s) = (n.faces[i], sides[i])
+        let half = halves[s[k].to_u64()]
+        if half == 0 { continue }
+        let (a, b, c) = (f[k], f[(k + 1) % 3], f[(k + 2) % 3])
+        let (right, left) = (halves[s[(k + 1) % 3].to_u64()], halves[s[(k + 2) % 3].to_u64()])
+        if free[i] >= 0.0 { free[i] = -1.0 - free[i] }
+        if left == 0 { n.faces[i] = [a, half, c] } else {
+            n.faces[i] = [a, half, left]
+            n.part(i, [left, half, c], mut free)
+        }
+        if right == 0 { n.part(i, [half, b, c], mut free) } else {
+            n.part(i, [half, b, right], mut free)
+            n.part(i, [half, right, c], mut free)
+        }
+    }
+    true
+}
+
+/// A new face that is a part of face `i`.
+priv fn Net.part(mut n: Net, i: u64, f: [u32; 3], mut free: Vec<f64>) {
+    n.faces.push(f)
+    n.from.push(n.from[i])
+    n.up.push(n.up[i])
+    n.sheet.push(n.sheet[i])
+    if n.hint.len() > 0 { n.hint.push(n.hint[i]) }
+    free.push(free[i])
+}

@@ -5,7 +5,7 @@ namespace engine
 
 const USAGE: str = "blood-engine <command> SCENE.json [options]
   check  SCENE.json                                validate the description
-  settle SCENE.json                                lay its cloths once and keep them in SCENE.rest.glb
+  settle SCENE.json                                let its things and cloths come to rest, and keep that in SCENE.rest.glb
   render SCENE.json --out DIR [--camera ID] [--samples 1..1024] [--noise]
   export SCENE.json --out DIR                      write the Roblox package
   audit  SCENE.json --out DIR                      read the package back and compare it with the scene

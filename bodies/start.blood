@@ -1,0 +1,155 @@
+/// Where things begin. A model is never exact: one thing stands a little in another one, and has to come
+/// out before it can lie on it.
+namespace bodies
+
+/// So far a thing may come up, and so far aside, in metres.
+const RISES: f64 = 0.06
+const SHIFTS: f64 = 0.015
+/// A way aside counts so many times as much as one up.
+const ASIDE: f64 = 2.0
+/// Two things that are no deeper in each other than this push each other apart.
+const CLOSE: f64 = 0.002
+
+/// Things that are in others come out by the shortest way, the lowest ones first. What finds no way stays
+/// where it is, and the two that are in each other don't touch.
+///
+/// Something closed may be a solid or a room, and its faces don't say which. So what it holds is what it
+/// is: a thing that has its middle in it and no short way out of it lies in a room, whose skin keeps it
+/// in as it keeps others out.
+fn Yard.free(mut y: Yard, things: [Thing], middles: [contact.V]) fails { collide.Problem } {
+    let order: Vec<(f64, u64)> = []
+    for i in 0..y.bodies.len() {
+        if y.bodies[i].light == 0.0 { continue }
+        if y.box(i) is .Some(b) { order.push((b.0.y, i)) }
+    }
+    order.sort_by(|a, b| -> std.Ordering { if a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) { .Less } else { .Greater } })
+    let set: Vec<bool> = Vec.from_fn(y.bodies.len(), |i| y.bodies[i].light == 0.0)
+    for (_, i) in order {
+        let others = y.beside(i, set)
+        set[i] = true
+        let from = y.bodies[i].place.at
+        if !y.stuck(i, others, from) { continue }
+        for k in others {
+            if !y.stuck(i, [k], from) { continue }
+            let (a, b) = (y.bodies[i].place, y.bodies[k].place)
+            let (inner, outer) = if y.shapes[k].closes() && y.shapes[k].around(b.unput(a.at)) { (i, k) } else if y.shapes[i].closes() && y.shapes[i].around(a.unput(b.at)) { (k, i) } else { continue }
+            if y.way(i, [k], from) is .Some(_) { continue }
+            if y.shells[outer] is .None { y.shells[outer] = .Some(contact.Shape.shell(things[outer].around(middles[outer]), things[outer].indices)?) }
+            y.rooms.push((inner, outer))
+        }
+        if !y.stuck(i, others, from) { continue }
+        if y.way(i, others, from) is .Some(best) { y.bodies[i].place.at = best; continue }
+        // No one way leads out of all of them, so it leaves one after the other: first what stays, then the rest.
+        let (at, free) = (y.out_of(i, others, from, true), false)
+        let low = at
+        for _ in 0u64..3 {
+            at = y.out_of(i, others, at, false)
+            free = at.y - from.y <= RISES && aside(at, from) <= SHIFTS && !y.stuck(i, others, at)
+            if free { break }
+        }
+        if free { y.bodies[i].place.at = at; continue }
+        y.bodies[i].place.at = low
+        if y.shove(i, set, middles) { continue }
+        // Things that are only a little in each other come apart by themselves as soon as they press.
+        for k in others {
+            if !y.stuck(i, [k], low) { continue }
+            if y.bodies[k].light > 0.0 && y.way(i, [k], low) is .Some(best) && best.sub(low).long() < CLOSE { continue }
+            y.jammed.push((i, k))
+        }
+    }
+}
+
+/// The things near another one that have their place already.
+priv fn Yard.beside(y: Yard, i: u64, set: [bool]) -> Vec<u64> {
+    let others: Vec<u64> = []
+    let .Some(own) = y.box(i) else { return others }
+    let far = RISES + GAP
+    for k in 0..y.bodies.len() {
+        if !set[k] || k == i { continue }
+        let .Some(b) = y.box(k) else { continue }
+        if own.0.x - b.1.x > far || b.0.x - own.1.x > far || own.0.y - b.1.y > far || b.0.y - own.1.y > far || own.0.z - b.1.z > far || b.0.z - own.1.z > far { continue }
+        others.push(k)
+    }
+    others
+}
+
+/// Make room for a thing in a tight row: it leaves what is behind it, and what is before it goes on and pushes the
+/// next one, all of them the same way. Nothing goes far from where it was modelled, and what stays gives no room.
+priv fn Yard.shove(mut y: Yard, i: u64, set: [bool], middles: [contact.V]) -> bool {
+    let before: Vec<contact.V> = Vec.from_fn(y.bodies.len(), |k| y.bodies[k].place.at)
+    for way in [contact.vec(1.0, 0.0, 0.0), contact.vec(-1.0, 0.0, 0.0), contact.vec(0.0, 0.0, 1.0), contact.vec(0.0, 0.0, -1.0)] {
+        for k in y.beside(i, set) {
+            let at = y.bodies[i].place.at
+            if y.stuck(i, [k], at) && y.along(i, [k], at, way, SHIFTS) is .Some(far) { y.bodies[i].place.at = at.add(way.mul(far)) }
+        }
+        let row: Vec<u64> = [i]
+        let (n, good) = (0u64, aside(y.bodies[i].place.at, middles[i]) <= SHIFTS)
+        while good && n < row.len() && n < set.len() * 4 {
+            let k = row[n]
+            n += 1
+            for m in y.beside(k, set) {
+                let at = y.bodies[m].place.at
+                if !y.stuck(m, [k], at) { continue }
+                // What stays, and what finds no way, would have to go too far.
+                let far = if y.bodies[m].light == 0.0 { 1.0 } else { y.along(m, [k], at, way, SHIFTS) ?? 1.0 }
+                y.bodies[m].place.at = at.add(way.mul(far))
+                good = aside(y.bodies[m].place.at, middles[m]) <= SHIFTS
+                if !good { break }
+                row.push(m)
+            }
+        }
+        if good && n == row.len() { return true }
+        for k in 0..before.len() { y.bodies[k].place.at = before[k] }
+    }
+    false
+}
+
+/// How far aside one place is from another.
+priv fn aside(a: contact.V, b: contact.V) -> f64 { contact.vec(a.x - b.x, 0.0, a.z - b.z).long() }
+
+/// Where a thing gets if it leaves one after the other by the shortest way, or only those that stay.
+priv fn Yard.out_of(y: Yard, i: u64, others: [u64], from: contact.V, stays: bool) -> contact.V {
+    let at = from
+    for k in others {
+        if stays && y.bodies[k].light > 0.0 { continue }
+        if y.stuck(i, [k], at) && y.way(i, [k], at) is .Some(best) { at = best }
+    }
+    at
+}
+
+/// The nearest place where a thing goes through none of the others: up, or half as far aside.
+priv fn Yard.way(y: Yard, i: u64, others: [u64], from: contact.V) -> Option<contact.V> {
+    let (best, cost) = (from, 1.0e30f64)
+    for (way, most, price) in [(contact.vec(0.0, 1.0, 0.0), RISES, 1.0f64), (contact.vec(1.0, 0.0, 0.0), SHIFTS, ASIDE), (contact.vec(-1.0, 0.0, 0.0), SHIFTS, ASIDE), (contact.vec(0.0, 0.0, 1.0), SHIFTS, ASIDE), (contact.vec(0.0, 0.0, -1.0), SHIFTS, ASIDE)] {
+        if y.along(i, others, from, way, std.f64.min(most, cost / price)) is .Some(out) { cost = out * price; best = from.add(way.mul(out)) }
+    }
+    if cost < 1.0e30 { .Some(best) } else { .None }
+}
+
+/// How far a thing has to go along a way to be in none of the others, if that is less than `most`.
+priv fn Yard.along(y: Yard, i: u64, others: [u64], from: contact.V, way: contact.V, most: f64) -> Option<f64> {
+    // Farther and farther until it is free, then back to where that began.
+    let (in, out) = (0.0f64, 0.0005f64)
+    while out < most && y.stuck(i, others, from.add(way.mul(out))) { in = out; out *= 1.5 }
+    if out >= most { return .None }
+    while out - in > 0.00001 {
+        let half = (in + out) * 0.5
+        if y.stuck(i, others, from.add(way.mul(half))) { in = half } else { out = half }
+    }
+    .Some(out)
+}
+
+/// Does the first thing lie in the second one as in a room?
+fn Yard.lies_in(y: Yard, i: u64, k: u64) -> bool { for (a, b) in y.rooms { if a == i && b == k { return true } }; false }
+
+/// Does a thing with its middle at a place go through one of the others?
+priv fn Yard.stuck(y: Yard, i: u64, others: [u64], at: contact.V) -> bool {
+    let place = y.bodies[i].place
+    place.at = at
+    for k in others {
+        let seen = place.seen(y.bodies[k].place)
+        let through = if y.lies_in(i, k) && y.shells[k] is .Some(room) { y.shapes[i].crosses(room, seen) } else if y.lies_in(k, i) && y.shells[i] is .Some(room) { room.crosses(y.shapes[k], seen) } else { y.shapes[i].crosses(y.shapes[k], seen) }
+        if through { return true }
+    }
+    false
+}

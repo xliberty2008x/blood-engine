@@ -33,6 +33,8 @@ pub struct Ridge {
     pub bend: f64
     /// How wide the narrower of the two faces is, in metres.
     pub wide: f64
+    /// It is the edge between two faces of something closed, which has its inside between them.
+    pub solid: bool = false
 }
 
 /// The way in which the edge sticks out, halfway between its faces. An edge that doesn't turn has none.
@@ -146,7 +148,30 @@ priv struct Pair { a: u32, b: u32 }
 
 /// `positions` holds x, y, z in metres, `indices` three points of each triangle. Points in the same
 /// place are one. Triangles without an area are left out.
-pub fn Shape.build(positions: [f32], indices: [u32]) -> Shape fails { collide.Problem } {
+pub fn Shape.build(positions: [f32], indices: [u32]) -> Shape fails { collide.Problem } { made(positions, indices, [], true, false)?.0 }
+
+/// The same for faces that were cut out of something larger, which has no inside any more as it is here.
+/// `outside` says for each triangle what `sides` found on the whole thing, so that it has one all the same.
+pub fn Shape.cut(positions: [f32], indices: [u32], outside: [f32]) -> Shape fails { collide.Problem } { made(positions, indices, outside, true, false)?.0 }
+
+/// The same skin without an inside, even where it closes: what is in it stays in it, as in a room.
+pub fn Shape.shell(positions: [f32], indices: [u32]) -> Shape fails { collide.Problem } { made(positions, indices, [], true, true)?.0 }
+
+/// Has any of it an inside?
+pub fn Shape.closes(s: Shape) -> bool { for f in s.faces { if f.out != 0.0 { return true } }; false }
+
+/// For each triangle, on which side of it the outside is: 1 where its corners go round to the left, -1 on the
+/// other one, and 0 if it belongs to something open or has no area.
+pub fn sides(positions: [f32], indices: [u32]) -> Vec<f32> fails { collide.Problem } {
+    let (s, origin) = made(positions, indices, [], false, false)?
+    let out: Vec<f32> = Vec.filled(indices.len() / 3, 0.0f32)
+    for i in 0..s.faces.len() { out[origin[i].to_u64()] = s.faces[i].out.to_f32() }
+    out
+}
+
+/// The shape, and the triangle that each of its faces was. Without `all` only the faces are made, and a
+/// `bare` one has no inside.
+priv fn made(positions: [f32], indices: [u32], outside: [f32], all: bool, bare: bool) -> (Shape, Vec<u32>) fails { collide.Problem } {
     if positions.len() % 3 != 0 || indices.len() % 3 != 0 { fail collide.Problem { code: "layout", at: "mesh", message: "supply complete xyz and index triples" } }
     for i in 0..indices.len() {
         if indices[i].to_u64() >= positions.len() / 3 { fail collide.Problem { code: "index", at: "indices[$i]", message: "use a zero-based vertex index within positions" } }
@@ -164,6 +189,7 @@ pub fn Shape.build(positions: [f32], indices: [u32]) -> Shape fails { collide.Pr
         }
     }
     let kept: Vec<u32> = Vec.with_capacity(indices.len())
+    let origin: Vec<u32> = []
     let s = Shape {}
     // Faces that hang together lead to the first of them.
     let first: Vec<u32> = []
@@ -175,6 +201,7 @@ pub fn Shape.build(positions: [f32], indices: [u32]) -> Shape fails { collide.Pr
         let (a, b, c) = (points[k[0].to_u64()], points[k[1].to_u64()], points[k[2].to_u64()])
         if !(b.sub(a).cross(c.sub(a)).long() > 0.0) { continue }
         let id = s.faces.len().to_u32()
+        origin.push(t.to_u32())
         for i in 0u64..3 { kept.push(indices[3 * t + i]) }
         s.faces.push(Face { a, b, c, past: [c, a, b] })
         s.corners.push(k)
@@ -188,7 +215,7 @@ pub fn Shape.build(positions: [f32], indices: [u32]) -> Shape fails { collide.Pr
             edges.insert(pair, at)
         }
     }
-    if s.faces.len() == 0 { return s }
+    if s.faces.len() == 0 { return (s, origin) }
     // Something is closed if two faces meet at each of its edges, one after the other the same way round.
     let closed: Vec<bool> = Vec.filled(s.faces.len(), true)
     // How far the second face at an edge rises over the first one.
@@ -231,15 +258,23 @@ pub fn Shape.build(positions: [f32], indices: [u32]) -> Shape fails { collide.Pr
     }
     for i in 0..first.len() {
         let k = root(mut first, i.to_u32()).to_u64()
-        s.faces[i].out = if !whole[k] || std.f64.abs(room[k]) < LEAST { 0.0 } else if room[k] > 0.0 { 1.0 } else { -1.0 }
+        s.faces[i].out = if bare || !whole[k] || std.f64.abs(room[k]) < LEAST { 0.0 } else if room[k] > 0.0 { 1.0 } else { -1.0 }
     }
+    // What was cut out of something closed is open here, but who cut it knows where its outside was.
+    for i in 0..s.faces.len() {
+        let t = origin[i].to_u64()
+        if s.faces[i].out == 0.0 && t < outside.len() { s.faces[i].out = if outside[t] > 0.0 { 1.0 } else if outside[t] < 0.0 { -1.0 } else { 0.0 } }
+    }
+    if !all { return (s, origin) }
     // Nothing outside of a closed thing can lie on an edge that goes in.
     let ridges: Vec<Ridge> = []
     s.sides = Vec.filled(s.faces.len(), [0u32; 3])
     for i in 0..s.ridges.len() {
         let (face, rise) = rises[i]
         if rise * s.faces[face.to_u64()].out > 0.0 { continue }
-        ridges.push(s.ridges[i])
+        let ridge = s.ridges[i]
+        ridge.solid = around[i][0] == 2 && s.faces[(around[i][1] / 4).to_u64()].out != 0.0 && s.faces[(around[i][2] / 4).to_u64()].out != 0.0
+        ridges.push(ridge)
         for k in 0..around[i][0].to_u64() { let q = around[i][k + 1]; s.sides[(q / 4).to_u64()][(q % 4).to_u64()] = ridges.len().to_u32() }
     }
     s.ridges = ridges
@@ -255,7 +290,7 @@ pub fn Shape.build(positions: [f32], indices: [u32]) -> Shape fails { collide.Pr
     } }
     s.points = points
     s.mesh = .Some(collide.build(positions, kept)?)
-    s
+    (s, origin)
 }
 
 /// Something closed that takes less room than this, in cubic metres, is flat.
