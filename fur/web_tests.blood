@@ -1,0 +1,79 @@
+/// Locks where a skin has slits and seams.
+namespace fur
+
+/// Two plates of 3 cm in one skin, side by side with a slit of 1 mm. The second one can be turned by `angle`.
+priv fn halves(angle: f64) -> Body {
+    let (one, both) = (plate(0.03, 10), Body {})
+    let n = one.points.len() / 3
+    for k in 0u64..2 {
+        let (c, s) = if k == 0 { (1.0f64, 0.0f64) } else { (std.f64.cos(angle), std.f64.sin(angle)) }
+        for i in 0..n {
+            let q = spot(one.points, i)
+            for x in [0.031 * k.to_f64() + c * q.x, s * q.x, q.z] { both.points.push(x.to_f32()) }
+            for x in [-s, c, 0.0f64] { both.normals.push(x.to_f32()) }
+        }
+        for q in one.faces { both.faces.push(q + (k * n).to_u32()) }
+    }
+    both
+}
+
+test "fur: a lock stays on its own side of a slit, and no hair is drawn out when it opens" {
+    let (rest, open) = (halves(0.0), halves(0.6))
+    let p = Pelt.grow(rest.points, rest.normals, rest.faces, Skin {}, Coat { length: 0.015, density: 1000000.0, lift: 0.8, lock: 0.009, gather: 0.75 })?
+    let side_of: Vec<u32> = Vec.filled(p.locks.len(), NONE)
+    for r in p.roots {
+        assert r.lock != NONE
+        let side = if r.face.to_u64() < rest.faces.len() / 6 { 0u32 } else { 1u32 }
+        assert side_of[r.lock.to_u64()] == NONE || side_of[r.lock.to_u64()] == side
+        side_of[r.lock.to_u64()] = side
+    }
+    let (was, now) = (p.strands(rest.points, rest.normals, 0, p.count())?, p.strands(open.points, open.normals, 0, p.count())?)
+    for i in 0..p.count() { assert std.f64.abs(measure(was, p.knots, i) - measure(now, p.knots, i)) < 0.000005 }
+}
+
+test "fur: a lock does not reach over a fold in one skin" {
+    // Two flat parts at one height, with a fold between them that is 1 mm wide and 5 mm deep.
+    let b = Body {}
+    let across = [(-0.03f64, 0.0f64, 0.0f64), (-0.0005, 0.0, 0.0), (-0.0005, 0.0, 1.0), (-0.0005, -0.005, 1.0), (0.0005, -0.005, -1.0), (0.0005, 0.0, -1.0), (0.0005, 0.0, 0.0), (0.03, 0.0, 0.0)]
+    for (x, y, side) in across { for k in 0u64..=20 {
+        for v in [x, y, 0.003 * k.to_f64()] { b.points.push(v.to_f32()) }
+        for v in [side, if side == 0.0 { 1.0f64 } else { 0.0 }, 0.0] { b.normals.push(v.to_f32()) }
+    } }
+    for i in [0u32, 2, 3, 4, 6] { for k in 0u32..20 {
+        let a = 21 * i + k
+        for q in [a, a + 1, a + 21, a + 21, a + 1, a + 22] { b.faces.push(q) }
+    } }
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { length: 0.02, density: 400000.0, lift: 0.8, lock: 0.012, gather: 0.75 })?
+    let (part_of, near, high): (Vec<u32>, u64, u64) = (Vec.filled(p.locks.len(), 0u32), 0, 0)
+    for r in p.roots {
+        let at = p.place(r, b.points, b.normals).0
+        if at.y < -0.00001 { continue }
+        high += 1
+        if std.f64.abs(at.x) < 0.004 { near += 1 }
+        let (k, side) = (r.lock.to_u64(), if at.x < 0.0 { 1u32 } else { 2u32 })
+        assert part_of[k] == 0 || part_of[k] == side
+        part_of[k] = side
+    }
+    assert high > 1400 && near > 150
+}
+
+test "fur: locks do not care where a skin has its seams" {
+    // The same plate once more, with points of its own for every triangle.
+    let (whole, torn) = (plate(0.1, 30), Body {})
+    for i in 0..whole.faces.len() {
+        let (q, out) = (spot(whole.points, whole.faces[i].to_u64()), spot(whole.normals, whole.faces[i].to_u64()))
+        for x in [q.x, q.y, q.z] { torn.points.push(x.to_f32()) }
+        for x in [out.x, out.y, out.z] { torn.normals.push(x.to_f32()) }
+        torn.faces.push(i.to_u32())
+    }
+    let coat = Coat { length: 0.015, density: 300000.0, lock: 0.01, gather: 0.6 }
+    let (p, q) = (Pelt.grow(whole.points, whole.normals, whole.faces, Skin {}, coat)?, Pelt.grow(torn.points, torn.normals, torn.faces, Skin {}, coat)?)
+    assert p.locks.len() == q.locks.len() && p.locks.len() > 100
+    let crossed = 0u64
+    for i in 0..p.count() {
+        assert p.roots[i].lock == q.roots[i].lock && p.roots[i].lock != NONE
+        if p.roots[i].face != p.locks[p.roots[i].lock.to_u64()].middle.face { crossed += 1 }
+    }
+    // A lock has hairs on many triangles.
+    assert crossed > p.count() / 2
+}

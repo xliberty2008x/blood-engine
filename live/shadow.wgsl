@@ -1,8 +1,9 @@
-// How much of the lamp a point sees past spheres and boxes. No shadow map, no random samples.
+// How much of the lamp a point sees past spheres, boxes and thin rods. No shadow map, no random samples.
 // The lamp is cut into strips along X. On a strip both the light and the shadow of a convex
 // thing have closed forms, across the strip a box edge gives its covered share.
 @group(0) @binding(1) var<storage, read> blockers: array<vec4f>;
 // Spheres first, then centre and half sizes of boxes, then colour and material of each in the same order.
+// A rod stands among the boxes as its two ends, each with a radius as the last number. A box has zeros there.
 fn boxes_after(spheres: u32) -> u32 { return (arrayLength(&blockers) - 3u * spheres) / 4u; }
 
 const NEAR = 8; // blockers that can shade one point at once
@@ -71,6 +72,103 @@ fn box_cut(c: vec3f, half: vec3f, h: f32, z: f32, width: f32) -> Cut {
   return Cut(min(low.x / u, low.x / v) * h, max(high.x / u, high.x / v) * h, (to - start) / width);
 }
 
+// Mean of max(0, u) while u goes straight from a to b.
+fn ramp(a: f32, b: f32) -> f32 {
+  let high = max(a, b);
+  let low = min(a, b);
+  if (high <= 0.0) { return 0.0; }
+  if (low >= 0.0) { return 0.5 * (a + b); }
+  return 0.5 * high * high / (high - low);
+}
+
+// A shape on the lamp plane, side by side: its area over the strip and how far it reaches there.
+struct Outline { area: f32, low: f32, high: f32 }
+fn outline(t: Outline, a: vec2f, b: vec2f, x: vec2f, z: vec2f) -> Outline {
+  let z0 = clamp(a.y, z.x, z.y);
+  let z1 = clamp(b.y, z.x, z.y);
+  if (z0 == z1) { return t; }
+  let slope = (b.x - a.x) / (b.y - a.y);
+  let p = a.x + slope * (z0 - a.y);
+  let q = a.x + slope * (z1 - a.y);
+  let mean = x.x + ramp(p - x.x, q - x.x) - ramp(p - x.y, q - x.y);
+  return Outline(t.area + mean * (z1 - z0), min(t.low, min(p, q)), max(t.high, max(p, q)));
+}
+
+// How far an end reaches over each of the four planes through the point and the sides of the strip.
+fn over(end: vec4f, h: f32, x: vec2f, z: vec2f) -> vec4f {
+  return vec4f(end.x * h - x.x * end.y, x.y * end.y - end.x * h, end.z * h - z.x * end.y, z.y * end.y - end.z * h)
+    / sqrt(h * h + vec4f(x * x, z * z)) + end.w;
+}
+
+const ARC = 8; // corners on each round end
+
+// A thin rod with round ends, each given as its centre from the point and its radius. Its outline is an arc of
+// either end and two straight sides that touch both. Near its prolongation one end hides the other.
+// x holds the two ends of the strip.
+fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, x: vec2f) -> Cut {
+  let strip_z = vec2f(z - 0.5 * width, z + 0.5 * width);
+  // Wholly beyond one of those planes there is no shadow on the strip.
+  if (any(max(over(one, h, x, strip_z), over(two, h, x, strip_z)) <= vec4f(0.0))) { return CLEAR; }
+  // What is above the lamp gives no shadow.
+  let high = 0.999 * h;
+  if (min(one.y, two.y) >= high) { return CLEAR; }
+  var ends = array<vec4f, 2>(one, two);
+  if (one.y > high) { ends[0] = mix(two, one, (high - two.y) / (one.y - two.y)); }
+  if (two.y > high) { ends[1] = mix(one, two, (high - one.y) / (two.y - one.y)); }
+  let axis = normalize(two.xyz - one.xyz);
+  let across = cross(one.xyz, axis);
+  let far = length(across);
+  var n = across / max(far, 1e-9);
+  if (far < 1e-6) { n = normalize(cross(axis, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), abs(axis.x) > 0.7))); }
+
+  let low = 1e-3; // of the horizon
+  var t = Outline(0.0, 1e9, -1e9);
+  var begun = false;
+  var first = vec2f(0.0);
+  var last = vec2f(0.0);
+  var before = vec3f(0.0);
+  for (var i = 0; i <= 2 * ARC; i++) {
+    let second = i >= ARC && i < 2 * ARC;
+    let end = ends[i32(second)];
+    let side = select(-1.0, 1.0, second);
+    let away = max(length(end.xyz), 1.0001 * end.w);
+    let view = end.xyz / away;
+    // The rim of the sphere that the point sees, outwards along the rod and across it.
+    let rim = sqrt(1.0 - end.w * end.w / (away * away));
+    let out = side * cross(view, n) * sign(dot(cross(view, n), axis));
+    // Where the straight sides touch the rim, exact for a rod of one thickness.
+    let reach = acos(clamp(side * dot(axis, view) * end.w / (max(far, 1e-9) * rim), -1.0, 1.0));
+    let k = select(i % ARC, ARC - 1 - i % ARC, second);
+    let step = 2.0 * reach / f32(ARC - 1);
+    let angle = -reach + step * f32(k);
+    // Inner corners stand out a little, so that the area of the arc is right.
+    let inner = k > 0 && k < ARC - 1 && step > 1e-3;
+    let wide = select(1.0, pow(step / sin(step), f32(ARC - 1) / f32(2 * ARC - 4)), inner);
+    let corner = normalize(view * rim + end.w / away * wide * (out * cos(angle) + n * sin(angle)));
+    // Keep what is above the horizon. The last round only closes the outline.
+    var points = array<vec3f, 2>(corner, corner);
+    var count = select(0, 1, corner.y >= low);
+    if (i > 0 && (corner.y >= low) != (before.y >= low)) {
+      let edge = mix(before, corner, (low - before.y) / (corner.y - before.y));
+      points[0] = vec3f(edge.x, low, edge.z);
+      count++;
+    }
+    for (var j = 0; j < count; j++) {
+      let on = points[select(j, 1, count == 1 && corner.y >= low)];
+      let flat_ = on.xz * (h / on.y);
+      if (begun) { t = outline(t, last, flat_, x, strip_z); } else { first = flat_; begun = true; }
+      last = flat_;
+    }
+    before = corner;
+  }
+  if (!begun) { return CLEAR; }
+  t = outline(t, last, first, x, strip_z);
+  let start = max(x.x, t.low);
+  let to = min(x.y, t.high);
+  if (to <= start) { return CLEAR; }
+  return Cut(start, to, min(1.0, abs(t.area) / ((to - start) * width)));
+}
+
 // Share of the lamp's light on a matte surface that arrives, from 0 to 1.
 fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   let h = lamp.at.y - p.y;
@@ -85,8 +183,14 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   var kept = 0u;
   for (var i = 0u; i < spheres + boxes; i++) {
     let k = select(spheres + 2u * (i - spheres), i, i < spheres);
-    let c = blockers[k].xyz - p;
-    let half = select(blockers[k + 1u].xyz, blockers[k].www, i < spheres);
+    var c = blockers[k].xyz - p;
+    var half = select(blockers[k + 1u].xyz, blockers[k].www, i < spheres);
+    if (i >= spheres && blockers[k].w > 0.0) {
+      // The box around the rod is enough to choose what is near.
+      let end = blockers[k + 1u];
+      half = 0.5 * abs(end.xyz - blockers[k].xyz) + max(end.w, blockers[k].w);
+      c = 0.5 * (end.xyz + blockers[k].xyz) - p;
+    }
     let size = select(length(half), half.x, i < spheres);
     let t = clamp(c.y / h, 0.0, 1.0);
     if (c.y + half.y <= 1e-5 || any(abs(c.xz - t * away.xz) > t * lamp.half + size * slant)) { continue; }
@@ -127,7 +231,10 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
         cut = sphere_cut(ball.xyz - p, n, ball.w, h, z);
       } else {
         let k = spheres + 2u * (i - spheres);
-        cut = box_cut(blockers[k].xyz - p, blockers[k + 1u].xyz, h, z, step);
+        let one = blockers[k];
+        let two = blockers[k + 1u];
+        if (one.w > 0.0) { cut = rod_cut(one - vec4f(p, 0.0), two - vec4f(p, 0.0), h, z, step, vec2f(start, to)); }
+        else { cut = box_cut(one.xyz - p, two.xyz, h, z, step); }
       }
       cut.start = max(cut.start, start);
       cut.to = min(cut.to, to);
