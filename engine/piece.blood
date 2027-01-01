@@ -119,7 +119,7 @@ pub fn SceneDoc.gather(mut d: SceneDoc, dir: str, mut r: Report) -> Vec<Origin> 
         if u.at.len() > 0 { check_vec(mut r, "$at.at", u.at) }
         if u.turn.len() > 0 { check_vec(mut r, "$at.turn", u.turn) }
         check_range(mut r, "$at.scale", u.scale, 0.001, 1000.0)
-        let .Some(p) = u.open(dir, at, mut r) else { continue }
+        let .Some(p) = u.open(dir, at, d.render.bounces, mut r) else { continue }
         u.check(p, at, mut r)
         if p.air.is_some() {
             if air is .Some(j) { r.error("two_airs", "$at.file", "${uses[j].id} already brings its own air, and there is one sky") }
@@ -134,12 +134,13 @@ pub fn SceneDoc.gather(mut d: SceneDoc, dir: str, mut r: Report) -> Vec<Origin> 
 }
 
 /// Read a piece, and note a number that tells its files from any others.
-priv fn UseDoc.open(u: UseDoc, dir: str, at: str, mut r: Report) -> Option<PieceFile> needs { std.sys.Fs } {
+priv fn UseDoc.open(u: UseDoc, dir: str, at: str, bounces: Option<u64>, mut r: Report) -> Option<PieceFile> needs { std.sys.Fs } {
     let path = beside(dir, u.file)
     let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => { r.error("io", "$at.file", "$path: $kind"); return .None } }
     let text = try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => { r.error("json", "$at.file", "$path is not UTF-8"); return .None } }
-    let p = try { std.json.decode<PieceFile>(text)? } catch {
-        bad => { r.error("json", "$at.file: ${bad.path() ?? ""}", bad.format_in(text)); return .None }
+    let .Some(recipe) = fill_recipe(text, u.set, at, mut r) else { return .None }
+    let p = try { std.json.decode<PieceFile>(recipe.text)? } catch {
+        bad => { r.error("json", "$at.file: ${bad.path() ?? ""}", bad.format_in(recipe.text)); return .None }
     }
     if p.format != PIECE_FORMAT { r.error("format", "$at.file: format", "expected $PIECE_FORMAT, found ${p.format}") }
     // A file that is not there is named when the scene is loaded.
@@ -154,6 +155,10 @@ priv fn UseDoc.open(u: UseDoc, dir: str, at: str, mut r: Report) -> Option<Piece
         bytes.push_u64_le(data.len())
         for b in digest_of(data) { bytes.push(b) }
     }
+    // Another choice is another thing, however the scene wrote it: what counts is what was filled in.
+    if recipe.chooses { for b in digest_of(std.bytes.of_str(recipe.text)) { bytes.push(b) } }
+    if recipe.bounces is .Some(need) && bounces is .Some(n) && n < need { r.warn("few_bounces", "render.bounces", "$path needs $need bounces to look right, the scene gives $n; leave bounces out or raise it") }
+    r.note("${u.id}.version", recipe.version.to_f64())
     let mark = 0u64
     for b in digest_of(bytes)[0..6] { mark = mark * 256 + b.to_u64() }
     r.note("${u.id}.fingerprint", mark.to_f64())
@@ -269,7 +274,8 @@ priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut 
         origins.push(Origin { row: "woods[${d.woods.len()}]", from: "$file: woods[$i]" })
         let area: Vec<Vec<f64>> = []
         for c in w.area { area.push(if c.len() == 2 { [c[0] + f.at[0], c[1] + f.at[2]] } else { c.clone() }) }
-        d.woods.push(WoodsDoc { id: p.named(u.id, w.id), area, y: w.y + f.at[1], bark: u.look(w.bark), needles: u.look(w.needles), snow: u.look(w.snow), ..w.clone() })
+        let stem: Vec<f64> = if w.stem.len() == 2 { [w.stem[0] + f.at[0], w.stem[1] + f.at[2]] } else { w.stem.clone() }
+        d.woods.push(WoodsDoc { id: p.named(u.id, w.id), area, stem, y: w.y + f.at[1], bark: u.look(w.bark), needles: u.look(w.needles), snow: u.look(w.snow), ..w.clone() })
     }
     for i in 0..p.lights.len() {
         let l = p.lights[i]
