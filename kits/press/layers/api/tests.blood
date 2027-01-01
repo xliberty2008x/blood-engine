@@ -1,0 +1,102 @@
+namespace layers
+
+priv fn triangle(name:str,x:f32,s:f32) -> meshframe.Part {
+    meshframe.Part {name:name.clone(),indices:[0,1,2],
+        positions:[x,0.0,0.0, x,0.0,s, x+s,0.0,0.0],
+        normals:[0.0,1.0,0.0, 0.0,1.0,0.0, 0.0,1.0,0.0],
+        colors:[0.5,0.25,0.0, 1.0,0.0,0.5, 0.25,1.0,0.5],uv:[0.0,0.0,0.0,1.0,1.0,0.0]}
+}
+
+priv fn section(w:f32) -> facebind.Section {
+    facebind.Section{half_width:w,normal:[0.0,0.0,1.0],color:[0.75,0.5,1.0]}
+}
+
+priv fn profile(s:f32) -> Profile {
+    let pull=tether.Profile{points:[0],offset:[0.0,0.0,0.0],shift:[0.0,s.to_f64()/8.0,0.0],
+        radius:s.to_f64()/4.0}
+    let layer=facebind.Profile{source:"foil",name:"edge",faces:[0],weights:[0.5,0.25,0.25],
+        start:section(s/32.0),axis:[0.0,0.0,1.0],fallback:[1.0,0.0,0.0],
+        links:[facebind.Link{length:s/4.0,tip:section(0.0)}]}
+    Profile{pull,layer,steps:1,min_det:0.25,tolerance:0.0}
+}
+
+priv fn rejects(p:Plan,parts:[meshframe.Part],code:str) -> bool {
+    try { let _=compose(p,parts)?; false }
+    catch { e => e.code==code }
+}
+
+test "три масштаби та перестановка опори після прив’язки" {
+    for s in [0.5f32,2.0,8.0] {
+        let cfg=std.json.decode<Profile>(std.json.encode(profile(s)))?
+        let other=triangle("base",8.0,s)
+        let plan=bind(cfg,[triangle("foil",0.0,s),other.clone()])?
+        let a=triangle("foil",2.0*s,s)
+        let input=[other.clone(),a.clone()]
+        let before=meshframe.encode(input)?
+        let r=compose(plan,input)?
+        assert r.parts.len()==3 && r.motion.touched==1
+        assert r.parts[2].name=="edge" && r.motion.min_det==1.0
+        assert r.lines==[2.25f32*s,s/16.0,s/4.0,2.25*s,5.0*s/16.0,s/4.0]
+        let expected=a.clone()
+        expected.positions[1]=s/8.0
+        assert r.glb==meshframe.encode([other.clone(),expected.clone(),r.parts[2].clone()])?
+        assert meshframe.encode(input)?==before
+        let swap=compose(plan,[a,other.clone()])?
+        assert swap.lines==r.lines
+        assert swap.glb==meshframe.encode([expected,other,r.parts[2].clone()])?
+    }
+}
+
+test "кріплення повторює окремі виклики після зміни нормалей" {
+    let cfg=profile(2.0)
+    cfg.pull.radius=3.0
+    cfg.pull.gaussian=true
+    cfg.steps=3
+    let a=triangle("foil",0.0,2.0)
+    let next=triangle("foil",0.5,2.0)
+    let p=bind(cfg,[a.clone()])?
+    let got=compose(p,[next.clone()])?
+    let grip=tether.bind(cfg.pull,next.positions)?
+    let shape=tether.surface(grip,next.positions,next.normals,cfg.steps,cfg.min_det,cfg.tolerance)?
+    let moved=next.clone()
+    moved.positions=shape.positions
+    moved.normals=shape.normals
+    assert moved.normals!=next.normals
+    let layer=facebind.place(facebind.bind(cfg.layer,[a])?,[moved.clone()])?
+    assert got.lines==layer.lines
+    assert got.glb==meshframe.encode([moved,layer.part])?
+    assert got.motion.max_shift==shape.report.max_shift
+}
+
+test "помилка в останньому вузлі не змінює готової опори" {
+    let input=[triangle("foil",0.0,2.0),triangle("base",3.0,1.0)]
+    let plan=bind(profile(2.0),input)?
+    let ready=compose(plan,input)?
+    let bad=input.clone()
+    bad[1].indices[2]=8
+    assert rejects(plan,bad,"glb")
+    assert bad[0].positions==input[0].positions && bad[0].normals==input[0].normals
+    assert compose(plan,input)?.glb==ready.glb
+}
+
+test "немає, дві, перейменована або змінена опора" {
+    let a=triangle("foil",0.0,2.0)
+    let p=bind(profile(2.0),[a.clone()])?
+    assert rejects(p,[triangle("other",0.0,1.0)],"missing")
+    assert rejects(p,[a.clone(),a.clone()],"duplicate")
+    assert rejects(p,[a.clone(),triangle("edge",2.0,1.0)],"taken")
+    let b=a.clone()
+    b.indices=[1,2,0]
+    assert rejects(p,[b],"topology")
+    let c=a.clone()
+    c.normals=[]
+    assert rejects(p,[c],"surface")
+}
+
+test "план не приймає відсутнього індексу зміщення" {
+    let cfg=profile(1.0)
+    cfg.pull.points=[0,3]
+    let refused=try { let _=bind(cfg,[triangle("foil",0.0,1.0)])?; false }
+        catch { e => e.code=="pull" }
+    assert refused
+}
