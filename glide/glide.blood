@@ -89,8 +89,8 @@ priv fn run(x: f64, v: f64, to: f64, how: How, t: f64) -> (f64, f64, bool) {
         }
         .Leave { seconds } => {
             if t > seconds { return (to, 0.0, true) }
-            let (u, slope) = motion.ease_eval(motion.Ease.exit(), (t / seconds).to_f32())
-            (if t == seconds { to } else { x + (to - x) * u.to_f64() }, slope.to_f64() * (to - x) / seconds, false)
+            let u = t / seconds
+            (if t == seconds { to } else { x + (to - x) * u * u * u }, 3.0 * u * u * (to - x) / seconds, false)
         }
         .Spring { seconds, bounce } => settle(x, v, to, seconds, bounce, t)
         .Sway { seconds, reach, period } => {
@@ -105,17 +105,27 @@ priv fn run(x: f64, v: f64, to: f64, how: How, t: f64) -> (f64, f64, bool) {
     }
 }
 
-/// The closed form of a spring comes from Blood. It counts from the goal, which keeps its digits. What is
-/// left is measured as energy: that only falls, so a number that has landed never wakes up again.
+/// A damped spring in closed form, counted from the goal. What is left is measured as energy: that only
+/// falls, so a number that has landed never wakes up again.
 priv fn settle(x: f64, v: f64, to: f64, seconds: f64, bounce: f64, t: f64) -> (f64, f64, bool) {
-    let s = motion.Spring { duration: seconds.to_f32(), bounce: bounce.to_f32() }
-    let rate = motion.omega(s).to_f64()
-    let (d, w) = (x - to, v / rate)
-    let p = motion.sample(s, d.to_f32(), v.to_f32(), 0.0, t.to_f32())
-    let (e, f) = (p.x.to_f64(), p.v.to_f64() / rate)
-    if e * e + f * f <= LANDED * LANDED * (d * d + w * w) { return (to, 0.0, true) }
-    if t <= 0.0 { return (x, v, false) }
-    (to + e, p.v.to_f64(), false)
+    let rate = 2.0 * std.f64.PI / seconds
+    let damp = if bounce < 0.0 { 1.0 / (1.0 + bounce) } else { 1.0 - bounce }
+    let d = x - to
+    // `c` and `s` are the two parts of the way: waves, a straight line or two fading curves.
+    let (fade, c, s) = if damp < 1.0 {
+        let w = rate * std.f64.sqrt(1.0 - damp * damp)
+        (std.f64.exp(-damp * rate * t), std.f64.cos(w * t), std.f64.sin(w * t) / w)
+    } else if damp == 1.0 {
+        (std.f64.exp(-rate * t), 1.0f64, t)
+    } else {
+        let w = rate * std.f64.sqrt(damp * damp - 1.0)
+        let q = std.f64.exp(-2.0 * w * t)
+        (std.f64.exp((w - damp * rate) * t), 0.5 * (1.0 + q), 0.5 * (1.0 - q) / w)
+    }
+    let y = fade * (d * c + (v + damp * rate * d) * s)
+    let u = fade * (v * c - (rate * d + damp * v) * rate * s)
+    if y * y + u * u / (rate * rate) <= LANDED * LANDED * (d * d + v * v / (rate * rate)) { return (to, 0.0, true) }
+    (to + y, u, false)
 }
 
 /// Where the number is at `t` seconds. Legs go by time. One that has begun rules until the next.

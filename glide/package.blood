@@ -2,6 +2,5 @@ Package {
     name: "glide"
     version: "0.1.0"
     caps: []
-    deps: [Dep { name: "motion" }]
     ffi: Ffi { symbols: ["glide_sample"] }
 }
