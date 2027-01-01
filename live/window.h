@@ -17,7 +17,7 @@ static NSWindow *open_window(void) {
 }
 
 static void present(NSWindow *window, WGPUSurface surface, WGPUDevice device, WGPUQueue queue,
-                    Scene scene, WGPUBuffer camera, WGPURenderPipeline render,
+                    Scene scene, WGPUBuffer camera, Programs render,
                     Target *to, Pace *speed, WGPUExtent3D size, WGPUTextureFormat format) {
     WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
     config.device = device;
