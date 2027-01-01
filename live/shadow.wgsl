@@ -1,8 +1,9 @@
-// How much of the lamp a point sees past spheres and boxes. No shadow map, no random samples.
+// How much of the lamp a point sees past spheres, boxes and thin rods. No shadow map, no random samples.
 // The lamp is cut into strips along X. On a strip both the light and the shadow of a convex
 // thing have closed forms, across the strip a box edge gives its covered share.
 @group(0) @binding(1) var<storage, read> blockers: array<vec4f>;
 // Spheres first, then centre and half sizes of boxes, then colour and material of each in the same order.
+// A rod stands among the boxes as its two ends, each with a radius as the last number. A box has zeros there.
 fn boxes_after(spheres: u32) -> u32 { return (arrayLength(&blockers) - 3u * spheres) / 4u; }
 
 const NEAR = 8; // blockers that can shade one point at once
@@ -71,6 +72,92 @@ fn box_cut(c: vec3f, half: vec3f, h: f32, z: f32, width: f32) -> Cut {
   return Cut(min(low.x / u, low.x / v) * h, max(high.x / u, high.x / v) * h, (to - start) / width);
 }
 
+// Mean of max(0, u) while u goes straight from a to b.
+fn ramp(a: f32, b: f32) -> f32 {
+  let high = max(a, b);
+  let low = min(a, b);
+  if (high <= 0.0) { return 0.0; }
+  if (low >= 0.0) { return 0.5 * (a + b); }
+  return 0.5 * high * high / (high - low);
+}
+
+// Mean length that the segment c - w to c + w shares with low to high, while c and w go straight from .x to .y.
+fn overlap(c: vec2f, w: vec2f, low: f32, high: f32) -> f32 {
+  let right = c + w;
+  let left = c - w;
+  return max(0.0, ramp(right.x - low, right.y - low) - ramp(right.x - high, right.y - high)
+                - ramp(left.x - low, left.y - low) + ramp(left.x - high, left.y - high));
+}
+
+// The part of a range where value + slope * t is positive.
+fn where_positive(range: vec2f, value: f32, slope: f32) -> vec2f {
+  if (abs(slope) < 1e-9) { return select(vec2f(1.0, 0.0), range, value > 0.0); }
+  let root = -value / slope;
+  return select(vec2f(range.x, min(range.y, root)), vec2f(max(range.x, root), range.y), slope > 0.0);
+}
+
+// A thin rod between two ends with a radius at each, both from the point. Seen from there it covers a straight
+// band on the lamp plane. The share is its exact area over the strip, between from_x and to_x.
+fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, from_x: f32, to_x: f32) -> Cut {
+  // Round ends cover as much as a rod longer by this.
+  let along = 0.785 * normalize(two.xyz - one.xyz);
+  let a = one.xyz - along * one.w;
+  let b = two.xyz + along * two.w;
+  // Only the part between the point and the lamp.
+  let low = 1e-3 * h;
+  let high = 0.999 * h;
+  if (max(a.y, b.y) <= low || min(a.y, b.y) >= high) { return CLEAR; }
+  let d = b - a;
+  var t0 = 0.0;
+  var t1 = 1.0;
+  if (abs(d.y) > 1e-6) {
+    let s = (low - a.y) / d.y;
+    let t = (high - a.y) / d.y;
+    t0 = max(t0, min(s, t));
+    t1 = min(t1, max(s, t));
+  }
+  let first = a + d * t0;
+  let last = a + d * t1;
+  let A = first.xz * (h / first.y);
+  let B = last.xz * (h / last.y);
+  let e = B - A;
+  let run = length(e);
+  if (run < 1e-5) { return CLEAR; }
+  // Half widths of the band at its two ends: the radius grows as h over the height, then once more
+  // by the slant between the lamp plane and the plane through the point and the rod.
+  let slant = length(vec3f(e * h, A.x * B.y - A.y * B.x)) / (run * h);
+  let wide = slant * vec2f(mix(one.w, two.w, t0) * h / first.y, mix(one.w, two.w, t1) * h / last.y);
+  let z0 = z - 0.5 * width;
+  let z1 = z + 0.5 * width;
+  if (abs(e.x) >= abs(e.y)) {
+    // Mostly along the strip: first only the part where the band lies over it, both conditions are straight.
+    let lift = run / abs(e.x);
+    let edge = A.y + vec2f(lift, -lift) * wide.x - vec2f(z0, z1);
+    let turn = e.y + vec2f(lift, -lift) * (wide.y - wide.x);
+    var part = vec2f(0.0, 1.0);
+    part = where_positive(part, edge.x, turn.x);
+    part = where_positive(part, -edge.y, -turn.y);
+    let ends = A.x + e.x * part;
+    let start = max(from_x, min(ends.x, ends.y));
+    let to = min(to_x, max(ends.x, ends.y));
+    if (part.y <= part.x || to <= start) { return CLEAR; }
+    let at = (vec2f(start, to) - A.x) / e.x;
+    let w = mix(wide.xx, wide.yy, at) * lift;
+    return Cut(start, to, overlap(A.y + e.y * at, w, z0, z1) / width);
+  }
+  // Mostly across it.
+  let s0 = max(z0, min(A.y, B.y));
+  let s1 = min(z1, max(A.y, B.y));
+  if (s1 <= s0) { return CLEAR; }
+  let at = (vec2f(s0, s1) - A.y) / e.y;
+  let w = mix(wide.xx, wide.yy, at) * run / abs(e.y);
+  let c = A.x + e.x * at;
+  let start = max(from_x, min(c.x - w.x, c.y - w.y));
+  let to = min(to_x, max(c.x + w.x, c.y + w.y));
+  if (to <= start) { return CLEAR; }
+  return Cut(start, to, min(1.0, overlap(c, w, start, to) / (to - start) * (s1 - s0) / width));
+}
+
 // Share of the lamp's light on a matte surface that arrives, from 0 to 1.
 fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   let h = lamp.at.y - p.y;
@@ -85,8 +172,14 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   var kept = 0u;
   for (var i = 0u; i < spheres + boxes; i++) {
     let k = select(spheres + 2u * (i - spheres), i, i < spheres);
-    let c = blockers[k].xyz - p;
-    let half = select(blockers[k + 1u].xyz, blockers[k].www, i < spheres);
+    var c = blockers[k].xyz - p;
+    var half = select(blockers[k + 1u].xyz, blockers[k].www, i < spheres);
+    if (i >= spheres && blockers[k].w > 0.0) {
+      // The box around the rod is enough to choose what is near.
+      let end = blockers[k + 1u];
+      half = 0.5 * abs(end.xyz - blockers[k].xyz) + max(end.w, blockers[k].w);
+      c = 0.5 * (end.xyz + blockers[k].xyz) - p;
+    }
     let size = select(length(half), half.x, i < spheres);
     let t = clamp(c.y / h, 0.0, 1.0);
     if (c.y + half.y <= 1e-5 || any(abs(c.xz - t * away.xz) > t * lamp.half + size * slant)) { continue; }
@@ -127,7 +220,10 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
         cut = sphere_cut(ball.xyz - p, n, ball.w, h, z);
       } else {
         let k = spheres + 2u * (i - spheres);
-        cut = box_cut(blockers[k].xyz - p, blockers[k + 1u].xyz, h, z, step);
+        let one = blockers[k];
+        let two = blockers[k + 1u];
+        if (one.w > 0.0) { cut = rod_cut(one - vec4f(p, 0.0), two - vec4f(p, 0.0), h, z, step, start, to); }
+        else { cut = box_cut(one.xyz - p, two.xyz, h, z, step); }
       }
       cut.start = max(cut.start, start);
       cut.to = min(cut.to, to);
