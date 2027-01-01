@@ -1,0 +1,42 @@
+namespace articulation
+
+@derive(Copy)
+pub struct Frame { pub point:V, pub normal:V, pub tangent:V, pub down:V }
+
+// Mounts on a reference ellipsoid. The author can sample a different
+// radius at each angle and tilt the shading normal independently.
+pub fn mount(center:V,radii:V,azimuth:f64,latitude:f64,shear:f64=0.0,lean:f64=0.0)
+    -> Frame fails {Problem} {
+    if !(radii.x.to_f32()>0.0f32 && radii.y.to_f32()>0.0f32 && radii.z.to_f32()>0.0f32) {
+        fail problem("radius","mount","use three positive radii")
+    }
+    for x in [center.x,center.y,center.z,radii.x,radii.y,radii.z,azimuth,latitude,shear,lean] {
+        if !std.f32.is_finite(x.to_f32()) { fail problem("number","mount","use finite values in f32 range") }
+    }
+    let x=std.f64.sin(azimuth)*std.f64.cos(latitude)
+    let y=std.f64.sin(latitude)
+    let z=std.f64.cos(azimuth)*std.f64.cos(latitude)
+    let p=v(center.x+radii.x*x,center.y+radii.y*y+shear*z,center.z+radii.z*z)
+    let a=v(x/radii.x,(y+lean*z)/radii.y,z/radii.z)
+    if !std.f64.is_finite(a.len()) || a.len()<=1.0e-16 {
+        fail problem("frame","mount","check the range of the semi-axes")
+    }
+    let n=a.norm()
+    let across=v(std.f64.cos(azimuth),0.0,-std.f64.sin(azimuth))
+    let tangent=across.sub(n.mul(across.dot(n)))
+    if tangent.len()<=1.0e-12 {fail problem("axis","mount","reduce the aspect ratio")}
+    let d=tangent.norm()
+    Frame{point:p,normal:n,tangent:d,down:d.cross(n).norm()}
+}
+
+test "mount at front, side and pole preserves orientation" {
+    let radii=v(1.0,2.0,3.0)
+    for i in 0u64..3u64 {
+        let a=if i==1 {std.f64.PI/2.0} else {0.0}
+        let b=if i==2 {std.f64.PI/2.0} else {0.0}
+        let f=try {mount(V{},radii,a,b)?} catch {_=>{assert false;return}}
+        let expected=[V{z:3.0},V{x:1.0},V{y:2.0}]
+        assert f.point.sub(expected[i]).len()<1.0e-9
+        assert f.down.cross(f.tangent).sub(f.normal).len()<1.0e-9
+    }
+}
