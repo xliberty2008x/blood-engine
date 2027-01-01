@@ -1,6 +1,0 @@
-Package {
-    name: "glide"
-    version: "0.1.0"
-    caps: []
-    ffi: Ffi { symbols: ["glide_sample"] }
-}

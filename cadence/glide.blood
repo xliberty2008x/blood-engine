@@ -1,12 +1,6 @@
 /// Numbers that move while somebody watches: a camera, a lamp, a panel. Every answer depends on the
 /// time alone, and a new goal takes over the place and the speed that the thing has at that moment.
-namespace glide
-
-pub struct Problem { pub code: str, pub at: str, pub message: str }
-
-priv fn problem(code: str, at: str, message: str) -> Problem {
-    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
-}
+namespace cadence
 
 /// What the number is. A turn in radians takes the shorter way round. A ratio, such as a distance or a
 /// zoom, changes by equal parts in equal time and stays above zero.
@@ -150,7 +144,7 @@ pub fn sample(start: Start, legs: [Leg], t: f64) -> State fails { Problem } {
     State { x, v, still }
 }
 
-priv fn status(code: str) -> i32 {
+priv fn refusal(code: str) -> i32 {
     if code == "time" { -2 }
     else if code == "number" { -3 }
     else if code == "order" { -4 }
@@ -179,7 +173,7 @@ pub fn table(starts: [f64], legs: [f64], t: f64, mut out: [f64]) -> i32 {
     for i in 0u64..many {
         let k = starts[3 * i + 2]
         let kind: Kind = if k == 0.0 { .Plain } else if k == 1.0 { .Turn } else if k == 2.0 { .Ratio } else { return -6 }
-        all.push(try { sample(Start { x: starts[3 * i], v: starts[3 * i + 1], kind }, ways[i], t)? } catch { e => return status(e.code) })
+        all.push(try { sample(Start { x: starts[3 * i], v: starts[3 * i + 1], kind }, ways[i], t)? } catch { e => return refusal(e.code) })
     }
     for i in 0u64..many {
         let s = all[i]
