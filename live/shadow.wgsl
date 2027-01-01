@@ -81,90 +81,84 @@ fn ramp(a: f32, b: f32) -> f32 {
   return 0.5 * high * high / (high - low);
 }
 
-// Mean length that the segment left to right shares with low to high, while its ends go straight from .x to .y.
-fn overlap(left: vec2f, right: vec2f, low: f32, high: f32) -> f32 {
-  return max(0.0, ramp(right.x - low, right.y - low) - ramp(right.x - high, right.y - high)
-                - ramp(left.x - low, left.y - low) + ramp(left.x - high, left.y - high));
+// A shape on the lamp plane, side by side: its area over the strip and how far it reaches there.
+struct Outline { area: f32, low: f32, high: f32 }
+fn outline(t: Outline, a: vec2f, b: vec2f, x: vec2f, z: vec2f) -> Outline {
+  let z0 = clamp(a.y, z.x, z.y);
+  let z1 = clamp(b.y, z.x, z.y);
+  if (z0 == z1) { return t; }
+  let slope = (b.x - a.x) / (b.y - a.y);
+  let p = a.x + slope * (z0 - a.y);
+  let q = a.x + slope * (z1 - a.y);
+  let mean = x.x + ramp(p - x.x, q - x.x) - ramp(p - x.y, q - x.y);
+  return Outline(t.area + mean * (z1 - z0), min(t.low, min(p, q)), max(t.high, max(p, q)));
 }
 
-// The part of a range where value + slope * t is positive.
-fn where_positive(range: vec2f, value: f32, slope: f32) -> vec2f {
-  if (abs(slope) < 1e-9) { return select(vec2f(1.0, 0.0), range, value > 0.0); }
-  let root = -value / slope;
-  return select(vec2f(range.x, min(range.y, root)), vec2f(max(range.x, root), range.y), slope > 0.0);
-}
+const ARC = 8; // corners on each round end
 
-// Between the two planes that touch the rod: q points to its axis, n is square to both, sine is radius over distance.
-// Edges of the shadow on the lamp plane where the first coordinate is x. One may lie beyond the horizon.
-fn rod_edges(q: vec3f, n: vec3f, sine: f32, x: f32, h: f32) -> vec2f {
-  let cosine = sqrt(1.0 - sine * sine);
-  var edges = vec2f(-1e6, 1e6);
-  for (var i = 0; i < 2; i++) {
-    let g = q * sine + n * select(-cosine, cosine, i == 1);
-    edges = where_positive(edges, g.x * x + g.y * h, g.z);
-  }
-  return edges;
-}
-
-// A thin rod between two ends with a radius at each, both from the point. Seen from there it covers a straight
-// band on the lamp plane. The share is its exact area over the strip, between from_x and to_x.
-fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, from_x: f32, to_x: f32) -> Cut {
-  let axis = normalize(two.xyz - one.xyz);
-  // Round ends cover as much as a rod longer by this.
-  let a = one.xyz - 0.785 * one.w * axis;
-  let b = two.xyz + 0.785 * two.w * axis;
-  // Only the part between the point and the lamp.
-  let low = 1e-3 * h;
+// A thin rod with round ends, each given as its centre from the point and its radius. Its outline is an arc of
+// either end and two straight sides that touch both. Near its prolongation one end hides the other.
+// x holds the two ends of the strip.
+fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, x: vec2f) -> Cut {
+  // What is above the lamp gives no shadow.
   let high = 0.999 * h;
-  if (max(a.y, b.y) <= low || min(a.y, b.y) >= high) { return CLEAR; }
-  let d = b - a;
-  var t0 = 0.0;
-  var t1 = 1.0;
-  if (abs(d.y) > 1e-6) {
-    let s = (low - a.y) / d.y;
-    let t = (high - a.y) / d.y;
-    t0 = max(t0, min(s, t));
-    t1 = min(t1, max(s, t));
+  if (min(one.y, two.y) >= high) { return CLEAR; }
+  var ends = array<vec4f, 2>(one, two);
+  if (one.y > high) { ends[0] = mix(two, one, (high - two.y) / (one.y - two.y)); }
+  if (two.y > high) { ends[1] = mix(one, two, (high - one.y) / (two.y - one.y)); }
+  let axis = normalize(two.xyz - one.xyz);
+  let across = cross(one.xyz, axis);
+  let far = length(across);
+  var n = across / max(far, 1e-9);
+  if (far < 1e-6) { n = normalize(cross(axis, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), abs(axis.x) > 0.7))); }
+
+  let low = 1e-3; // of the horizon
+  let strip_z = vec2f(z - 0.5 * width, z + 0.5 * width);
+  var t = Outline(0.0, 1e9, -1e9);
+  var begun = false;
+  var first = vec2f(0.0);
+  var last = vec2f(0.0);
+  var before = vec3f(0.0);
+  for (var i = 0; i <= 2 * ARC; i++) {
+    let second = i >= ARC && i < 2 * ARC;
+    let end = ends[i32(second)];
+    let side = select(-1.0, 1.0, second);
+    let away = max(length(end.xyz), 1.0001 * end.w);
+    let view = end.xyz / away;
+    // The rim of the sphere that the point sees, outwards along the rod and across it.
+    let rim = sqrt(1.0 - end.w * end.w / (away * away));
+    let out = side * cross(view, n) * sign(dot(cross(view, n), axis));
+    // Where the straight sides touch the rim, exact for a rod of one thickness.
+    let reach = acos(clamp(side * dot(axis, view) * end.w / (max(far, 1e-9) * rim), -1.0, 1.0));
+    let k = select(i % ARC, ARC - 1 - i % ARC, second);
+    let step = 2.0 * reach / f32(ARC - 1);
+    let angle = -reach + step * f32(k);
+    // Inner corners stand out a little, so that the area of the arc is right.
+    let inner = k > 0 && k < ARC - 1 && step > 1e-3;
+    let wide = select(1.0, pow(step / sin(step), f32(ARC - 1) / f32(2 * ARC - 4)), inner);
+    let corner = normalize(view * rim + end.w / away * wide * (out * cos(angle) + n * sin(angle)));
+    // Keep what is above the horizon. The last round only closes the outline.
+    var points = array<vec3f, 2>(corner, corner);
+    var count = select(0, 1, corner.y >= low);
+    if (i > 0 && (corner.y >= low) != (before.y >= low)) {
+      let edge = mix(before, corner, (low - before.y) / (corner.y - before.y));
+      points[0] = vec3f(edge.x, low, edge.z);
+      count++;
+    }
+    for (var j = 0; j < count; j++) {
+      let on = points[select(j, 1, count == 1 && corner.y >= low)];
+      let flat_ = on.xz * (h / on.y);
+      if (begun) { t = outline(t, last, flat_, x, strip_z); } else { first = flat_; begun = true; }
+      last = flat_;
+    }
+    before = corner;
   }
-  let first = a + d * t0;
-  let last = a + d * t1;
-  let A = first.xz * (h / first.y);
-  let B = last.xz * (h / last.y);
-  let e = B - A;
-  let side = a - dot(a, axis) * axis;
-  let far = length(side);
-  if (length(e) < 1e-5 || far < 1e-6) { return CLEAR; }
-  let q = side / far;
-  let n = cross(q, axis);
-  let sine = min(mix(vec2f(one.w), vec2f(two.w), vec2f(t0, t1)) / far, vec2f(0.999));
-  let z0 = z - 0.5 * width;
-  let z1 = z + 0.5 * width;
-  if (abs(e.x) >= abs(e.y)) {
-    // Mostly along the strip: first only the part where the band lies over it, both conditions are straight.
-    let p = rod_edges(q, n, sine.x, A.x, h);
-    let r = rod_edges(q, n, sine.y, B.x, h);
-    var part = where_positive(vec2f(0.0, 1.0), p.y - z0, r.y - p.y);
-    part = where_positive(part, z1 - p.x, p.x - r.x);
-    let ends = A.x + e.x * part;
-    let start = max(from_x, min(ends.x, ends.y));
-    let to = min(to_x, max(ends.x, ends.y));
-    if (part.y <= part.x || to <= start) { return CLEAR; }
-    let at = (vec2f(start, to) - A.x) / e.x;
-    return Cut(start, to, overlap(mix(p.xx, r.xx, at), mix(p.yy, r.yy, at), z0, z1) / width);
-  }
-  // Mostly across it.
-  let s0 = max(z0, min(A.y, B.y));
-  let s1 = min(z1, max(A.y, B.y));
-  if (s1 <= s0) { return CLEAR; }
-  let p = rod_edges(q.zyx, n.zyx, sine.x, A.y, h);
-  let r = rod_edges(q.zyx, n.zyx, sine.y, B.y, h);
-  let at = (vec2f(s0, s1) - A.y) / e.y;
-  let left = mix(p.xx, r.xx, at);
-  let right = mix(p.yy, r.yy, at);
-  let start = max(from_x, min(left.x, left.y));
-  let to = min(to_x, max(right.x, right.y));
+  if (!begun) { return CLEAR; }
+  t = outline(t, last, first, x, strip_z);
+  let start = max(x.x, t.low);
+  let to = min(x.y, t.high);
   if (to <= start) { return CLEAR; }
-  return Cut(start, to, min(1.0, overlap(left, right, start, to) / (to - start) * (s1 - s0) / width));
+  return Cut(start, to, min(1.0, abs(t.area) / ((to - start) * width)));
 }
 
 // Share of the lamp's light on a matte surface that arrives, from 0 to 1.
@@ -231,7 +225,7 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
         let k = spheres + 2u * (i - spheres);
         let one = blockers[k];
         let two = blockers[k + 1u];
-        if (one.w > 0.0) { cut = rod_cut(one - vec4f(p, 0.0), two - vec4f(p, 0.0), h, z, step, start, to); }
+        if (one.w > 0.0) { cut = rod_cut(one - vec4f(p, 0.0), two - vec4f(p, 0.0), h, z, step, vec2f(start, to)); }
         else { cut = box_cut(one.xyz - p, two.xyz, h, z, step); }
       }
       cut.start = max(cut.start, start);
