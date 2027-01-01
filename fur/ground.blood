@@ -175,3 +175,57 @@ priv fn Around.span(a: Around, p: f64, q: f64, r: f64, from: f64, far: f64, coun
     if hi <= 0.0 || lo >= most { return (0, 0) }
     (std.f64.max(0.0, lo).to_u64(), std.num.min(count, std.f64.min(most, hi).to_u64() + 1))
 }
+
+/// The ground lies on the skin where it is no farther from it than this, in metres, and it may be a little in it.
+const ON: f64 = 0.002
+const IN: f64 = 0.0005
+
+/// Take away the hairs that nobody can see, because the ground lies on the skin there and farther around than they
+/// reach: under a rug or behind a cushion that leans on something. `points` and `normals` are those of the surface
+/// as it lies on this ground. Returns how many are gone.
+pub fn Pelt.uncovered(mut p: Pelt, g: Ground, points: [f32], normals: [f32]) -> u64 fails { Problem } {
+    p.fits(points)?
+    p.fits(normals)?
+    let before = p.roots.len()
+    let cell = 0.0f64
+    for r in p.roots { cell = std.f64.max(cell, r.long.to_f64()) }
+    // Farther around one hair speaks for all in a cube as wide as the longest hair is long, so it looks as much farther.
+    let known: Map<u64, bool> = Map.new()
+    let kept: Vec<Root> = []
+    for r in p.roots {
+        let (at, out) = p.place(r, points, normals)
+        // Whether the ground lies on the skin right here, each root answers for itself: a cube may hold several heights.
+        if !g.on(at, out) { kept.push(r); continue }
+        let (x, y, z) = (std.f64.abs(out.x), std.f64.abs(out.y), std.f64.abs(out.z))
+        let side = if x >= y && x >= z { 0u64 } else if y >= z { 1u64 } else { 2u64 }
+        let ahead = if side == 0 { out.x } else if side == 1 { out.y } else { out.z }
+        let key = 2 * side + (if ahead > 0.0 { 1u64 } else { 0u64 })
+        for q in [at.x, at.y, at.z] { key = key << 20u64 | count(std.f64.floor(q / cell)) & 1048575 }
+        let hidden = false
+        if known.get_cloned(key) is .Some(h) { hidden = h } else {
+            hidden = g.spreads(at, out, 2.75 * cell)
+            known.insert(key, hidden)
+        }
+        if !hidden { kept.push(r) }
+    }
+    p.roots = kept
+    before - p.roots.len()
+}
+
+/// Does the ground that lies on a skin at `at`, which looks there along `out`, lie on it `far` metres around too?
+priv fn Ground.spreads(g: Ground, at: contact.V, out: contact.V, far: f64) -> bool {
+    let side = out.cross(if std.f64.abs(out.x) < 0.6 { contact.vec(1.0, 0.0, 0.0) } else { contact.vec(0.0, 1.0, 0.0) }).unit()
+    let over = out.cross(side)
+    for k in 0u64..8 {
+        let angle = k.to_f64() * std.f64.PI / 4.0
+        if !g.on(at.add(side.mul(far * std.f64.cos(angle))).add(over.mul(far * std.f64.sin(angle))), out) { return false }
+    }
+    true
+}
+
+priv fn Ground.on(g: Ground, at: contact.V, out: contact.V) -> bool {
+    let from = at.sub(out.mul(IN))
+    let hit = g.mesh.sweep([from.x.to_f32(), from.y.to_f32(), from.z.to_f32()], [out.x.to_f32(), out.y.to_f32(), out.z.to_f32()], (IN + ON).to_f32()) catch { _ => return false }
+    // The two look at each other. A skin that looks up from the floor has the floor behind it.
+    if hit is .Some(h) { g.out[h.triangle].dot(out) < 0.0 } else { false }
+}

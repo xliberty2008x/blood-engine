@@ -51,10 +51,16 @@ priv fn Pelt.curve(p: Pelt, r: Root, s: Seat, long: f64, phase: f64, mut line: V
     }
 }
 
+/// Is it the surface on which the hair grew?
+fn Pelt.fits(p: Pelt, points: [f32]) fails { Problem } {
+    if points.len() != 3 * p.points { fail problem("count", "points", "${points.len() / 3} points, and the hair grew on ${p.points}", "give the same surface in its new place") }
+}
+
 /// Hairs `from` up to `to`, which is not among them, on the surface as it is now: `knots` points for each,
 /// and for each point x, y, z and the radius of the hair there.
 pub fn Pelt.strands(p: Pelt, points: [f32], normals: [f32], from: u64, to: u64) -> Vec<f32> fails { Problem } {
-    if points.len() != 3 * p.points || normals.len() != 3 * p.points { fail problem("count", "points", "${points.len() / 3} points and ${normals.len() / 3} normals, and the hair grew on ${p.points}", "give the same surface in its new place") }
+    p.fits(points)?
+    p.fits(normals)?
     if p.reeds.len() > 0 { return p.tufts(points, normals, from, to) }
     let out: Vec<f32> = Vec.with_capacity(4 * p.knots * (to - from))
     let links = (p.knots - 1).to_f64()
@@ -132,33 +138,82 @@ pub struct Tubes {
     pub uvs: Vec<f32> = []
     /// Three points each, counterclockwise from outside.
     pub faces: Vec<u32> = []
+    /// The number of the hair that each point belongs to.
+    pub hair: Vec<u32> = []
 }
 
 const SIDES: u64 = 3
+/// Points along a hair at most, for the bits of `needed`.
+const MOST: u64 = 24
 
-/// Bodies for the hairs that `strands` gave, `knots` points each. Every hair has `3 * knots` points, ring
-/// after ring from the root.
-pub fn tubes(strands: [f32], knots: u64) -> Tubes {
+/// Which points of the hair that begins at `from` have to be drawn, as bits, so that no place of it comes farther
+/// than `fine` metres from where it was, and it gets no thicker or thinner by more. The root and the tip always are.
+priv fn needed(strands: [f32], from: u64, knots: u64, fine: f64) -> u64 {
+    let keep = 1u64 | 1u64 << (knots - 1)
+    if !(fine > 0.0) { return (1u64 << knots) - 1 }
+    // Pieces still to look at, the last one first.
+    let todo: [(u64, u64); 24] = [(0u64, knots - 1); 24]
+    let left = 1u64
+    while left > 0 {
+        left -= 1
+        let (a, b) = todo[left]
+        if b <= a + 1 { continue }
+        let (first, last) = (knot(strands, from, a), knot(strands, from, b))
+        let (thick, thin) = (strands[from + 4 * a + 3].to_f64(), strands[from + 4 * b + 3].to_f64())
+        let along = last.sub(first)
+        let whole = along.dot(along)
+        let (worst, at) = (-1.0f64, a)
+        for j in a + 1..b {
+            let q = knot(strands, from, j)
+            let t = if whole > 0.0 { std.num.clamp(q.sub(first).dot(along) / whole, 0.0, 1.0) } else { 0.0f64 }
+            let off = std.f64.max(q.sub(first.add(along.mul(t))).long(), std.f64.abs(strands[from + 4 * j + 3].to_f64() - thick - (thin - thick) * t))
+            if off > worst { worst = off; at = j }
+        }
+        if worst > fine {
+            keep = keep | 1u64 << at
+            todo[left] = (a, at)
+            todo[left + 1] = (at, b)
+            left += 2
+        }
+    }
+    keep
+}
+
+/// Bodies for the hairs `from` up to `to`, which is not among them, of those that `strands` gave, `knots` points
+/// each. `hairs` are their numbers in the whole pelt, when only some of it is here: by its number a hair shows the
+/// same edge in every picture. `fine` says for each hair how far beside its true line it may be drawn, in metres:
+/// points that nobody would miss are left out, and it covers as much as it did. Without `fine` all stay. Around
+/// each point are three, ring after ring from the root, and the hair ends in one place.
+pub fn tubes(strands: [f32], knots: u64, hairs: [u32], fine: [f32], from: u64, to: u64) -> Tubes {
     let out = Tubes {}
-    if knots < 2 { return out }
-    let hairs = strands.len() / (4 * knots)
-    let points = hairs * knots * SIDES
-    out.points = Vec.with_capacity(3 * points)
-    out.normals = Vec.with_capacity(3 * points)
-    out.uvs = Vec.with_capacity(2 * points)
-    out.faces = Vec.with_capacity(6 * SIDES * hairs * (knots - 1))
+    if knots < 2 || knots > MOST { return out }
     let turn = 2.0 * std.f64.PI / SIDES.to_f64()
-    for h in 0..hairs {
-        let from = 4 * knots * h
+    let drawn: Vec<u64> = []
+    for h in from..std.num.min(to, strands.len() / (4 * knots)) {
+        let at = 4 * knots * h
+        let keep = needed(strands, at, knots, if h < fine.len() { fine[h].to_f64() } else { 0.0f64 })
+        drawn.clear()
+        for j in 0..knots { if keep >> j & 1 == 1 { drawn.push(j) } }
+        let n = drawn.len()
+        // What the hair covered, and what it covers with fewer pieces and its end in one place.
+        let (whole, left) = (0.0f64, 0.0f64)
+        for j in 1..knots { whole += 0.5 * (strands[at + 4 * j - 1] + strands[at + 4 * j + 3]).to_f64() * knot(strands, at, j).sub(knot(strands, at, j - 1)).long() }
+        for i in 1..n {
+            let end = if i + 1 == n { 0.0f64 } else { strands[at + 4 * drawn[i] + 3].to_f64() }
+            left += 0.5 * (strands[at + 4 * drawn[i - 1] + 3].to_f64() + end) * knot(strands, at, drawn[i]).sub(knot(strands, at, drawn[i - 1])).long()
+        }
+        let wider = if left > 0.0 { whole / left } else { 1.0f64 }
         // Not all hairs show the same edge.
-        let angle = 2.0 * std.f64.PI * chance(7, h, 0)
+        let own = if h < hairs.len() { hairs[h] } else { h.to_u32() }
+        let angle = 2.0 * std.f64.PI * chance(7, own.to_u64(), 0)
         // The plane in which a hair bends goes along with the skin, and so do the sides then.
-        let (root, tip) = (knot(strands, from, 0), knot(strands, from, knots - 1).sub(knot(strands, from, 0)))
-        let side = knot(strands, from, 1).sub(root).unit().cross(tip.unit())
+        let (root, tip) = (knot(strands, at, 0), knot(strands, at, knots - 1).sub(knot(strands, at, 0)))
+        let side = knot(strands, at, 1).sub(root).unit().cross(tip.unit())
         side = if side.long() < 0.01 { contact.vec(0.0, 0.0, 0.0) } else { around(side.unit(), tip.unit(), angle) }
-        for j in 0..knots {
-            let at = knot(strands, from, j)
-            let way = knot(strands, from, std.num.min(j + 1, knots - 1)).sub(knot(strands, from, if j > 0 { j - 1 } else { 0 })).unit()
+        let first = (out.points.len() / 3).to_u32()
+        for i in 0..n {
+            let j = drawn[i]
+            let way = knot(strands, at, drawn[std.num.min(i + 1, n - 1)]).sub(knot(strands, at, drawn[if i > 0 { i - 1 } else { 0 }])).unit()
             // The sides go along without turning around the hair.
             side = side.sub(way.mul(side.dot(way)))
             if side.long() < 1.0e-6 {
@@ -166,21 +221,24 @@ pub fn tubes(strands: [f32], knots: u64) -> Tubes {
             }
             side = side.unit()
             let over = way.cross(side)
-            let wide = strands[from + 4 * j + 3].to_f64()
-            for k in 0..SIDES {
+            let ends = i + 1 == n
+            let wide = if ends { 0.0f64 } else { wider * strands[at + 4 * j + 3].to_f64() }
+            // Two at the tip: each side keeps a corner that goes along with one at its foot.
+            for k in 0..if ends { SIDES - 1 } else { SIDES } {
                 let angle = turn * k.to_f64()
-                let n = side.mul(std.f64.cos(angle)).add(over.mul(std.f64.sin(angle)))
-                let p = at.add(n.mul(wide))
+                let d = side.mul(std.f64.cos(angle)).add(over.mul(std.f64.sin(angle)))
+                let p = knot(strands, at, j).add(d.mul(wide))
                 for x in [p.x, p.y, p.z] { out.points.push(x.to_f32()) }
-                for x in [n.x, n.y, n.z] { out.normals.push(x.to_f32()) }
+                for x in [d.x, d.y, d.z] { out.normals.push(x.to_f32()) }
                 out.uvs.push(k.to_f32() / SIDES.to_f32())
                 out.uvs.push(j.to_f32() / (knots - 1).to_f32())
+                out.hair.push(own)
             }
-            if j + 1 == knots { continue }
-            let first = (SIDES * (h * knots + j)).to_u32()
+            if ends { continue }
+            let ring = first + (SIDES * i).to_u32()
             for k in 0u32..3 {
-                let (a, b) = (first + k, first + (k + 1) % 3)
-                for q in [a, b, a + 3, a + 3, b, b + 3] { out.faces.push(q) }
+                let (a, b) = (ring + k, ring + (k + 1) % 3)
+                if i + 2 == n { for q in [a, b, ring + 3 + k % 2] { out.faces.push(q) } } else { for q in [a, b, a + 3, a + 3, b, b + 3] { out.faces.push(q) } }
             }
         }
     }

@@ -121,3 +121,39 @@ test "in a corner hair goes along the crease and in a bowl it goes on" {
     }
     assert knot(on, 0, 8).x > 0.01
 }
+
+test "fur: hairs are left out where something lies on the skin, and nowhere else" {
+    let coat = Coat { length: 0.005, density: 200000.0, lift: 0.7 }
+    let (points, normals, faces) = board(0.3, 0.0001, false)
+    let .Some(g) = Ground.build([-1.0f32, 0.0, -1.0, -1.0, 0.0, 1.0, 0.1, 0.0, 1.0, -1.0, 0.0, -1.0, 0.1, 0.0, 1.0, 0.1, 0.0, -1.0]) else { assert false; return }
+    let p = Pelt.grow(points, normals, faces, Skin {}, coat)?
+    let all = p.count()
+    let gone = p.uncovered(g, points, normals)?
+    assert gone > 0 && gone + p.count() == all
+    // The floor ends at 10 cm, and the skin goes on to 15.
+    for r in p.roots { assert p.root(r, points).x >= 0.1 - 0.035 }
+    // What is left lies beyond the end of the floor, and a little before it.
+    let share = p.count().to_f64() / all.to_f64()
+    assert share > (0.05 + 0.005) / 0.3 && share < (0.05 + 0.035) / 0.3
+    // Strips that lie on the floor and strips 4 mm over it by turns, narrower than a hair is long: the hairs of the
+    // high ones stay, although the floor hides those right beside them.
+    let (strips, down, corners): (Vec<f32>, Vec<f32>, Vec<u32>) = ([], [], [])
+    for i in 0u64..40 {
+        let (x, y) = (0.002f32 * i.to_f32() - 0.5f32, if i % 2 == 0 { 0.0001f32 } else { 0.004f32 })
+        for (a, z) in [(x, -0.1f32), (x + 0.002f32, -0.1f32), (x + 0.002f32, 0.1f32), (x, 0.1f32)] {
+            for v in [a, y, z] { strips.push(v) }
+            for v in [0.0f32, -1.0, 0.0] { down.push(v) }
+        }
+        for k in [0u64, 1, 2, 0, 2, 3] { corners.push((4 * i + k).to_u32()) }
+    }
+    let p = Pelt.grow(strips, down, corners, Skin {}, coat)?
+    let (all, high) = (p.count(), 0u64)
+    for r in p.roots { if p.root(r, strips).y > 0.002 { high += 1 } }
+    assert high > 1000 && p.uncovered(g, strips, down)? == all - high
+    // Higher over the floor something can be seen of them, and on top nothing lies on them.
+    for (high, up) in [(0.003f32, false), (0.0001, true)] {
+        let (points, normals, faces) = board(0.3, high, up)
+        let p = Pelt.grow(points, normals, faces, Skin {}, coat)?
+        assert p.uncovered(g, points, normals)? == 0
+    }
+}
