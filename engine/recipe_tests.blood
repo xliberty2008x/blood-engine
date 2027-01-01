@@ -8,7 +8,7 @@ priv const POST: str = r##"{"version":3,"about":"a post","needs":{"bounces":32},
 priv fn filled(set: str) -> (Option<Recipe>, Report) {
     let r = Report.new("check")
     let choices = try { std.json.decode<std.json.Value>(set)? } catch { _ => std.json.Value.Null }
-    let out = fill_recipe(POST, choices, "post.json", mut r)
+    let out = fill_recipe(POST, choices, "use[0]", mut r)
     (out, r)
 }
 
@@ -40,7 +40,7 @@ test "engine: a broken expression is a finding" {
     for bad in ["=nothing", "=1 +", "=(2", "=2 2", "=1 / 0", "=paint * 2"] {
         let r = Report.new("check")
         let text = "{\"params\":{\"paint\":{\"default\":\"red\"}},\"x\":\"$bad\"}"
-        assert fill_recipe(text, std.json.Value.Null, "f", mut r).is_none()
+        assert fill_recipe(text, std.json.Value.Null, "use[0]", mut r).is_none()
         assert r.has("bad_expression")
     }
 }

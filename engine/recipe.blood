@@ -28,7 +28,8 @@ priv struct Sum {
 }
 
 /// `set` holds the choices of a scene, an object with a value for each name, or `Null` for the defaults.
-pub fn fill_recipe(text: str, set: std.json.Value, file: str, mut r: Report) -> Option<Recipe> {
+pub fn fill_recipe(text: str, set: std.json.Value, at: str, mut r: Report) -> Option<Recipe> {
+    let file = "$at.file"
     let root = try { std.json.decode<std.json.Value>(text)? } catch {
         bad => { r.error("json", file, bad.format_in(text)); return .None }
     }
@@ -36,8 +37,8 @@ pub fn fill_recipe(text: str, set: std.json.Value, file: str, mut r: Report) -> 
     let errors = r.findings.len()
     let recipe = Recipe { text: "" }
     let choices: Map<str, Choice> = Map.new()
-    if member(root, "params") is .Some(p) { read_choices(p, set, file, mut choices, mut r) }
-    check_names(set, choices, file, mut r)
+    if member(root, "params") is .Some(p) { read_choices(p, set, at, mut choices, mut r) }
+    check_names(set, choices, at, mut r)
     if member(root, "version") is .Some(v) {
         let n = number_of(v) ?? 0.0
         if n >= 1.0 && n <= 1000000.0 && std.f64.floor(n) == n { recipe.version = n.to_u64() }
@@ -66,28 +67,28 @@ priv fn number_of(v: std.json.Value) -> Option<f64> {
     if v is .Number { value } { try { .Some(std.num.parse_f64(value.text)?) } catch { _ => .None } } else { .None }
 }
 
-priv fn read_choices(params: std.json.Value, set: std.json.Value, file: str, mut out: Map<str, Choice>, mut r: Report) {
-    let .Object { keys, values } = params else { r.error("bad_value", "$file.params", "expected an object"); return }
+priv fn read_choices(params: std.json.Value, set: std.json.Value, use_at: str, mut out: Map<str, Choice>, mut r: Report) {
+    let .Object { keys, values } = params else { r.error("bad_value", "$use_at.file: params", "expected an object"); return }
     for i in 0..keys.len() {
         let name = keys.get(i).clone()
         let param = values.get(i).clone()
-        let at = "$file.params.$name"
+        let at = "$use_at.file: params.$name"
         let .Some(standard) = member(param, "default") else { r.error("bad_value", at, "a param needs a default"); continue }
         let given = member(set, name)
         let value = if given is .Some(g) { g } else { standard.clone() }
         if number_of(standard) is .Some(_) {
-            let .Some(n) = number_of(value) else { r.error("bad_value", "set.$name", "$name is a number"); continue }
+            let .Some(n) = number_of(value) else { r.error("bad_value", "$use_at.set.$name", "$name is a number"); continue }
             if member(param, "min") is .Some(m) {
                 let low = number_of(m) ?? n
-                if n < low { r.error("out_of_range", "set.$name", "$name is $n, the least is $low") }
+                if n < low { r.error("out_of_range", "$use_at.set.$name", "$name is $n, the least is $low") }
             }
             if member(param, "max") is .Some(m) {
                 let high = number_of(m) ?? n
-                if n > high { r.error("out_of_range", "set.$name", "$name is $n, the most is $high") }
+                if n > high { r.error("out_of_range", "$use_at.set.$name", "$name is $n, the most is $high") }
             }
             out.insert(name.clone(), Choice { number: .Some(n) })
         } else if standard is .Str { .. } {
-            let .Str { value: word } = value else { r.error("bad_value", "set.$name", "$name is a string"); continue }
+            let .Str { value: word } = value else { r.error("bad_value", "$use_at.set.$name", "$name is a string"); continue }
             out.insert(name.clone(), Choice { word: word.clone() })
         } else {
             r.error("bad_value", "$at.default", "expected a number or a string")
@@ -96,12 +97,12 @@ priv fn read_choices(params: std.json.Value, set: std.json.Value, file: str, mut
 }
 
 /// A misspelled name in `set` would otherwise leave the default, silently.
-priv fn check_names(set: std.json.Value, choices: Map<str, Choice>, file: str, mut r: Report) {
+priv fn check_names(set: std.json.Value, choices: Map<str, Choice>, use_at: str, mut r: Report) {
     if set is .Null { return }
-    let .Object { keys, .. } = set else { r.error("bad_value", "set", "expected an object of names and values"); return }
+    let .Object { keys, .. } = set else { r.error("bad_value", "$use_at.set", "expected an object of names and values"); return }
     for i in 0..keys.len() {
         let name = keys.get(i).clone()
-        if !choices.contains(name) { r.error("unknown_param", "set.$name", "$file has no param $name") }
+        if !choices.contains(name) { r.error("unknown_param", "$use_at.set.$name", "the file has no param $name") }
     }
 }
 
