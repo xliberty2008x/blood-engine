@@ -279,6 +279,25 @@ def crosses_box(box):
     return test
 
 
+def crosses_rod(rod):
+    """A ray meets the rod when it comes closer to the axis than the radius there."""
+    a, ra, b, rb = rod[:3], rod[3], rod[4:7], rod[7]
+    u = [b[k]-a[k] for k in range(3)]
+    uu = sum(x*x for x in u)
+
+    def test(p, d):
+        # Closest pair of points of the ray and the axis segment.
+        w = [p[k]-a[k] for k in range(3)]
+        dd, du = sum(x*x for x in d), sum(x*y for x, y in zip(d, u))
+        dw, uw = sum(x*y for x, y in zip(d, w)), sum(x*y for x, y in zip(u, w))
+        den = dd*uu-du*du
+        s = min(1, max(0, (dd*uw-du*dw)/den if den > 1e-12 else 0))
+        t = min(1, max(0, (s*du-dw)/dd))
+        gap = [w[k]+t*d[k]-s*u[k] for k in range(3)]
+        return sum(x*x for x in gap) < (ra+(rb-ra)*s)**2
+    return test
+
+
 def verify_shadow(folder):
     path = Path(folder) / "shadow.json"
     table = dict(points=[-9, 0, 9, 9, 0, 9, 9, 0, -9, -9, 0, -9], normals=[0, 1, 0]*4,
@@ -336,6 +355,32 @@ def verify_shadow(folder):
         expected = lamp_reference((qx, qz), crosses_box(box))
         assert abs(pixel(px, pz)-expected) < 0.02*lit, (px, pz, pixel(px, pz), expected)
 
+    # A tapered rod at any angle: along the lamp, across it, askew and steep, with one end over the table.
+    for rod, points in [
+        ((-0.5, 0.05, 0.05, 0.006, 0.9, 0.12, 0.05, 0.014), [(0.1, 0.05), (0.1, 0.07), (0.4, 0.03), (-0.49, 0.05)]),
+        ((0.1, 0.05, -0.3, 0.006, 0.1, 0.15, 0.8, 0.014), [(0.1, 0.1), (0.13, 0.1), (0.06, 0.3), (0.1, -0.29)]),
+        ((0.2, 0.04, 0.1, 0.006, 1.1, 0.3, 0.9, 0.014), [(0.3, 0.19), (0.32, 0.17), (0.45, 0.3), (0.21, 0.11)]),
+        ((-0.3, 0.012, 0.02, 0.01, 0.4, 0.016, 0.08, 0.01), [(0, 0.08), (0, 0.03), (0, 0.02), (0.1, 0.053)]),
+        # Near the prolongation of a rod one of its ends hides the rest.
+        ((0, 0.05, 0, 0.01, 0, 0.6, 0, 0.01), [(0, 0), (0.008, 0), (0, 0.012), (0.02, 0.01)]),
+        ((0.2, 0.1, 0.1, 0.02, 0.2, 0.7, 0.1, 0.02), [(0.2, 0.1), (0.205, 0.1), (0.2, 0.115), (0.22, 0.12)]),
+        ((0.1, 0.03, 0, 0.006, 0.6, 0.896, 0, 0.014), [(0.0827, 0), (0.0827, 0.005), (0.09, 0.008), (0.075, 0)]),
+        ((0, 0.01, 0, 0.01, 0.03, 0.6, 0.02, 0.01), [(0, 0), (0.01, 0), (0, -0.015), (0.02, 0.01)]),
+        ((0, 0.02, 0, 0.01, 0.1, 0.7, 0.05, 0.01), [(0.01, 0.01), (0.04, 0.03), (-0.03, -0.02), (0.05, 0), (0, 0.04)]),
+    ]:
+        pixel = look(dict(table, rods=list(rod)), points[0][0], points[0][1], 1.05)
+        x0, z0 = points[0]
+        worst = deepest = 0
+        for px, pz in points:
+            qx = (int(W/2+(px-x0)*270/1.05)+0.5-W/2)*1.05/270+x0
+            qz = (int(H/2+(pz-z0)*270/1.05)+0.5-H/2)*1.05/270+z0
+            open_table = lamp_reference((qx, qz), lambda p, d: False, steps=(300, 60))
+            expected = lamp_reference((qx, qz), crosses_rod(rod))
+            worst = max(worst, abs(pixel(px, pz)-expected)/open_table)
+            deepest = max(deepest, 1-expected/open_table)
+        print(f"rod: shade up to {100*deepest:.0f}%, worst difference {100*worst:.2f}% of the open table")
+        assert deepest > 0.05 and worst < 0.03, (rod, worst)
+
     # Things stand still, the camera moves: brightness belongs to the point of the table, not to the view.
     # Pixels of different views never hit the same point, so each is compared with the sum over the lamp there.
     balls = [(0, 0.034, 0, 0.034), (0.068, 0.034, 0, 0.034), (0.034, 0.034, 0.059, 0.034)]
@@ -375,7 +420,8 @@ def verify_shadow(folder):
     print(f"rack of 15: worst difference {100*worst/here:.2f}% of the open table there")
     assert worst < 0.02*here
 
-    for bad, code in [(dict(table, spheres=[0, 0, 0]), "length"), (dict(table, boxes=[0]*6), "range"), (dict(table, spheres=[0, 0, 0, -1]), "range")]:
+    for bad, code in [(dict(table, spheres=[0, 0, 0]), "length"), (dict(table, boxes=[0]*6), "range"), (dict(table, spheres=[0, 0, 0, -1]), "range"),
+                      (dict(table, rods=[0]*7), "length"), (dict(table, rods=[0, 0, 0, 1]*2), "range")]:
         path.write_text(json.dumps(dict(bad, camera=looking((0, 1, 1), (0, 0, 0)))))
         result = subprocess.run([EXE, "--scene", path], cwd=folder, capture_output=True)
         assert result.returncode == 1 and json.loads(result.stderr.splitlines()[-1])["code"] == code

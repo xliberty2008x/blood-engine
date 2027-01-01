@@ -17,6 +17,7 @@ fn nearest(p: vec3f, d: vec3f, spheres: u32) -> Meet {
   }
   let turn = 1.0 / select(d, vec3f(1e-9), abs(d) < vec3f(1e-9));
   for (var i = 0u; i < boxes_after(spheres); i++) {
+    if (blockers[spheres + 2u * i].w > 0.0) { continue; } // a rod gives only a shadow
     let c = blockers[spheres + 2u * i].xyz - p;
     let half = blockers[spheres + 2u * i + 1u].xyz;
     let enter = c * turn - half * abs(turn);

@@ -1,0 +1,87 @@
+/// How far one place of a skin is from another along it. The two sides of a slit are close to each other
+/// through the air, and far apart over the skin.
+namespace fur
+
+/// Which triangles touch each other. Points at the same place are one, however many of them a model has there.
+struct Web {
+    /// For each side of each triangle the next one at the same place, round in a circle.
+    beside: Vec<u32>
+    /// For each triangle the last way that came to it.
+    seen: Vec<u32>
+}
+
+/// A way over the skin to a triangle: how long it is up to there, and where it comes in.
+@derive(Copy)
+struct Way { face: u32, far: f32, at: contact.V }
+
+@derive(Copy, Eq, Hash)
+priv struct Place { x: u32, y: u32, z: u32 }
+@derive(Copy, Eq, Hash)
+priv struct Side { a: u32, b: u32 }
+
+fn Web.build(points: [f32], faces: [u32]) -> Web {
+    let ids: Map<Place, u32> = Map.new()
+    let same: Vec<u32> = Vec.with_capacity(points.len() / 3)
+    for i in 0..points.len() / 3 {
+        // -0 and 0 are one place.
+        let place = Place { x: (points[3 * i] + 0.0).to_bits(), y: (points[3 * i + 1] + 0.0).to_bits(), z: (points[3 * i + 2] + 0.0).to_bits() }
+        if ids.get_cloned(place) is .Some(k) { same.push(k) } else {
+            ids.insert(place, i.to_u32())
+            same.push(i.to_u32())
+        }
+    }
+    let first: Map<Side, u32> = Map.new()
+    let beside: Vec<u32> = Vec.from_fn(faces.len(), |i| i.to_u32())
+    for i in 0..faces.len() {
+        let (a, b) = (same[faces[i].to_u64()], same[faces[if i % 3 == 2 { i - 2 } else { i + 1 }].to_u64()])
+        let side = if a < b { Side { a, b } } else { Side { a: b, b: a } }
+        if first.get_cloned(side) is .Some(k) {
+            beside[i] = beside[k.to_u64()]
+            beside[k.to_u64()] = i.to_u32()
+        } else { first.insert(side, i.to_u32()) }
+    }
+    Web { beside, seen: Vec.filled(faces.len() / 3, NONE) }
+}
+
+/// Over the skin it may be this many times as far as straight on. The way that is found here is up to 1.8
+/// times as long on a flat sheet with uneven triangles, and mostly 1.2 times.
+const ROUND: f64 = 2.0
+
+/// Add to `ways` how each triangle within `wide` metres of `at` is reached from there. `at` is on triangle `face`.
+fn Web.spread(mut w: Web, points: [f32], faces: [u32], face: u32, at: contact.V, wide: f64, mut ways: Vec<Way>) {
+    let first = ways.len().to_u32()
+    w.seen[face.to_u64()] = first
+    ways.push(Way { face, far: 0.0, at })
+    let next: Vec<u32> = [first]
+    let k = 0u64
+    while k < next.len() {
+        let from = ways[next[k].to_u64()]
+        k += 1
+        let f = 3 * from.face.to_u64()
+        for i in f..f + 3 {
+            let other = w.beside[i].to_u64()
+            if other == i { continue }
+            // Straight to the side, and over it.
+            let (a, b) = (spot(points, faces[i].to_u64()), spot(points, faces[if i == f + 2 { f } else { i + 1 }].to_u64()))
+            let side = b.sub(a)
+            let share = from.at.sub(a).dot(side) / std.f64.max(1.0e-30, side.dot(side))
+            let over = a.add(side.mul(std.num.clamp(share, 0.0, 1.0)))
+            let far = from.far.to_f64() + over.sub(from.at).long()
+            if over.sub(at).long() > wide || far > ROUND * wide { continue }
+            while other != i {
+                let g = other / 3
+                let had = w.seen[g]
+                let way = Way { face: g.to_u32(), far: far.to_f32(), at: over }
+                if had == NONE || had < first {
+                    w.seen[g] = ways.len().to_u32()
+                    next.push(ways.len().to_u32())
+                    ways.push(way)
+                } else if far < 0.99 * ways[had.to_u64()].far.to_f64() {
+                    ways[had.to_u64()] = way
+                    next.push(had)
+                }
+                other = w.beside[other].to_u64()
+            }
+        }
+    }
+}

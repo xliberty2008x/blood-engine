@@ -1,0 +1,105 @@
+namespace rigglb
+
+/// The three points of the triangle as one curve on a second mesh: from (1, 0, 0) over (4, 0, 0) to (3, 1, 0).
+/// Its radius and its count are the places along X again: 1, 4, 3. A mesh without a skin hangs on the child.
+priv fn curved(node: str, pieces: [u16;4]) -> Vec<u8> {
+    let free=node.contains("\"skin\"")
+    let doc=TRIANGLE_DOC
+        .replace("{\"mesh\":0,\"skin\":0}","{\"name\":\"body\",\"mesh\":0,\"skin\":0}")
+        .replace("\"children\":[0]}","\"children\":[0]},$node")
+        .replace("\"nodes\":[2,1]",if free { "\"nodes\":[2,1,3]" } else { "\"nodes\":[2,1]" })
+        .replace("{\"translation\":[2,0,0]}",if free { "{\"translation\":[2,0,0]}" } else { "{\"translation\":[2,0,0],\"children\":[3]}" })
+        .replace("\"indices\":4\n  }]}]","\"indices\":4}]},{\"primitives\":[{\"mode\":1,\"attributes\":{\"POSITION\":0,\"JOINTS_0\":2,\"WEIGHTS_0\":3,\"_HAIR_RADIUS\":9,\"_HAIR_COUNT\":9,\"_HAIR_TIP\":1},\"indices\":10}]}]")
+        .replace("\"byteLength\":296","\"byteLength\":304")
+        .replace("\"byteOffset\":264,\"byteLength\":32}","\"byteOffset\":264,\"byteLength\":32},{\"buffer\":0,\"byteOffset\":296,\"byteLength\":8}")
+        .replace("\"type\":\"VEC4\"}\n  ]","\"type\":\"VEC4\"},{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":7,\"componentType\":5123,\"count\":4,\"type\":\"SCALAR\"}\n  ]")
+    let keys: Vec<f32>=[0.0f32,1.0, 1.0,0.0,0.0, 1.0,2.0,0.0, 0.0,0.0,0.0,1.0, 0.0,0.0,1.0,0.0]
+    for i in 0u64..2 { keys.push(std.f32.from_bits(pieces[2*i].to_u32() | (pieces[2*i+1].to_u32()<<16u32))) }
+    triangle_with_keys(doc,keys)
+}
+const TAIL: str = "{\"name\":\"tail\",\"mesh\":1,\"skin\":0}"
+
+test "rigglb: lines with hair become curves from the root to the tip" {
+    let m=read(curved(TAIL,[0u16,1,1,2]),0)?
+    assert m.surfaces.len()==2 && m.vertices.len()==6*14 && m.indices.len()==3
+    let s=m.surfaces[1]
+    assert s.node=="tail" && s.vertex==3 && s.vertices==3 && s.index==3 && s.indices==0
+    let a=s.hair.along
+    assert a.points.len()==3 && a.points[0]==0 && a.points[1]==1 && a.points[2]==2 && a.first.len()==1 && a.first[0]==0
+    for i in 0u64..3 {
+        let (v,w)=(m.vertices[14*i..14*i+14],m.vertices[14*(3+i)..14*(3+i)+14])
+        assert a.radius[i]==v[0] && a.count[i]==v[0] && s.hair.tip[3*i+2]==1.0
+        // The same places and joints as the skin has there.
+        for j in 0u64..3 { assert w[j]==v[j] }
+        for j in 6u64..14 { assert w[j]==v[j] }
+        // In place of a normal, a direction across the curve.
+        let p=m.vertices[14*(if i==0 {3u64} else {i+2})..14*(if i==0 {3u64} else {i+2})+3]
+        let q=m.vertices[14*(if i==2 {5u64} else {i+4})..14*(if i==2 {5u64} else {i+4})+3]
+        assert near(w[3]*w[3]+w[4]*w[4]+w[5]*w[5],1.0)
+        assert near(w[3]*(q[0]-p[0])+w[4]*(q[1]-p[1])+w[5]*(q[2]-p[2]),0.0)
+    }
+    assert m.surfaces[0].hair.along.points.len()==0
+}
+
+test "rigglb: a pair that does not go on begins another curve, and points may stand in any order" {
+    let m=read(curved(TAIL,[2u16,0,0,1]),0)?
+    let a=m.surfaces[1].hair.along
+    assert a.points.len()==3 && a.points[0]==2 && a.points[1]==0 && a.points[2]==1 && a.first.len()==1
+    // One curve of two points, given twice as long, is refused, for a point has only one place on one curve.
+    assert rejection(curved(TAIL,[0u16,1,2,1]))=="curve"
+    assert rejection(curved(TAIL,[0u16,1,0,2]))=="curve"
+    assert rejection(curved(TAIL,[0u16,1,1,7]))=="index"
+}
+
+test "rigglb: curves on a joint grow with their node" {
+    let m=read(curved("{\"name\":\"tail\",\"mesh\":1,\"scale\":[2,2,2]}",[0u16,1,1,2]),0)?
+    assert m.apart.len()==0 && m.surfaces.len()==2
+    let a=m.surfaces[1].hair.along
+    for i in 0u64..3 {
+        let (v,w)=(m.vertices[14*i..14*i+14],m.vertices[14*(3+i)..14*(3+i)+14])
+        // The child stands at (3, 0, 0) when the skin is bound.
+        assert near(w[0],3.0f32+2.0f32*v[0]) && near(w[1],2.0f32*v[1]) && near(w[2],0.0) && w[6]==1.0 && w[10]==1.0
+        assert near(a.radius[i],2.0f32*v[0]) && a.count[i]==v[0]
+    }
+}
+
+test "rigglb: lines that no hair grows along are refused" {
+    let bytes=curved(TAIL,[0u16,1,1,2])
+    assert rejection(replaced(bytes,"_HAIR_RADIUS","_HAIR_RADIUX"))=="topology"
+    assert rejection(replaced(bytes,"_HAIR_COUNT","_HAIR_COUNX"))=="topology"
+}
+/// The same file with one word exchanged for another of the same length.
+priv fn replaced(bytes: [u8], was: str, now: str) -> Vec<u8> {
+    let (a,b)=(std.bytes.of_str(was),std.bytes.of_str(now))
+    let out: Vec<u8>=Vec.from_fn(bytes.len(),|i| bytes[i])
+    for i in 0u64..out.len()-a.len() {
+        let same=true
+        for j in 0u64..a.len() { if out[i+j]!=a[j] { same=false; break } }
+        if same { for j in 0u64..a.len() { out[i+j]=b[j] } }
+    }
+    out
+}
+
+test "rigglb: curves that come before a surface with shapes on the same joint leave its shapes as they are" {
+    // The hanging triangle of the shapes' tests, turned and scaled unevenly, with lines of the same mesh before
+    // it. glTF asks every primitive of a mesh for the same targets, so the lines have two that say nothing.
+    let row=LIFT.replace("\"bufferView\":6,\"byteOffset\":16","\"bufferView\":5,\"byteOffset\":12")
+    let p="{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"indices\":4"
+    let lines="{\"mode\":1,\"attributes\":{\"POSITION\":0,\"_HAIR_RADIUS\":11,\"_HAIR_COUNT\":11},\"indices\":12,\"targets\":[{},{}]}"
+    let doc=hanging("child","{\"mesh\":1,\"translation\":[1,3,5],\"scale\":[-2,1,4],\"rotation\":[0,0,0.70710678,0.70710678]}")
+        .replace("$p}]}]","$lines,$p,\"targets\":[{\"NORMAL\":9},{\"NORMAL\":10}]}]}]")
+        .replace("\"type\":\"VEC4\"}\n  ]","\"type\":\"VEC4\"}$LIFT$row,{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":7,\"componentType\":5123,\"count\":4,\"type\":\"SCALAR\"}\n  ]")
+        .replace("\"byteLength\":296","\"byteLength\":304")
+        .replace("\"byteOffset\":264,\"byteLength\":32}","\"byteOffset\":264,\"byteLength\":32},{\"buffer\":0,\"byteOffset\":296,\"byteLength\":8}")
+    let keys: Vec<f32>=[0.0f32,1.0, 1.0,0.0,0.0, 1.0,2.0,0.0, 0.0,0.0,0.0,1.0, 0.0,0.0,1.0,0.0]
+    for pair in [(0u32,1u32),(1u32,2u32)] { keys.push(std.f32.from_bits(pair.0 | (pair.1<<16u32))) }
+    let m=read(triangle_with_keys(doc,keys),0)?
+    assert m.surfaces.len()==3 && m.surfaces[1].hair.along.points.len()==3 && m.surfaces[2].vertex==6 && m.shapes.len()==2
+    // The third point of the triangle is the ninth of the model. Its normal changes as it does without the
+    // lines: by the length of its own normal at rest, a quarter, and not by that of a point of the curve.
+    for s in m.shapes { assert s.vertices.len()==1 && s.vertices[0]==8 }
+    let u=m.shapes[0].moves
+    let v=m.shapes[1].moves
+    assert near(u[3],0.0) && near(u[4],0.0) && near(u[5],1.0)
+    assert near(v[3],-8.0) && near(v[4],-2.0) && near(v[5],0.0)
+}

@@ -18,8 +18,9 @@ priv fn Bag.put(mut b: Bag, shape: str, lanes: u64, values: [f32]) -> u64 {
 }
 
 /// One primitive. Each corner is held by a joint, and by the root with what is left of its weight.
-/// Without `held` it is a plain mesh.
-priv fn Bag.surface(mut b: Bag, m: bloodshot.Mesh3D, held: [(u16, f32)], material: u64) -> str {
+/// Without `held` it is a plain mesh. `haired`: brown hair, light at the tips, 10 mm long, ten on a
+/// square centimetre, hanging down at 30 degrees.
+priv fn Bag.surface(mut b: Bag, m: bloodshot.Mesh3D, held: [(u16, f32)], material: u64, haired: bool = false) -> str {
     let (points, normals, colors, weights): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [], [])
     for i in 0..m.positions.len() {
         for x in [m.positions[i].x, m.positions[i].y, m.positions[i].z] { points.push(x) }
@@ -33,10 +34,39 @@ priv fn Bag.surface(mut b: Bag, m: bloodshot.Mesh3D, held: [(u16, f32)], materia
         for h in held { for x in [h.0, 0u16, 0u16, 0u16] { b.bin.push_u16_le(x) } }
         list = "$list,\"JOINTS_0\":$joints,\"WEIGHTS_0\":${b.put("VEC4", 4, weights)}"
     }
+    if haired {
+        let n = m.positions.len()
+        let (length, density, lift) = (b.put("SCALAR", 1, Vec.filled(n, 0.01f32)), b.put("SCALAR", 1, Vec.filled(n, 100000.0f32)), b.put("SCALAR", 1, Vec.filled(n, 0.5f32)))
+        let (lie, root, tip) = (b.put("VEC3", 3, threes(n, [0.0f32, -1.0, 0.0])), b.put("VEC3", 3, threes(n, [0.2f32, 0.1, 0.05])), b.put("VEC3", 3, threes(n, [0.8f32, 0.7, 0.6])))
+        list = "$list,\"_HAIR_LENGTH\":$length,\"_HAIR_DENSITY\":$density,\"_HAIR_LIFT\":$lift,\"_HAIR_LIE\":$lie,\"_HAIR_ROOT\":$root,\"_HAIR_TIP\":$tip"
+    }
     let indices = b.view(m.indices.len(), 5125, "SCALAR", m.indices.len() * 4)
     for i in m.indices { b.bin.push_u32_le(i) }
     "{\"attributes\":{$list},\"indices\":$indices,\"material\":$material}"
 }
+
+/// Curves with hair along them, each held by one joint. `count` hairs go along each, white at the tips, in a
+/// tuft that is 2 mm wide around its root and 6 mm at its end.
+priv fn Bag.curves(mut b: Bag, curves: [Vec<bloodshot.V3>], joint: u16, count: f32, material: u64) -> str {
+    let (points, wide, many, weights, ends): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<u32>) = ([], [], [], [], [])
+    for c in curves { for i in 0..c.len() {
+        if i > 0 { ends.push(wide.len().to_u32() - 1); ends.push(wide.len().to_u32()) }
+        for x in [c[i].x, c[i].y, c[i].z] { points.push(x) }
+        for x in [1.0f32, 0.0, 0.0, 0.0] { weights.push(x) }
+        wide.push(0.002f32 + 0.004f32 * i.to_f32() / (c.len() - 1).to_f32())
+        many.push(if i == 0 { count } else { 0.0 })
+    } }
+    let n = wide.len()
+    let joints = b.view(n, 5123, "VEC4", n * 8)
+    for _ in 0..n { for x in [joint, 0u16, 0u16, 0u16] { b.bin.push_u16_le(x) } }
+    let list = "\"POSITION\":${b.put("VEC3", 3, points)},\"JOINTS_0\":$joints,\"WEIGHTS_0\":${b.put("VEC4", 4, weights)},\"_HAIR_RADIUS\":${b.put("SCALAR", 1, wide)}"
+    list = "$list,\"_HAIR_COUNT\":${b.put("SCALAR", 1, many)},\"_HAIR_ROOT\":${b.put("VEC3", 3, threes(n, [0.1f32, 0.1, 0.1]))},\"_HAIR_TIP\":${b.put("VEC3", 3, threes(n, [0.9f32, 0.9, 0.9]))}"
+    let indices = b.view(ends.len(), 5125, "SCALAR", ends.len() * 4)
+    for i in ends { b.bin.push_u32_le(i) }
+    "{\"mode\":1,\"attributes\":{$list},\"indices\":$indices,\"material\":$material}"
+}
+
+priv fn threes(n: u64, x: [f32; 3]) -> Vec<f32> { Vec.from_fn(3 * n, |i| x[i % 3]) }
 
 /// The same primitive with a morph target. It moves the corners by `moves`, or none of `count`.
 priv fn Bag.target(mut b: Bag, primitive: str, count: u64, moves: [f32]) -> str {
@@ -79,7 +109,9 @@ const HALF: f32 = 0.70710678
 ///
 /// Its skin has one shape, `perk`: the tip of the scarf goes up by 1 cm. perk: its weight goes from 0
 /// to 2 in 1 s. bow: the same with the hand held down.
-fn puppet() -> Vec<u8> {
+///
+/// With `haired` there is hair on its body, and two curves with hair go from its hand 6 cm ahead, 2 cm apart.
+fn puppet(haired: bool = false) -> Vec<u8> {
     let b = Bag {}
     let (body, shoes, scarf, eye) = (bloodshot.Mesh3D {}, bloodshot.Mesh3D {}, bloodshot.Mesh3D {}, bloodshot.Mesh3D {})
     body.push_box(bloodshot.v3(-0.04, 0.06, -0.05), bloodshot.v3(0.04, 0.2, 0.05), 1.0)
@@ -90,12 +122,16 @@ fn puppet() -> Vec<u8> {
     scarf.indices = [0u32, 1u32, 2u32]
     eye.push_box(bloodshot.v3(-0.01, -0.01, -0.01), bloodshot.v3(0.01, 0.01, 0.01), 1.0)
     let skinned = [
-        b.surface(body, Vec.filled(24, (0u16, 1.0f32)), 0)
+        b.surface(body, Vec.filled(24, (0u16, 1.0f32)), 0, haired)
         b.surface(shoes, Vec.from_fn(48, |i| if i < 24 { (1u16, 1.0f32) } else { (2u16, 1.0f32) }), 1)
         b.surface(scarf, [(3u16, 0.0f32), (3u16, 2.0f32 / 3.0f32), (3u16, 0.0f32)], 2)
     ]
     let own = b.surface(eye, [], 3)
-    skinned = [b.target(skinned[0], 24, []), b.target(skinned[1], 48, []), b.target(skinned[2], 3, [0.0f32, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.0])]
+    let skins: Vec<str> = [b.target(skinned[0], 24, []), b.target(skinned[1], 48, []), b.target(skinned[2], 3, [0.0f32, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.0])]
+    if haired {
+        let ahead = Vec.from_fn(2, |k| Vec.from_fn(4, |i| bloodshot.v3(0.02f32 * k.to_f32() - 0.01, 0.15, 0.05f32 + 0.02f32 * i.to_f32())))
+        skins.push(b.target(b.curves(ahead, 3u16, 50.0, 4), 8, []))
+    }
     let bind: Vec<f32> = []
     for p in [bloodshot.v3(0.0, 0.1, 0.0), bloodshot.v3(0.03, 0.0, 0.0), bloodshot.v3(-0.03, 0.0, 0.0), bloodshot.v3(0.0, 0.15, 0.05)] {
         for x in [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -p.x, -p.y, -p.z, 1.0] { bind.push(x) }
@@ -126,8 +162,8 @@ fn puppet() -> Vec<u8> {
     json.push_str(r##"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,5]}],"nodes":[
 {"name":"root","translation":[0,0.1,0],"children":[1,2,3,4]},{"name":"foot.L","translation":[0.03,-0.1,0]},{"name":"foot.R","translation":[-0.03,-0.1,0]},
 {"name":"hand","translation":[0,0.05,0.05]},{"name":"eye","mesh":1,"translation":[0,0.07,0.05]},{"name":"body","mesh":0,"skin":0}],
-"materials":[{"name":"fur"},{"name":"shoe"},{"name":"scarf"},{"name":"eye"}],"##)
-    json.push_str("\"skins\":[{\"joints\":[0,1,2,3],\"inverseBindMatrices\":$bind}],\"meshes\":[{\"primitives\":[${skinned[0]},${skinned[1]},${skinned[2]}],\"extras\":{\"targetNames\":[\"perk\"]}},{\"primitives\":[$own]}],")
+"materials":[{"name":"fur"},{"name":"shoe"},{"name":"scarf"},{"name":"eye"},{"name":"whiskers"}],"##)
+    json.push_str("\"skins\":[{\"joints\":[0,1,2,3],\"inverseBindMatrices\":$bind}],\"meshes\":[{\"primitives\":[${std.text.join(skins, ",")}],\"extras\":{\"targetNames\":[\"perk\"]}},{\"primitives\":[$own]}],")
     json.push_str("\"animations\":[${std.text.join(Vec.from_fn(clips.len(), |i| clips[i].clone()), ",")}],")
     json.push_str("\"accessors\":[${std.text.join(b.accessors, ",")}],\"bufferViews\":[${std.text.join(b.views, ",")}],\"buffers\":[{\"byteLength\":${b.bin.len()}}]}")
     while json.len() % 4 != 0 { json.push(' ') }

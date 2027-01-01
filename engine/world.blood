@@ -16,7 +16,9 @@ pub struct Part {
     /// Set when this part repeats a shape that other parts may repeat too.
     pub stamp: Option<Stamp> = .None
     pub mover: Mover = .Nothing
-    /// The shape of a part that moves, before anything has moved it.
+    /// What the file of a model says about its hair.
+    pub hair: rigglb.Hair = rigglb.Hair {}
+    /// The shape of a part before anything has moved it, for one that moves or has hair.
     pub home: bloodshot.Mesh3D = bloodshot.Mesh3D {}
 }
 
@@ -33,6 +35,8 @@ pub struct World {
     pub metric_uv: bool = false
     pub groves: Vec<Grove> = []
     pub motion: Motion = Motion {}
+    /// Hair, after `grow`.
+    hides: Vec<Hide> = []
     ids: Set<str> = Set.new()
 }
 
@@ -89,6 +93,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
         check_range(mut r, "$at.contrast", m.contrast, 0.0, 3.0)
         check_range(mut r, "$at.glow", m.glow, 0.0, 10000.0)
         check_range(mut r, "$at.translucency", m.translucency, 0.0, 1.0)
+        if m.fur is .Some(f) { f.check("$at.fur", mut r) }
         let solid = if materials.find(m.recipe) is .Some(spec) { spec.transmission > 0.0 || spec.metallic > 0.5 } else { false }
         if m.translucency > 0.0 && (solid || (m.metallic ?? 0.0) > 0.5) {
             r.error("bad_value", "$at.translucency", "${m.id} is glass or metal; translucency is for cloth, paper and shades")
@@ -166,7 +171,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     }
     check_range(mut r, "render", d.render.width.to_f64() * d.render.height.to_f64(), 256.0, MAX_PIXELS)
     check_range(mut r, "render.samples", d.render.samples.to_f64(), 1.0, MAX_SAMPLES.to_f64())
-    check_range(mut r, "render.bounces", d.render.bounces.to_f64(), 1.0, 32.0)
+    check_range(mut r, "render.bounces", (d.render.bounces ?? 1).to_f64(), 1.0, 32.0)
     check_range(mut r, "render.exposure", d.render.exposure, 0.0001, 1.0e6)
     check_range(mut r, "render.ambient_power", d.render.ambient_power, 0.0, 1.0e6)
     check_color(mut r, "render.ambient", .Some(d.render.ambient.clone()))
@@ -300,8 +305,9 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
                 w.add(Part { id: name, look, home: mesh, color, metric_uv: m.uv == "meters", mover: .Track { track } }.settled(w.looks[look]))
                 continue
             }
+            let home = if d.materials[look].fur.is_some() { mesh.clone() } else { bloodshot.Mesh3D {} }
             to_world(mut mesh, place)
-            w.add(Part { id: name, look, mesh, color, metric_uv: m.uv == "meters", stamp: .Some(Stamp { mold: first + j, place }) })
+            w.add(Part { id: name, look, mesh, home, color, metric_uv: m.uv == "meters", stamp: .Some(Stamp { mold: first + j, place }) })
         }
     }
     for i in 0..d.bind.len() {
@@ -317,8 +323,9 @@ needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
             w.add(Part { id: o.id.clone(), look, home: mesh, color: Vec.filled(n, tint), metric_uv: w.metric_uv, mover: .Track { track } }.settled(w.looks[look]))
             continue
         }
+        let home = if d.materials[look].fur.is_some() { mesh.clone() } else { bloodshot.Mesh3D {} }
         to_world(mut mesh, placement(o.at, o.turn))
-        w.add(Part { id: o.id.clone(), look, mesh, color: Vec.filled(n, tint), metric_uv: w.metric_uv })
+        w.add(Part { id: o.id.clone(), look, mesh, home, color: Vec.filled(n, tint), metric_uv: w.metric_uv })
     }
     w.plant(d, mut r)
     if r.ok { w.pose(0.0) }
