@@ -59,6 +59,7 @@ pub struct State {
     pub touching: bool = false
     pub pending: u64 = 0
     pub height: Vec<f32>
+    pub sides: Vec<f32>
     pub profile: str
 }
 
@@ -151,7 +152,7 @@ pub fn prepare(p: Profile) -> (Setup, State) fails { Problem } {
     }
     let key = std.json.encode(p)
     let setup = Setup { profile:key.clone(), edges, skin, faces:pad.indices.clone(), grid:bed.positions.clone(), cells:bed.indices.clone(), sag }
-    (setup,State { profile:key, height:Vec.filled(side*side,p.layer) })
+    (setup,State { profile:key, height:Vec.filled(side*side,p.layer), sides:Vec.filled(2*p.roots.len(),0.0f32) })
 }
 
 /// Повертає деформовані вершини та матриці для сіток у тих самих вихідних координатах.

@@ -34,10 +34,16 @@ fn fill(mut grid: Vec<f32>, heights: [f32], pitch: f32) -> f32 {
     top+pitch
 }
 
+// Частка зменшення поточної глибини для сталого натиску за проміжок dt.
+// expm1 зберігає значущі цифри і для дуже короткого проміжку.
+fn fraction(rate:f32,dt:f64) -> f32 {
+    (-std.f64.expm1(-rate.to_f64()*dt)).to_f32()
+}
+
 /// Вхідний стан зберігається. Новий стан разом із поверхнями повертається лише за успіху.
 pub fn surfaces(p: Profile, base: Setup, prior: State) -> (State,Surfaces) fails { Problem } {
     let i = prior.next
-    if prior.profile!=base.profile || base.profile!=std.json.encode(p) ||
+    if prior.sides.len()!=2*p.roots.len() || prior.profile!=base.profile || base.profile!=std.json.encode(p) ||
         i >= p.pts.len() || prior.pending>i || base.edges.len()!=p.pts.len()+1 || prior.height.len()!=p.side.to_u64()*p.side.to_u64() ||
         prior.height.len()*3!=base.grid.len() || base.skin.len()!=14*p.cols.to_u64()*p.rows.to_u64() {
         fail problem("state","next","передай стан з цієї послідовності до її кінця")
@@ -51,7 +57,9 @@ pub fn surfaces(p: Profile, base: Setup, prior: State) -> (State,Surfaces) fails
     let top = fill(mut grid,h,p.pitch)
     let board = try { collide.build(grid,base.cells)? }
     catch { e => fail problem(e.code,e.at,e.message) }
-    let dt = if i==0 { 0.0f32 } else { (p.pts[i]-p.pts[i-1]).to_f32()/p.hz.to_f32() }
+    let dt = if i==0 { 0.0f64 } else { (p.pts[i]-p.pts[i-1]).to_f64()/p.hz.to_f64() }
+    let settled = fraction(p.yield_rate,dt)
+    let sides=Vec.filled(prior.sides.len(),0.0f32)
     let half = p.pitch*(p.side-1).to_f32()*0.5
     let n = p.roots.len()
     let sites = Vec.filled(n*5,0.0f32)
@@ -68,7 +76,7 @@ pub fn surfaces(p: Profile, base: Setup, prior: State) -> (State,Surfaces) fails
         sites[k*5+3] = p.radius
         sites[k*5+4] = p.response*depth
         if depth>0.0 && dt>0.0 {
-            let change = depth*std.num.min(1.0f32,p.yield_rate*dt)
+            let change = depth*settled
             try { sand.stamp(p.side.to_u64(),p.pitch,tip.x+half,tip.z+half,p.radius,change,mut h)? }
             catch { e => fail problem(e.code,e.at,e.message) }
         }
@@ -100,7 +108,12 @@ pub fn surfaces(p: Profile, base: Setup, prior: State) -> (State,Surfaces) fails
     for k in 0u64..n {
         let root = xyz(skin,p.roots[k].to_u64()*6)
         lift = std.num.max(lift,root.y-sites[5*k+1])
-        let (mid,tip,d) = bend(board,ceiling,root,down,len,p.thickness)?
+        let side=azimuth(prior.sides[2*k],prior.sides[2*k+1],down)?
+        let (mid,tip,d,pressed) = bend(board,ceiling,root,down,side,len,p.thickness)?
+        if pressed {
+            sides[2*k]=side.x
+            sides[2*k+1]=side.z
+        }
         gap = std.num.min(gap,d)
         for delta in [mid.sub(root),tip.sub(mid)] {
             error = std.num.max(error,std.f32.abs(std.f32.sqrt(delta.dot(delta))-len))
@@ -123,7 +136,7 @@ pub fn surfaces(p: Profile, base: Setup, prior: State) -> (State,Surfaces) fails
     let emitted = if base.edges[i+1]>base.edges[i] { count } else { 0u64 }
     let data = Sample { tick:p.pts[i], sample:base.edges[i], contact, onset, emitted,
         compression, lift, tip_gap:gap, length_error:error, imprint:depth, height_sum:sum }
-    (State { next:i+1,touching:contact,pending:count-emitted,height:h,profile:base.profile.clone() },Surfaces { parts,data })
+    (State { next:i+1,touching:contact,pending:count-emitted,height:h,sides,profile:base.profile.clone() },Surfaces { parts,data })
 }
 
 /// Для споживача, якому потрібний готовий GLB. Геометрія та події ті самі.
