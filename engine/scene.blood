@@ -15,6 +15,7 @@ pub struct SceneDoc {
     pub materials: Vec<MaterialDoc> = []
     pub bind: Vec<BindDoc> = []
     pub objects: Vec<ObjectDoc> = []
+    pub cloths: Vec<ClothDoc> = []
     pub lights: Vec<LightDoc> = []
     pub cameras: Vec<CameraDoc> = []
     pub render: RenderDoc = RenderDoc {}
@@ -165,6 +166,62 @@ pub enum ShapeDoc {
     Sphere { radius: f64 }
     /// `[radius, height]` points from the bottom to the top, turned around Y.
     Lathe { profile: Vec<Vec<f64>> }
+}
+
+/// A rectangle of cloth. `settle` finds how it hangs and lies, once, and keeps that beside the scene.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ClothDoc {
+    pub id: str
+    pub material: str
+    /// Tint for this cloth alone.
+    pub color: Option<str>
+    /// Width and length of the pattern.
+    pub size: Vec<f64>
+    /// A name that `cloth.FABRICS` knows. The numbers below change one thing about it, or all of them
+    /// together describe a fabric without a name.
+    pub fabric: str = ""
+    /// kg/m²
+    pub weight: Option<f64>
+    /// Stiffness against bending of a strip one metre wide, µN·m.
+    pub bend: Option<f64>
+    pub thickness_mm: Option<f64>
+    pub friction: Option<f64>
+    /// Middle of the flat cloth before it falls. A cloth that hangs on a line begins below it instead.
+    pub at: Vec<f64> = []
+    /// Degrees around X, then Y, then Z. At first the width goes along +X and the length along +Z.
+    pub turn: Vec<f64> = []
+    pub hold: Vec<HoldDoc> = []
+    pub tie: Vec<TieDoc> = []
+    /// Size of the smallest cells. 0 takes it from the fabric and the size.
+    pub cell_mm: f64 = 0.0
+}
+
+/// Where a cloth is held: on a rod, over an edge, by a corner.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HoldDoc {
+    /// `[across, along]` on the pattern in metres from its first corner: one point, or the two ends of
+    /// a line.
+    pub on: Vec<Vec<f64>>
+    /// The place of the point, or the way that the line follows, through two places or more. Where the
+    /// way is shorter than the line, the cloth gathers in folds.
+    pub at: Vec<Vec<f64>>
+    /// Hold only this many points of the line, evenly, as rings on a rod do. 0 holds all of it.
+    pub rings: u64 = 0
+    /// How unevenly the folds hang, from 0 to 1.
+    pub uneven: f64 = 0.0
+    /// Another number, another choice of uneven folds.
+    pub seed: u64 = 1
+}
+
+/// A band that gathers a hanging cloth.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct TieDoc {
+    pub at: Vec<f64>
+    pub radius: f64
+    pub height: f64 = 0.02
 }
 
 @derive(std.Json)

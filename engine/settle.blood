@@ -1,0 +1,318 @@
+/// How the cloths of a scene come to rest: what each of them may lie on, the calculation itself, which
+/// `settle` does once, and the check whether what it left beside the scene still belongs to it.
+namespace engine
+
+/// The numbers of a cloth as the solver takes them. Call it for a row whose vectors are whole.
+fn ClothDoc.plan(c: ClothDoc) -> cloth.Plan {
+    let fabric = cloth.Fabric.named(c.fabric) ?? cloth.Fabric { weight: 0.0, bend: 0.0, thickness: 0.0 }
+    if c.weight is .Some(x) { fabric.weight = x }
+    if c.bend is .Some(x) { fabric.bend = x * 0.000001 }
+    if c.thickness_mm is .Some(x) { fabric.thickness = x * 0.001 }
+    if c.friction is .Some(x) { fabric.grip = x }
+    let t = placement(c.at, c.turn)
+    let holds: Vec<cloth.Hold> = []
+    for h in c.hold {
+        let (on, at): (Vec<(f64, f64)>, Vec<contact.V>) = ([], [])
+        for p in h.on { on.push((p[0], p[1])) }
+        for p in h.at { at.push(contact.vec(p[0], p[1], p[2])) }
+        holds.push(cloth.Hold { on, at, rings: h.rings, uneven: h.uneven, seed: h.seed })
+    }
+    let ties: Vec<cloth.Tie> = []
+    for t in c.tie { ties.push(cloth.Tie { at: contact.vec(t.at[0], t.at[1], t.at[2]), radius: t.radius, height: t.height }) }
+    cloth.Plan { fabric, width: c.size[0], length: c.size[1], at: solid(t.origin), across: solid(t.x).unit(), along: solid(t.z).unit(), holds, ties, cell: c.cell_mm * 0.001 }
+}
+
+fn solid(v: bloodshot.V3) -> contact.V { contact.vec(v.x.to_f64(), v.y.to_f64(), v.z.to_f64()) }
+
+/// Check the rows of `cloths`. `looks` and `ids` are the names that are there already.
+fn SceneDoc.check_cloths(d: SceneDoc, looks: Set<str>, mut ids: Set<str>, mut r: Report) {
+    for i in 0..d.cloths.len() {
+        let c = d.cloths[i]
+        let at = "cloths[$i]"
+        if c.id.len() == 0 { r.error("bad_value", "$at.id", "a cloth needs a name") }
+        if !ids.insert(c.id.clone()) { r.error("duplicate_id", "$at.id", "${c.id} is already used") }
+        if !looks.contains(c.material) { r.error("unknown_material", "$at.material", "no material ${c.material}") }
+        check_color(mut r, "$at.color", c.color)
+        let whole = c.size.len() == 2 && std.f64.is_finite(c.size[0] + c.size[1])
+        if !whole { r.error("bad_size", "$at.size", "expected [width, length] in metres") }
+        if c.at.len() > 0 { check_vec(mut r, "$at.at", c.at) }
+        if c.turn.len() > 0 { check_vec(mut r, "$at.turn", c.turn) }
+        for k in 0..c.hold.len() {
+            for p in c.hold[k].on { if p.len() != 2 || !std.f64.is_finite(p[0] + p[1]) { whole = false; r.error("bad_vector", "$at.hold[$k].on", "expected points of the pattern, [across, along]") } }
+            for p in c.hold[k].at { if vec3(p).is_none() { whole = false; r.error("bad_vector", "$at.hold[$k].at", "expected places, [x, y, z]") } }
+        }
+        for k in 0..c.tie.len() { if vec3(c.tie[k].at).is_none() { whole = false; r.error("bad_vector", "$at.tie[$k].at", "expected a place, [x, y, z]") } }
+        let own = c.weight.is_some() && c.bend.is_some() && c.thickness_mm.is_some()
+        if (c.fabric.len() > 0 || !own) && cloth.Fabric.named(c.fabric).is_none() {
+            let names: Vec<str> = []
+            for n in cloth.FABRICS { names.push(n.clone()) }
+            r.error("unknown_fabric", "$at.fabric", "no fabric '${c.fabric}'; use one of ${std.text.join(names, ", ")}, or give weight, bend and thickness_mm")
+            continue
+        }
+        if !whole { continue }
+        try { c.plan().check()? } catch { cloth.Problem { code, at: field, message, hint } => r.error(code, "$at.${scene_field(field)}", "$message; $hint") }
+    }
+}
+
+/// The solver's name of a field as the scene spells it.
+priv fn scene_field(at: str) -> str {
+    match at {
+        "fabric.weight" => "weight"
+        "fabric.bend" => "bend"
+        "fabric.thickness" => "thickness_mm"
+        "fabric.grip" => "friction"
+        "width" => "size[0]"
+        "length" => "size[1]"
+        "cell" => "cell_mm"
+        "across" => "turn"
+        _ => at.replace("holds[", "hold[").replace("ties[", "tie[")
+    }
+}
+
+/// What has come to lie beside a place, or may do so: x, y, z of three corners for each triangle.
+struct Thing { id: str, corners: Vec<f32> }
+
+/// Do two boxes have a place in common?
+fn meet(a: (contact.V, contact.V), b: (contact.V, contact.V)) -> bool {
+    a.0.x <= b.1.x && b.0.x <= a.1.x && a.0.y <= b.1.y && b.0.y <= a.1.y && a.0.z <= b.1.z && b.0.z <= a.1.z
+}
+
+/// The triangles of a part that reach into a room: x, y, z of three corners for each.
+fn Part.corners(p: Part, room: (contact.V, contact.V)) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if p.mesh.positions.len() == 0 { return out }
+    let b = Bounds.of(p.mesh.positions)
+    if !meet(room, (solid(b.lo), solid(b.hi))) { return out }
+    for t in 0..p.mesh.indices.len() / 3 {
+        let (a, b, c) = (p.mesh.positions[p.mesh.indices[3 * t].to_u64()], p.mesh.positions[p.mesh.indices[3 * t + 1].to_u64()], p.mesh.positions[p.mesh.indices[3 * t + 2].to_u64()])
+        if meet(room, (solid(a.min(b).min(c)), solid(a.max(b).max(c)))) { for q in [a, b, c] { out.push(q.x); out.push(q.y); out.push(q.z) } }
+    }
+    out
+}
+
+/// The triangles of the still parts that reach into a room.
+priv fn World.still(w: World, room: (contact.V, contact.V)) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    for p in w.parts {
+        if !(p.mover is .Nothing) { continue }
+        let corners = p.corners(room)
+        if corners.len() > 0 { out.push(Thing { id: p.id.clone(), corners }) }
+    }
+    out
+}
+
+/// What cloth `i` may touch in a room: the still parts, and the cloths before it that lie there.
+fn World.things(w: World, plans: [cloth.Plan], laid: [Option<Rested>], i: u64, room: (contact.V, contact.V)) -> Vec<Thing> {
+    let out = w.still(room)
+    for k in 0..i {
+        let .Some(t) = laid[k] else { continue }
+        if !t.lies() || !meet(room, t.room()) { continue }
+        let s = t.shell(plans[k])
+        out.push(Thing { id: t.id.clone(), corners: Vec.from_fn(3 * s.faces.len(), |q| s.points[3 * s.faces[q / 3].to_u64() + q % 3]) })
+    }
+    out
+}
+
+/// All of it as one surface.
+priv fn ground(things: [Thing]) -> Option<contact.Shape> {
+    let corners: Vec<f32> = []
+    for t in things { for q in t.corners { corners.push(q) } }
+    let faces: Vec<u32> = Vec.from_fn(corners.len() / 3, |q| q.to_u32())
+    let shape = contact.Shape.build(corners, faces) catch { _ => return .None }
+    .Some(shape)
+}
+
+/// What each cloth came to rest with: its own numbers, the still parts beside it and the cloths before
+/// it that lie there. It stays valid as long as nothing of that changes.
+priv fn World.keys(w: World, d: SceneDoc, laid: [Option<Rested>]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..laid.len() {
+        let .Some(t) = laid[i] else { out.push(""); continue }
+        let hash = std.crypto.Sha256.new()
+        // Colour and material don't bend a cloth.
+        hash.update(std.bytes.of_str("${cloth.VERSION} ${std.json.encode(ClothDoc { material: "", color: .None, ..d.cloths[i].clone() })}"))
+        let data: Vec<u8> = []
+        for s in w.still(t.room()) { for q in s.corners { data.push_u32_le(q.to_bits()) } }
+        hash.update(data)
+        for k in 0..i {
+            let .Some(o) = laid[k] else { continue }
+            if o.lies() && meet(t.room(), o.room()) { hash.update(std.bytes.of_str(out[k])) }
+        }
+        out.push(hex_lower(hash.finish()))
+    }
+    out
+}
+
+/// The cloths of a scene as a file has them, without those that something has changed since.
+priv fn World.kept(w: World, d: SceneDoc, things: [Rested]) -> Vec<Option<Rested>> {
+    let laid: Vec<Option<Rested>> = []
+    for c in d.cloths {
+        let own: Option<Rested> = .None
+        for t in things { if t.id == c.id { own = .Some(t.clone()) } }
+        laid.push(own)
+    }
+    let keys = w.keys(d, laid)
+    for i in 0..laid.len() {
+        let .Some(t) = laid[i] else { continue }
+        if t.hash != keys[i] { laid[i] = .None }
+    }
+    laid
+}
+
+/// Lay every cloth that has no valid rest yet, and write the file.
+pub fn World.settle(w: World, d: SceneDoc, path: str, mut r: Report) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let n = d.cloths.len()
+    if n == 0 { r.warn("nothing_to_settle", "cloths", "the scene has no cloths"); return }
+    let plans: Vec<cloth.Plan> = []
+    for c in d.cloths { plans.push(c.plan()) }
+    // What an earlier run left is good as long as nothing about it changed. A broken file is written anew.
+    let old = try { read_rest(std.sys.Fs.read(path)?)? } catch { NoRest { .. } => [], std.sys.IoError { .. } => [] }
+    let laid = w.kept(d, old)
+    let missing: Vec<u64> = []
+    for i in 0..n { if laid[i].is_none() { missing.push(i) } }
+    // Where each of them goes as far as the still parts let it. Those that can't meet there wait for nobody.
+    let nobody: Vec<Option<Rested>> = Vec.filled(n, .None)
+    let ways = std.tasks.par_map(missing, |i| -> (contact.V, contact.V) { plans[i].room(w.begin(plans, nobody, i).tilt) })
+    let rooms: Vec<(contact.V, contact.V)> = Vec.filled(n, (contact.vec(0.0, 0.0, 0.0), contact.vec(0.0, 0.0, 0.0)))
+    for k in 0..missing.len() { rooms[missing[k]] = ways[k] }
+    let (rounds, laid_in): (u64, Vec<u64>) = (0, Vec.filled(n, 0))
+    loop {
+        rounds += 1
+        let ready: Vec<u64> = []
+        for i in 0..n {
+            if laid[i].is_some() { continue }
+            let free = true
+            for k in 0..i { if laid[k].is_none() && meet(rooms[i], rooms[k]) { free = false } }
+            if free { ready.push(i) }
+        }
+        if ready.len() == 0 { break }
+        let lying = std.tasks.par_map(ready, |i| -> Option<cloth.Draped> { w.drape(plans, laid, i) })
+        for k in 0..ready.len() {
+            let (i, id) = (ready[k], d.cloths[ready[k]].id.clone())
+            let .Some(l) = lying[k] else { r.error("bad_value", "cloths[$i]", "$id cannot be laid"); return }
+            std.sys.Stdio.eprintln("$id: ${l.cols} x ${l.rows} points, ${l.steps} steps")
+            laid[i] = .Some(Rested {
+                id, hash: "", cols: l.cols, rows: l.rows, points: Vec.from_fn(l.points.len(), |q| l.points[q].to_f32())
+                drift: l.drift, stretch: l.stretch, deep: l.deep, fast_at: l.fast_at, tight_at: l.tight_at, deep_at: l.deep_at
+            })
+            laid_in[i] = rounds
+        }
+        // One may have come to lie where a later one lies already, which has to be laid again on it.
+        for i in 0..n {
+            let .Some(t) = laid[i] else { continue }
+            for k in 0..i {
+                let .Some(o) = laid[k] else { continue }
+                if laid_in[k] == 0 || laid_in[k] < laid_in[i] || !o.lies() || !meet(t.room(), o.room()) { continue }
+                laid[i] = .None
+                rooms[i] = plans[i].room(0.0)
+                break
+            }
+        }
+    }
+    let keys = w.keys(d, laid)
+    let things: Vec<Rested> = []
+    for i in 0..n {
+        let .Some(t) = laid[i] else { continue }
+        w.judge(plans, laid, i, mut r)
+        // What never stopped is not at rest, so the other commands go on asking for it.
+        if t.lies() { things.push(Rested { hash: keys[i].clone(), ..t.clone() }) }
+    }
+    r.write(path, write_rest(things))?
+}
+
+/// How cloth `i` has to begin so that nothing is in its way.
+priv fn World.begin(w: World, plans: [cloth.Plan], laid: [Option<Rested>], i: u64) -> cloth.Begin {
+    if !plans[i].hangs() { return cloth.Begin {} }
+    let .Some(all) = ground(w.things(plans, laid, i, plans[i].room(std.f64.PI))) else { return cloth.Begin {} }
+    plans[i].find_begin(all)
+}
+
+/// One cloth over everything that it may touch.
+priv fn World.drape(w: World, plans: [cloth.Plan], laid: [Option<Rested>], i: u64) -> Option<cloth.Draped> {
+    let begin = w.begin(plans, laid, i)
+    let .Some(near) = ground(w.things(plans, laid, i, plans[i].room(begin.tilt))) else { return .None }
+    let sheet = cloth.drape(cloth.Plan { begin: .Some(begin), ..plans[i].clone() }, near) catch { _ => return .None }
+    .Some(sheet)
+}
+
+priv fn Rested.shell(t: Rested, plan: cloth.Plan) -> cloth.Shell { cloth.shell(t.points, t.cols, t.rows, plan.width, plan.length, plan.fabric.thickness) }
+
+/// Does it lie, or is it still on its way?
+priv fn Rested.lies(t: Rested) -> bool { t.drift <= 0.1 }
+
+/// The space around it in which something may touch it.
+priv fn Rested.room(t: Rested) -> (contact.V, contact.V) {
+    let (lo, hi) = (contact.vec(1.0e30, 1.0e30, 1.0e30), contact.vec(-1.0e30, -1.0e30, -1.0e30))
+    for k in 0..t.points.len() / 3 {
+        let (x, y, z) = (t.points[3 * k].to_f64(), t.points[3 * k + 1].to_f64(), t.points[3 * k + 2].to_f64())
+        lo = contact.vec(std.f64.min(lo.x, x), std.f64.min(lo.y, y), std.f64.min(lo.z, z))
+        hi = contact.vec(std.f64.max(hi.x, x), std.f64.max(hi.y, y), std.f64.max(hi.z, z))
+    }
+    let far = contact.vec(0.03, 0.03, 0.03)
+    (lo.sub(far), hi.add(far))
+}
+
+/// Say how a cloth lies, and where it doesn't.
+fn World.judge(w: World, plans: [cloth.Plan], laid: [Option<Rested>], i: u64, mut r: Report) {
+    let .Some(t) = laid[i] else { return }
+    let at = "cloths[$i]"
+    r.note("${t.id}.drift_mm_s", t.drift * 1000.0)
+    r.note("${t.id}.stretch", t.stretch)
+    r.note("${t.id}.sunk_mm", t.deep * 1000.0)
+    let tight = "its threads are ${tenths(t.stretch * 100.0)} % too long ${w.beside(plans, laid, i, t.tight_at)}"
+    let fast = w.beside(plans, laid, i, t.fast_at)
+    if !t.lies() {
+        if t.stretch > 0.03 {
+            r.error("falls", at, "${t.id} is caught and does not come to rest: $tight. Hold it higher or farther from there")
+        } else {
+            r.error("falls", at, "${t.id} does not come to rest, it still moves at ${tenths(t.drift)} m/s $fast: it has nothing under it, or it slides off")
+        }
+        return
+    }
+    if t.drift > 0.005 { r.warn("restless", at, "${t.id} still moves at ${tenths(t.drift * 1000.0)} mm/s $fast; look at it before you trust its folds") }
+    if t.stretch > 0.03 { r.warn("overstretched", at, "${t.id} is held too far apart, or pressed too hard: $tight") }
+    if t.deep > 0.001 { r.warn("sunk", at, "${t.id} is ${tenths(t.deep * 1000.0)} mm deep in what it lies on ${w.beside(plans, laid, i, t.deep_at)}") }
+}
+
+priv fn tenths(x: f64) -> f64 { std.f64.round(x * 10.0) / 10.0 }
+
+/// A place in words: where it is, and the nearest thing within a hand's breadth.
+priv fn World.beside(w: World, plans: [cloth.Plan], laid: [Option<Rested>], i: u64, v: contact.V) -> str {
+    let far = contact.vec(0.1, 0.1, 0.1)
+    let (least, name) = (0.1f64, "")
+    let hits: Vec<collide.Hit> = []
+    for t in w.things(plans, laid, i, (v.sub(far), v.add(far))) {
+        let .Some(s) = ground([t.clone()]) else { continue }
+        s.look(v, 0.1, mut hits)
+        for h in hits { if h.distance < least { least = h.distance; name = " beside ${t.id}" } }
+    }
+    "at [${cm(v.x)}, ${cm(v.y)}, ${cm(v.z)}]$name"
+}
+priv fn cm(x: f64) -> f64 { std.f64.round(x * 100.0) / 100.0 }
+
+/// Put the cloths among the parts as `settle` left them.
+pub fn World.lay(mut w: World, d: SceneDoc, path: str, mut r: Report) needs { std.sys.Fs } {
+    if d.cloths.len() == 0 { return }
+    let how = "run blood-engine settle on this scene"
+    let things = try { read_rest(std.sys.Fs.read(path)?)? } catch {
+        std.sys.IoError { kind, .. } => { r.error("not_settled", path, "the cloths have no rest yet, $kind; $how"); return }
+        NoRest { why } => { r.error("bad_rest", path, "$why; $how again"); return }
+    }
+    let laid = w.kept(d, things)
+    for i in 0..d.cloths.len() {
+        let c = d.cloths[i]
+        let .Some(t) = laid[i] else { r.error("not_settled", "cloths[$i]", "${c.id}, or something that it lies on, is not as it was when it was laid; $how"); continue }
+        let look = 0u64
+        for k in 0..w.looks.len() { if w.looks[k].id == c.material { look = k } }
+        let own: Option<bloodshot.V3> = if c.color is .Some(x) { color(x) } else { .None }
+        let s = t.shell(c.plan())
+        let n = s.points.len() / 3
+        let mesh = bloodshot.Mesh3D {
+            positions: Vec.from_fn(n, |k| bloodshot.v3(s.points[3 * k], s.points[3 * k + 1], s.points[3 * k + 2]))
+            normals: Vec.from_fn(n, |k| bloodshot.v3(s.normals[3 * k], s.normals[3 * k + 1], s.normals[3 * k + 2]))
+            uvs: Vec.from_fn(n, |k| bloodshot.UV3D { u: s.uvs[2 * k], v: s.uvs[2 * k + 1] })
+            indices: s.faces.clone()
+        }
+        w.add(Part { id: c.id.clone(), look, mesh, color: Vec.filled(n, own ?? w.looks[look].tint), metric_uv: true })
+    }
+}
