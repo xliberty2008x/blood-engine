@@ -23,6 +23,7 @@
 - 2026-12-31 · feat · [Розподіл опори й згин пальців](digits/README.md) за точками контакту. Задача [#179](https://github.com/xliberty2008x/blood-engine/issues/179).
 - 2026-12-31 · feat · [Короткий ворс біля опори](pile/README.md) згинається уздовж площини й зберігає довжину. Задача [#180](https://github.com/xliberty2008x/blood-engine/issues/180).
 - 2026-12-31 · feat · [Згладжування стрічок](subpixel/README.md) переходить від центра пікселя до вибірок MSAA за радіусом. Задача [#183](https://github.com/xliberty2008x/blood-engine/issues/183).
+- feat · [Реакція опори за рухом центра мас](inertial/README.md). Задача [#187](https://github.com/xliberty2008x/blood-engine/issues/187).
 
 - 2026-12-31 · fix · Кулі, що торкаються точно, розходяться після ковзного удару за кілька подій, а не зустрічаються в ту саму мить без кінця. Задача [#18](https://github.com/xliberty2008x/blood-engine/issues/18)
 - 2026-12-31 · feat · [Зісковзування наклейки](balls/cue.md#зісковзування-наклейки): за конусом тертя куля йде вбік і слабше. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
