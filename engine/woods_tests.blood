@@ -104,8 +104,8 @@ test "woods: each mistake has its own code" {
         let cases = [
             ("\"pine\"", "\"palm\"", "bad_value")
             ("\"needles\":\"green\",", "", "unknown_material")
-            ("\"color\":\"#304030\"", "\"color\":\"#304030\",\"glow\":1", "bad_value")
-            ("\"color\":\"#304030\"", "\"color\":\"#304030\",\"fur\":{\"length_mm\":9,\"per_cm2\":9}", "bad_value")
+            ("\"color\":\"#304030\"", "\"color\":\"#304030\",\"glow\":1", "plant_look")
+            ("\"color\":\"#304030\"", "\"color\":\"#304030\",\"fur\":{\"length_mm\":9,\"per_cm2\":9}", "plant_look")
             ("\"snow\":\"snow\"", "\"snow\":\"ice\"", "unknown_material")
             ("[[0,0],[9,0],[9,9]]", "[[0,0],[9,0]]", "bad_vector")
             ("[[0,0],[9,0],[9,9]]", "[[0,0],[9,0],[9,900]]", "bad_vector")
