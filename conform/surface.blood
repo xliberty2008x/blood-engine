@@ -1,5 +1,13 @@
 namespace conform
 
+// П’ять сум із компенсацією Ноймаєра. Зсув, визначник і три компоненти нормалі.
+priv fn add(mut acc: [f64], i: u64, x: f64) {
+    let total = acc[i]+x
+    if std.f64.abs(acc[i]) >= std.f64.abs(x) { acc[i+5] += (acc[i]-total)+x }
+    else { acc[i+5] += (x-total)+acc[i] }
+    acc[i] = total
+}
+
 /// Наклади попередньо підібране поле на сітку з координатами та нормалями.
 /// Перший прохід перевіряє результат для всіх вершин до будь-яких змін.
 pub fn apply(sites: [f32], weights: [f64], axis: [f32], min_det: f32, stride: u64, mut data: [f32]) fails { Problem } {
@@ -30,15 +38,16 @@ pub fn apply(sites: [f32], weights: [f64], axis: [f32], min_det: f32, stride: u6
     if !std.f64.is_finite(length) || length == 0.0 {
         fail problem("axis", "axis", "передай ненульовий напрямок із трьох скінченних чисел")
     }
-    for k in 0u64..3u64 { a[k] = a[k]/std.f64.sqrt(length) }
+    length = std.f64.sqrt(length)
 
     for pass in 0u64..2u64 {
         for i in 0u64..data.len()/stride {
             let p = i*stride
             let v = [0.0f64;3]
             let normal = [0.0f64;3]
-            let g = [0.0f64;3]
-            let height = 0.0f64
+            let acc = [0.0f64;10]
+            let active = false
+            let scale = 0.0f64
             let norm2 = 0.0f64
             for k in 0u64..3u64 {
                 v[k] = data[p+k].to_f64()
@@ -51,6 +60,8 @@ pub fn apply(sites: [f32], weights: [f64], axis: [f32], min_det: f32, stride: u6
             if norm2 == 0.0 || !std.f64.is_finite(norm2) {
                 fail problem("normal", "data[$p]", "вкажи скінченну ненульову нормаль")
             }
+            acc[1] = 1.0
+            for k in 0u64..3u64 { acc[k+2] = normal[k] }
             for j in 0u64..count {
                 if weights[j] == 0.0 { continue }
                 let radius = sites[5*j+3].to_f64()
@@ -61,28 +72,43 @@ pub fn apply(sites: [f32], weights: [f64], axis: [f32], min_det: f32, stride: u6
                     d2 += delta[k]*delta[k]
                 }
                 if d2 >= radius*radius { continue }
+                active = true
                 let t = std.f64.sqrt(d2)/radius
                 let u = 1.0-t
-                height += weights[j]*kernel(t)
-                let factor = -20.0*weights[j]*u*u*u/(radius*radius)
-                for k in 0u64..3u64 { g[k] += factor*delta[k] }
+                add(mut acc,0,weights[j]*kernel(t))
+                let coeff = -20.0*weights[j]/(radius*radius)
+                let factor = coeff*u*u*u
+                // Спершу проєкція на початкову вісь, потім спільний масштаб.
+                let projection = 0.0f64
+                for k in 0u64..3u64 {
+                    projection += a[k]*delta[k]
+                    scale += std.f64.abs(coeff*a[k]*delta[k])/length
+                }
+                add(mut acc,1,factor*projection/length)
+                // det(J) J⁻ᵀ n = n + (g × n) × a. Різниці до множення на коефіцієнт.
+                for k in 0u64..3u64 {
+                    let turn = 0.0f64
+                    for q in 0u64..3u64 {
+                        turn += (normal[k]*delta[q]-normal[q]*delta[k])*a[q]
+                    }
+                    add(mut acc,k+2,factor*turn/length)
+                }
             }
-            if height == 0.0 && g[0] == 0.0 && g[1] == 0.0 && g[2] == 0.0 { continue }
-            // J = I + a gᵀ. Для додатного визначника нормалізуємо det(J) J⁻ᵀ n.
-            let det = 1.0+(a[0]*g[0]+a[1]*g[1]+a[2]*g[2])
-            if !std.f64.is_finite(det) || det <= 0.0 || det < min_det.to_f64() {
+            if !active { continue }
+            let height = acc[0]+acc[5]
+            let det = acc[1]+acc[6]
+            // Якщо знак губиться у похибці обчислень, сітку залишаємо недоторканою.
+            let guard = (64.0+4.0*count.to_f64())*2.220446049250313e-16*(1.0+scale)
+            let margin = (acc[1]-min_det.to_f64())+acc[6]
+            if !std.f64.is_finite(det) || det <= guard || margin < 0.0 {
                 fail problem("fold", "data[$p]", "зменш зміщення або збільш радіус впливу")
             }
-            // Обчисли n + (g × n) × a без віднімання великих паралельних доданків.
             let squared = 0.0f64
             let moved = [0.0f64;3]
             for k in 0u64..3u64 {
-                moved[k] = normal[k]
-                for j in 0u64..3u64 {
-                    moved[k] += (normal[k]*g[j]-normal[j]*g[k])*a[j]
-                }
+                moved[k] = acc[k+2]+acc[k+7]
                 squared += moved[k]*moved[k]
-                v[k] += a[k]*height
+                v[k] += a[k]*height/length
                 if !std.f32.is_finite(v[k].to_f32()) {
                     fail problem("range", "data[$p]", "зменш координати або зміщення")
                 }
