@@ -10,26 +10,30 @@
 
 ## Шість етапів
 
+Рухаємось від простого до складного. **Зараз робимо основи для першої гри: кімнати з персонажами.** Далека ціль показує напрям, але не додає роботи ближнім етапам.
+
 | Етап | Що можна запустити | Коли зроблено |
 | --- | --- | --- |
-| **1 · Телефон** | Живий більярдний стіл і порожній ліс із 10 000 дерев | Стіл тримає 60 кадрів/с. Для лісу записано час кадру, пам’ять і сповільнення за 20 хвилин. Числа у FOREST і STORY підтверджено або змінено |
-| **2 · Жива сцена** | Будь-яка `blood.scene/1` наживо. Агент міняє її й одразу бачить | [Дві різні сцени](https://github.com/xliberty2008x/blood-engine/issues/197) без змін у коді рушія. Є крок світу, стан і [швидкі ітерації](../architecture/world.md#швидкість-ітерації) |
-| **3 · Жива кімната** | Персонажем ходять, речі падають, кроки чути. Поруч стоїть людина, на яку можна дивитися зблизька | [Критерії ROOM](capabilities/ROOM.md), закрити й продовжити з того самого місця |
+| **1 · Кімната у відео** (зараз) | Ролик вигаданої кімнати: персонажі з ворсом ходять, тканина висить, речі лежать, м’яке прогинається | Одна команда від опису до ролика. Лапи не ковзають, ніщо не висить і не проходить крізь інше |
+| **2 · Кімната наживо** | Та сама кімната у вікні на комп’ютері, персонажем ходять | Кадр наживо порівняно з прорахованим. Зміну в описі видно [за секунди](../architecture/world.md#швидкість-ітерації). Час кадру виміряно на телефоні |
+| **3 · Перша гра** | Гра від початку до кінця на телефоні: керування, два розміри тіл, звук, збереження | [Критерії ROOM](capabilities/ROOM.md), 60 кадрів/с протягом 20 хвилин. [Друга, інша сцена](https://github.com/xliberty2008x/blood-engine/issues/197) збирається без змін у коді рушія |
 | **4 · Ліс** | Ночі в лісі 1 × 1 км: рубати, будувати, тікати | Таблиця [FOREST](capabilities/FOREST.md) для одного гравця |
 | **5 · Розділ історії** | 20–30 хвилин із двома напарниками, боєм із тактичною паузою, розмовами й поставленими сценами, на комп’ютері й телефоні | Таблиця [STORY](capabilities/STORY.md) |
 | **6 · Повна гра** | Гра на багато годин у магазині | Обсяг і бюджет обирає власник за ціною хвилини з етапу 5 |
 
-Кожен етап закінчується грою або сценою, яку власник запускає сам.
+Кожен етап закінчується грою або сценою, яку власник запускає сам. Що саме росте в анатомії, біомеханіці, анімації, світлі, трасуванні променів і фізиці, показують [основи](foundations.md).
+
+Поруч іде живий більярдний стіл ([№74](https://github.com/xliberty2008x/blood-engine/issues/74), [№96](https://github.com/xliberty2008x/blood-engine/issues/96), [№51](https://github.com/xliberty2008x/blood-engine/issues/51)). Він першим перевіряє живе світло й телефон, і цим користується кімната.
 
 ## Що входить в етапи
 
 | Етап | Задачі, які вже є | Чого ще немає в черзі |
 | --- | --- | --- |
-| 1 | [№51](https://github.com/xliberty2008x/blood-engine/issues/51), [№74](https://github.com/xliberty2008x/blood-engine/issues/74), [№96](https://github.com/xliberty2008x/blood-engine/issues/96), [№52](https://github.com/xliberty2008x/blood-engine/issues/52) | Застосунок для iOS і Android, сцена «порожній ліс» |
-| 2 | [№197](https://github.com/xliberty2008x/blood-engine/issues/197), [№44](https://github.com/xliberty2008x/blood-engine/issues/44) | `scene.json` у `live/`, крок світу і стан, матеріали з текстурами наживо, заміна даних без перезапуску, перевірка лише зачепленого |
-| 3 | [№76](https://github.com/xliberty2008x/blood-engine/issues/76), [№26](https://github.com/xliberty2008x/blood-engine/issues/26), [№33](https://github.com/xliberty2008x/blood-engine/issues/33), [№25](https://github.com/xliberty2008x/blood-engine/issues/25), [№10](https://github.com/xliberty2008x/blood-engine/issues/10) | Дотики, камера гравця, живий звук, збереження, шкіра й волосся людини |
-| 4 | [№55](https://github.com/xliberty2008x/blood-engine/issues/55), [№50](https://github.com/xliberty2008x/blood-engine/issues/50), [№42](https://github.com/xliberty2008x/blood-engine/issues/42) | Клітинки й довантаження, рельєф, сонце й тіні від сіток, пошук шляху, поведінка, інтерфейс |
-| 5 | [№54](https://github.com/xliberty2008x/blood-engine/issues/54) | Застосунок для комп’ютера, переходи між рухами, обличчя за голосом, напарники, бій і тактична пауза, поставлені сцени, розмови й завдання, збільшення кадру |
+| 1 | [№25](https://github.com/xliberty2008x/blood-engine/issues/25), [№26](https://github.com/xliberty2008x/blood-engine/issues/26), [№33](https://github.com/xliberty2008x/blood-engine/issues/33), [№31](https://github.com/xliberty2008x/blood-engine/issues/31), [№17](https://github.com/xliberty2008x/blood-engine/issues/17), [№161](https://github.com/xliberty2008x/blood-engine/issues/161), [№167](https://github.com/xliberty2008x/blood-engine/issues/167) | Лапи на нерівній опорі, тіло з параметрів однією командою |
+| 2 | [№76](https://github.com/xliberty2008x/blood-engine/issues/76), [№50](https://github.com/xliberty2008x/blood-engine/issues/50), [№51](https://github.com/xliberty2008x/blood-engine/issues/51), [№44](https://github.com/xliberty2008x/blood-engine/issues/44) | `scene.json` у `live/`, текстури й тіні від сіток наживо, крок світу і стан, сітки в `reference/`, заміна даних без перезапуску |
+| 3 | [№10](https://github.com/xliberty2008x/blood-engine/issues/10), [№42](https://github.com/xliberty2008x/blood-engine/issues/42), [№197](https://github.com/xliberty2008x/blood-engine/issues/197) | Застосунок для iOS і Android, дотики, камера гравця, живий звук, збереження, просте меню |
+| 4 | [№52](https://github.com/xliberty2008x/blood-engine/issues/52), [№55](https://github.com/xliberty2008x/blood-engine/issues/55), [№56](https://github.com/xliberty2008x/blood-engine/issues/56), [№57](https://github.com/xliberty2008x/blood-engine/issues/57) | Спершу проба: 10 000 дерев на телефоні. Далі клітинки й довантаження, рельєф, сонце, пошук шляху, поведінка ворогів |
+| 5 | [№54](https://github.com/xliberty2008x/blood-engine/issues/54) | Людина зблизька, переходи між рухами, обличчя за голосом, напарники, бій і тактична пауза, сцени, розмови, збільшення кадру |
 | 6 | | Конвеєр контенту, переклади, магазини, звіти про збої |
 
 Задачі з правого стовпця створюємо, коли до етапу дійшла черга. Усі вони йдуть за [правилами живого світу](../architecture/world.md).
@@ -42,11 +46,10 @@
 
 ## Що йде поруч
 
-- **Відхід від Bloodshot**, [епік №38](https://github.com/xliberty2008x/blood-engine/issues/38). Живий показ від нього не залежить, тож етапів це не тримає.
-- **Якість зблизька:** ворс, тканина, волокна, вода. Беремо те, чого потребує сцена поточного етапу.
+- **Відхід від Bloodshot**, [епік №38](https://github.com/xliberty2008x/blood-engine/issues/38). Ролик етапу 1 ще рахує він, а живий показ з етапу 2 вже повністю наш.
 - **Roblox:** звірка зі справжньою Studio, [№12](https://github.com/xliberty2008x/blood-engine/issues/12), [№14](https://github.com/xliberty2008x/blood-engine/issues/14), [№16](https://github.com/xliberty2008x/blood-engine/issues/16).
 
-Строків не призначено. Порядок етапів може змінити вимір на етапі 1.
+Строків не призначено. Порядок етапів може змінити вимір на телефоні в етапі 2.
 
 ## Чого немає в цих етапах
 
