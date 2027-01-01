@@ -1,0 +1,5 @@
+Package {
+    name: "sectionfan"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["sectionfan_*"] }
+}
