@@ -250,21 +250,24 @@ test "fur: points that nobody would miss are not drawn, and the hair covers as m
     let x = p.strands(b.points, b.normals, 0, p.count())?
     let all = tubes(x, p.knots, [], [], 0, p.count()).hair.len()
     let before = all + 1
-    for fine in [0.0001f64, 0.0003, 0.001, 0.1] {
+    for fine in [0.000013f64, 0.0001, 0.0003, 0.001, 0.1] {
         let t = tubes(x, p.knots, [], Vec.filled(p.count(), fine.to_f32()), 0, p.count())
         assert t.hair.len() < before
         before = t.hair.len()
+        // Its radius is less than three times `fine`: a band.
+        let edges = if fine > 0.00002 { 2u64 } else { 3u64 }
         let at = 0u64
         for h in 0..p.count() {
-            // The middle of each ring and how wide it is there. The tip is a ring of two without width.
+            // The middle of each ring and how wide it is there. The tip is a ring with one point less and no width.
             let (line, wide): (Vec<contact.V>, Vec<f64>) = ([], [])
             let end = at
             while end < t.hair.len() && t.hair[end].to_u64() == h { end += 1 }
-            while at + 2 < end {
-                let middle = spot(t.points, at).add(spot(t.points, at + 1)).add(spot(t.points, at + 2)).mul(1.0 / 3.0)
+            while at + edges <= end {
+                let middle = contact.vec(0.0, 0.0, 0.0)
+                for k in 0..edges { middle = middle.add(spot(t.points, at + k).mul(1.0 / edges.to_f64())) }
                 line.push(middle)
-                wide.push(spot(t.points, at).sub(middle).long())
-                at += 3
+                wide.push(spot(t.points, at).sub(middle).long() / if edges == 2 { 0.5 * BAND } else { 1.0 })
+                at += edges
             }
             line.push(spot(t.points, at))
             wide.push(0.0)
@@ -285,8 +288,40 @@ test "fur: points that nobody would miss are not drawn, and the hair covers as m
             }
         }
     }
-    // From very far away a hair is one cone.
-    assert before == 5 * p.count() && all > 6 * before
+    // From very far away a hair is one triangle.
+    assert before == 3 * p.count() && all > 10 * before
+}
+
+/// The area of all faces as they look from far away along `way`, as if none was behind another.
+priv fn shadow(t: Tubes, way: contact.V) -> f64 {
+    let sum = 0.0f64
+    for f in 0..t.faces.len() / 3 {
+        let (a, b, c) = (spot(t.points, t.faces[3 * f].to_u64()), spot(t.points, t.faces[3 * f + 1].to_u64()), spot(t.points, t.faces[3 * f + 2].to_u64()))
+        sum += 0.5 * std.f64.abs(b.sub(a).cross(c.sub(a)).dot(way))
+    }
+    sum
+}
+
+test "fur: a hair too thin to show its sides is a band that covers as much from everywhere" {
+    let b = plate(0.1, 2)
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { length: 0.01, density: 2000000.0, lift: 0.7, curl: 0.0003, waves: 2.0, layers: [Layer { thick: 0.00006, ..EVEN }] })?
+    let x = p.strands(b.points, b.normals, 0, p.count())?
+    // A radius of 0.03 mm is three times 0.01.
+    let (body, band) = (tubes(x, p.knots, [], Vec.filled(p.count(), 0.0000099f32), 0, p.count()), tubes(x, p.knots, [], Vec.filled(p.count(), 0.0000101f32), 0, p.count()))
+    assert band.faces.len() < body.faces.len() * 35 / 100 && band.hair.len() < body.hair.len() * 70 / 100
+    // Half of a body's faces are on its far side.
+    for way in [contact.vec(0.0, 1.0, 0.0), contact.vec(1.0, 0.0, 0.0), contact.vec(0.0, 0.0, 1.0), contact.vec(0.6, 0.0, 0.8)] { assert std.f64.abs(2.0 * shadow(band, way) / shadow(body, way) - 1.0) < 0.01 }
+    for f in 0..band.faces.len() / 3 {
+        let q: [u64; 3] = [band.faces[3 * f].to_u64(), band.faces[3 * f + 1].to_u64(), band.faces[3 * f + 2].to_u64()]
+        let (a, c, d) = (spot(band.points, q[0]), spot(band.points, q[1]), spot(band.points, q[2]))
+        let (l, m, n) = (spot(band.normals, q[0]), spot(band.normals, q[1]), spot(band.normals, q[2]))
+        // For the light it is one side of such a body: its edges look a third of the way around from each other.
+        let face = c.sub(a).cross(d.sub(a)).unit()
+        for z in [l, m, n] { assert std.f64.abs(z.long() - 1.0) < 0.00001 && std.f64.abs(z.dot(face) - 0.5) < 0.1 }
+        // Two corners are at the same place along the hair, one on each edge, and two on the same edge.
+        let (u, v) = ([band.uvs[2 * q[0]], band.uvs[2 * q[1]], band.uvs[2 * q[2]]], [band.uvs[2 * q[0] + 1], band.uvs[2 * q[1] + 1], band.uvs[2 * q[2] + 1]])
+        assert if v[0] == v[1] { std.f64.abs(l.dot(m) + 0.5) < 0.00001 && u[0] != u[1] && (u[2] == u[0] || u[2] == u[1]) } else { v[0] == v[2] && std.f64.abs(l.dot(n) + 0.5) < 0.00001 && u[0] != u[2] && u[1] == u[2] }
+    }
 }
 
 test "fur: each kind of hair gets its share" {
