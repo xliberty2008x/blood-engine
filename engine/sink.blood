@@ -1,0 +1,184 @@
+/// How deep things sink into snow. First they come to rest on it as if it bore everything, which decides how
+/// they lie. Then the snow gives way under them: each column of it is pressed together and stays so, and a
+/// thing goes down and leans over until the columns under it carry its weight and no side of it carries too
+/// much. The walls of the hole hold it, so it does not fall over on its way down.
+namespace engine
+
+/// Columns under one thing at most, and their least width in metres.
+const COLUMNS: f64 = 90000.0
+const COLUMN: f64 = 0.003
+/// From this share of its depth on, snow is as good as ground.
+const FIRM: f64 = 0.97
+const WEIGHT: f64 = 9.80665
+/// Two things closer than this touch each other.
+const TOUCH: f64 = 0.005
+
+/// A column: how far it is from the middle of the thing, and how deep the thing is in it.
+@derive(Copy)
+priv struct Column { x: f64, z: f64, deep: f64 }
+
+/// The pressure of snow that is pressed down by `d`, how fast it grows, and the work that took, per area.
+fn SnowDoc.bears(s: SnowDoc, d: f64) -> (f64, f64, f64) {
+    if !(d > 0.0) { return (0.0, 0.0, 0.0) }
+    let (half, a) = (s.half_kpa * 1000.0, std.num.min(d / s.depth, FIRM))
+    let (p, rate) = (half * a / (1.0 - a), half / (s.depth * (1.0 - a) * (1.0 - a)))
+    let (work, over) = (half * s.depth * (-a - std.f64.ln(1.0 - a)), d - a * s.depth)
+    (p + rate * over, rate, work + p * over + 0.5 * rate * over * over)
+}
+
+/// Down by q.0, and by q.1 and q.2 more for each metre along x and z.
+priv fn SnowDoc.work(s: SnowDoc, all: [Column], area: f64, load: f64, q: (f64, f64, f64)) -> f64 {
+    let sum = -load * q.0
+    for c in all { sum += area * s.bears(c.deep + q.0 + q.1 * c.x + q.2 * c.z).2 }
+    sum
+}
+
+/// Where the weight is carried: the lowest point of a sum that has only one.
+priv fn SnowDoc.carry(s: SnowDoc, all: [Column], area: f64, load: f64, wide: f64) -> (f64, f64, f64) {
+    // It begins where it touches.
+    let first = -1.0e30f64
+    for c in all { first = std.num.max(first, c.deep) }
+    let q = (std.num.max(0.0, 0.01 * s.depth - first), 0.0f64, 0.0f64)
+    let least = s.work(all, area, load, q)
+    for _ in 0..60 {
+        let (f, a, b) = (load, 0.0f64, 0.0f64)
+        // A little of its own firmness, so that a thing on one point has an answer too.
+        let soft = 0.001 * load / s.depth
+        let (ff, fa, fb, aa, ab, bb) = (soft, 0.0f64, 0.0f64, soft * wide * wide, 0.0f64, soft * wide * wide)
+        for c in all {
+            let (p, rate, _) = s.bears(c.deep + q.0 + q.1 * c.x + q.2 * c.z)
+            let (p, k) = (p * area, rate * area)
+            f -= p; a -= p * c.x; b -= p * c.z
+            ff += k; fa += k * c.x; fb += k * c.z
+            aa += k * c.x * c.x; ab += k * c.x * c.z; bb += k * c.z * c.z
+        }
+        let (m0, m1, m2) = (aa * bb - ab * ab, fb * ab - fa * bb, fa * ab - fb * aa)
+        let det = ff * m0 + fa * m1 + fb * m2
+        if !(std.f64.abs(det) > 0.0) { break }
+        let step = ((m0 * f + m1 * a + m2 * b) / det, (m1 * f + (ff * bb - fb * fb) * a + (fa * fb - ff * ab) * b) / det, (m2 * f + (fa * fb - ff * ab) * a + (ff * aa - fa * fa) * b) / det)
+        let share = 1.0f64
+        let better = false
+        for _ in 0..30 {
+            let next = (q.0 + share * step.0, q.1 + share * step.1, q.2 + share * step.2)
+            let now = s.work(all, area, load, next)
+            if now < least { q = next; least = now; better = true; break }
+            share *= 0.5
+        }
+        if !better || share * (std.f64.abs(step.0) + wide * (std.f64.abs(step.1) + std.f64.abs(step.2))) < 0.000001 { break }
+    }
+    q
+}
+
+/// Turn by a small way around a point, and go down.
+priv fn leant(p: contact.Place, mid: contact.V, q: (f64, f64, f64)) -> contact.Place {
+    let way = contact.vec(q.2, 0.0, -q.1)
+    contact.Place { x: about(way, p.x), y: about(way, p.y), z: about(way, p.z), at: about(way, p.at.sub(mid)).add(mid).add(contact.vec(0.0, -q.0, 0.0)) }
+}
+/// Turn around an axis, by its length in radians.
+priv fn about(way: contact.V, v: contact.V) -> contact.V {
+    let angle = way.long()
+    if angle < 0.0000000001 { return v }
+    let k = way.mul(1.0 / angle)
+    v.mul(std.f64.cos(angle)).add(k.cross(v).mul(std.f64.sin(angle))).add(k.mul(k.dot(v) * (1.0 - std.f64.cos(angle))))
+}
+
+/// The middle of the weight of a thing as it was modelled. What has holes has it in the middle of its skin.
+priv fn World.heart(w: World, l: Lump) -> contact.V {
+    let (lo, hi) = w.box(l, contact.Place {})
+    let from = lo.add(hi).mul(0.5)
+    let (inside, skin, volume, area) = (contact.vec(0.0, 0.0, 0.0), contact.vec(0.0, 0.0, 0.0), 0.0f64, 0.0f64)
+    for k in l.parts {
+        if !w.solid_part(k) { continue }
+        let m = w.parts[k].mesh
+        for t in 0..m.indices.len() / 3 {
+            let (a, b, c) = (solid(m.positions[m.indices[3 * t].to_u64()]).sub(from), solid(m.positions[m.indices[3 * t + 1].to_u64()]).sub(from), solid(m.positions[m.indices[3 * t + 2].to_u64()]).sub(from))
+            let sum = a.add(b).add(c)
+            let v = a.dot(b.cross(c)) / 6.0
+            let s = 0.5 * b.sub(a).cross(c.sub(a)).long()
+            inside = inside.add(sum.mul(0.25 * v)); volume += v
+            skin = skin.add(sum.mul(s / 3.0)); area += s
+        }
+    }
+    let mid = inside.mul(1.0 / (if volume == 0.0 { 1.0 } else { volume })).add(from)
+    if std.f64.abs(volume) > 0.000001 && mid.x > lo.x && mid.y > lo.y && mid.z > lo.z && mid.x < hi.x && mid.y < hi.y && mid.z < hi.z { return mid }
+    if area > 0.0 { from.add(skin.mul(1.0 / area)) } else { from }
+}
+
+/// Let the things of a group that lie on snow sink into it, with all that they carry. `masses` are in kg, and 0
+/// for what stays.
+fn World.sink(w: World, d: SceneDoc, lumps: [Lump], group: [u64], masses: [f64], mut laid: [Settled]) {
+    for s in d.snow {
+        let level = s.level()
+        let boxes: Vec<(contact.V, contact.V)> = Vec.from_fn(group.len(), |k| w.box(lumps[group[k]], laid[k].place))
+        let lies: Vec<bool> = Vec.from_fn(group.len(), |k| masses[k] > 0.0 && s.under(boxes[k]).is_some() && std.f64.abs(boxes[k].0.y - level) < TOUCH)
+        // What does not reach the snow itself goes down with what carries it.
+        let team: Vec<u64> = Vec.from_fn(group.len(), |k| k)
+        for _ in 0..group.len() {
+            for k in 0..group.len() {
+                if masses[k] == 0.0 || lies[k] { continue }
+                for j in 0..group.len() {
+                    if j == k || masses[j] == 0.0 || boxes[j].0.y >= boxes[k].0.y || !meet(boxes[k], (boxes[j].0.sub(contact.vec(TOUCH, TOUCH, TOUCH)), boxes[j].1.add(contact.vec(TOUCH, TOUCH, TOUCH)))) { continue }
+                    let to = std.num.min(team[j], team[k])
+                    team[j] = to
+                    team[k] = to
+                }
+            }
+        }
+        for g in 0..group.len() {
+            let (mass, mid, held) = (0.0f64, contact.vec(0.0, 0.0, 0.0), false)
+            for k in 0..group.len() {
+                if team[k] != g || masses[k] == 0.0 { continue }
+                mass += masses[k]
+                mid = mid.add(laid[k].place.put(w.heart(lumps[group[k]])).mul(masses[k]))
+                if lies[k] { held = true }
+            }
+            if !held || !(mass > 0.0) { continue }
+            // It leans around its foot. Its weight goes aside a little then, and the walls of the hole bear that.
+            mid = contact.vec(mid.x / mass, level, mid.z / mass)
+            let deepest = 0.0f64
+            // A lean turns the soles a little, so it is looked at again from there.
+            for _ in 0..3 {
+                let (all, area, wide) = w.columns(s, lumps, group, team, g, masses, laid, mid)
+                if all.len() == 0 { break }
+                let q = s.carry(all, area, mass * WEIGHT, wide)
+                deepest = 0.0
+                for c in all { deepest = std.num.max(deepest, c.deep + q.0 + q.1 * c.x + q.2 * c.z) }
+                for k in 0..group.len() { if team[k] == g && masses[k] > 0.0 { laid[k].place = leant(laid[k].place, mid, q) } }
+                mid = mid.add(contact.vec(0.0, -q.0, 0.0))
+            }
+            for k in 0..group.len() { if team[k] == g && lies[k] { laid[k].deep = deepest } }
+        }
+    }
+}
+
+/// The columns of snow under a team, the area of each, and how wide the whole is.
+priv fn World.columns(w: World, s: SnowDoc, lumps: [Lump], group: [u64], team: [u64], g: u64, masses: [f64], laid: [Settled], mid: contact.V) -> (Vec<Column>, f64, f64) {
+    let (x0, z0, x1, z1) = (1.0e30f64, 1.0e30f64, -1.0e30f64, -1.0e30f64)
+    for k in 0..group.len() {
+        if team[k] != g || masses[k] == 0.0 { continue }
+        let (lo, hi) = w.box(lumps[group[k]], laid[k].place)
+        x0 = std.num.min(x0, lo.x); z0 = std.num.min(z0, lo.z); x1 = std.num.max(x1, hi.x); z1 = std.num.max(z1, hi.z)
+    }
+    let step = std.num.max(COLUMN, std.f64.sqrt((x1 - x0) * (z1 - z0) / COLUMNS))
+    let (wide, long) = (std.f64.ceil((x1 - x0) / step).to_u64() + 2, std.f64.ceil((z1 - z0) / step).to_u64() + 2)
+    // As much outside on one side as on the other, so that a straight sole stays straight.
+    let from = (0.5 * (x0 + x1 - step * (wide - 1).to_f64()), 0.5 * (z0 + z1 - step * (long - 1).to_f64()))
+    let low: Vec<f32> = Vec.filled(wide * long, UNTOUCHED)
+    for k in 0..group.len() {
+        if team[k] != g || masses[k] == 0.0 { continue }
+        for p in lumps[group[k]].parts {
+            if !w.solid_part(p) { continue }
+            let m = w.parts[p].mesh
+            let at: Vec<bloodshot.V3> = Vec.from_fn(m.positions.len(), |i| { let v = laid[k].place.put(solid(m.positions[i])); bloodshot.v3(v.x.to_f32(), v.y.to_f32(), v.z.to_f32()) })
+            underside(mut low, wide, long, from, step, at, m.indices, (s.level() + 0.001).to_f32(), 0.0, -1.0e9)
+        }
+    }
+    let all: Vec<Column> = []
+    for n in 0..low.len() {
+        if low[n] >= UNTOUCHED { continue }
+        let (x, z) = (from.0 + step * (n % wide).to_f64(), from.1 + step * (n / wide).to_f64())
+        if s.under((contact.vec(x - 0.01, 0.0, z - 0.01), contact.vec(x + 0.01, 0.0, z + 0.01))).is_none() { continue }
+        all.push(Column { x: x - mid.x, z: z - mid.z, deep: s.y + s.rise(x, z, 1.0) - low[n].to_f64() })
+    }
+    (all, step * step, 0.5 * std.num.max(0.01, std.num.max(x1 - x0, z1 - z0)))
+}

@@ -69,6 +69,13 @@ fn SceneDoc.check_bodies(d: SceneDoc, mut r: Report) {
     }
 }
 
+/// The first row that describes a part.
+fn SceneDoc.body_of(d: SceneDoc, id: str) -> Option<u64> {
+    let cut = id.find("#") ?? id.len()
+    for i in 0..d.bodies.len() { if glob(d.bodies[i].node, id) || glob(d.bodies[i].node, id[0..cut]) { return .Some(i) } }
+    .None
+}
+
 /// The things that `bodies` names. A name that a file repeats gets a number behind it, and still matches.
 fn World.lumps(w: World, d: SceneDoc, mut r: Report) -> Vec<Lump> {
     let out: Vec<Lump> = []
@@ -105,10 +112,10 @@ priv fn World.rough(w: World, d: SceneDoc, k: u64) -> f64 {
 }
 
 /// Does a part have a surface that something can touch?
-priv fn World.solid_part(w: World, k: u64) -> bool { !w.looks[w.parts[k].look].bare && w.parts[k].mesh.indices.len() > 0 }
+fn World.solid_part(w: World, k: u64) -> bool { !w.looks[w.parts[k].look].bare && w.parts[k].mesh.indices.len() > 0 }
 
 /// The box around a thing as it was modelled, or as it lies now.
-priv fn World.box(w: World, l: Lump, place: contact.Place) -> (contact.V, contact.V) {
+fn World.box(w: World, l: Lump, place: contact.Place) -> (contact.V, contact.V) {
     let (lo, hi) = (contact.vec(1.0e30, 1.0e30, 1.0e30), contact.vec(-1.0e30, -1.0e30, -1.0e30))
     for k in l.parts {
         if !w.solid_part(k) { continue }
@@ -185,6 +192,10 @@ priv fn World.ground(w: World, d: SceneDoc, lumps: [Lump], room: (contact.V, con
         for q in corners { out[at].corners.push(q) }
         for t in which { out[at].outside.push(if k < known.len() && t.to_u64() < known[k].len() { known[k][t.to_u64()] } else { 0.0f32 }) }
     }
+    for s in d.snow {
+        let .Some((corners, outside)) = s.block(room) else { continue }
+        out.push(Ground { rough: 0.5, closed: true, corners, outside })
+    }
     out
 }
 
@@ -250,6 +261,8 @@ priv fn World.imprint(w: World, d: SceneDoc, lumps: [Lump], group: [u64], side: 
         hash.update(std.bytes.of_str(" ${g.rough} ${g.corners.len()} "))
         hash.update(data)
     }
+    let room = w.beside_group(d, lumps, group, side)
+    for s in d.snow { if s.under(room).is_some() { hash.update(std.bytes.of_str(" snow ${s.y} ${s.depth} ${s.half_kpa} ${s.swell} ${s.seed} ${std.json.encode(s.at)} ${std.json.encode(s.size)} ${s.far}")) } }
     hex_lower(hash.finish())
 }
 
@@ -258,18 +271,27 @@ priv fn World.tumble(w: World, d: SceneDoc, lumps: [Lump], group: [u64], side: f
     let room = w.beside_group(d, lumps, group, side)
     // Near the origin numbers are finer.
     let mid = contact.vec(0.5 * (room.0.x + room.1.x), room.1.y, 0.5 * (room.0.z + room.1.z))
-    let things: Vec<bodies.Thing> = []
+    // What was modelled standing on the ground stands in the snow. It comes to rest on it and then sinks in.
+    let lift = 0.0f64
     for i in group {
+        if !d.bodies[lumps[i].row].moves() { continue }
+        let b = w.box(lumps[i], contact.Place {})
+        for s in d.snow { if s.under(b).is_some() && b.0.y < s.level() && b.0.y > s.y - 0.1 { lift = std.num.max(lift, s.level() + 0.001 - b.0.y) } }
+    }
+    let (things, masses): (Vec<bodies.Thing>, Vec<f64>) = ([], [])
+    for i in group {
+        let up = if d.bodies[lumps[i].row].moves() { lift } else { 0.0 }
         let b = d.bodies[lumps[i].row]
         let (positions, indices): (Vec<f32>, Vec<u32>) = ([], [])
         for k in lumps[i].parts {
             if !w.solid_part(k) { continue }
             let first = (positions.len() / 3).to_u32()
-            for v in w.parts[k].mesh.positions { let p = solid(v).sub(mid); positions.push(p.x.to_f32()); positions.push(p.y.to_f32()); positions.push(p.z.to_f32()) }
+            for v in w.parts[k].mesh.positions { let p = solid(v).sub(mid); positions.push(p.x.to_f32()); positions.push((p.y + up).to_f32()); positions.push(p.z.to_f32()) }
             for q in w.parts[k].mesh.indices { indices.push(first + q) }
         }
         let mass = b.mass_kg ?? (if b.density is .Some(x) { x * (bodies.room(positions, indices) catch { _ => (0.0f64, false) }).0 } else { 0.0 })
         let soft: Option<bodies.Layer> = if b.kind == "soft" { .Some(bodies.Layer { depth: b.depth_mm * 0.001, half: b.half_kpa * 1000.0, spread: b.spread_mm * 0.001 }) } else { .None }
+        masses.push(if b.moves() { mass } else { 0.0 })
         things.push(bodies.Thing { positions, indices, mass, friction: b.friction, soft })
     }
     for g in w.ground(d, lumps, room, known) {
@@ -285,6 +307,7 @@ priv fn World.tumble(w: World, d: SceneDoc, lumps: [Lump], group: [u64], side: f
         // The same place in the frame of the world.
         let place = t.place
         place.at = place.at.add(mid).sub(place.turn(mid))
+        if d.bodies[lumps[group[k]].row].moves() { place.at = place.at.add(place.turn(contact.vec(0.0, lift, 0.0))) }
         let jammed: Vec<str> = []
         for (a, b) in rest.jammed {
             let other = if a == k { b } else if b == k { a } else { continue }
@@ -293,6 +316,7 @@ priv fn World.tumble(w: World, d: SceneDoc, lumps: [Lump], group: [u64], side: f
         let dents: Vec<Dent> = if t.skin is .Some(s) { w.dents(lumps[group[k]], s, mid) } else { [] }
         out.push(Settled { id: names[k].clone(), hash: "", with: names.clone(), side, place, drift: t.drift, deep: t.deep, jammed, dents })
     }
+    w.sink(d, lumps, group, masses, mut out)
     out
 }
 
@@ -614,7 +638,7 @@ fn World.judge_things(w: World, d: SceneDoc, lumps: [Lump], laid: [Option<Settle
         let b = d.bodies[l.row]
         if b.density.is_some() && !w.closed(l) { r.warn("open_shape", at, "${l.id} has holes, so its density gives the mass of a shell 2 mm thick; give mass_kg") }
         let .Some(t) = laid[i] else { continue }
-        if b.kind == "soft" { r.note("${l.id}.sunk_mm", t.deep * 1000.0) }
+        if b.kind == "soft" || t.deep > 0.0 { r.note("${l.id}.sunk_mm", t.deep * 1000.0) }
         if !b.moves() { continue }
         let (lo, hi) = w.box(l, contact.Place {})
         let mid = lo.add(hi).mul(0.5)

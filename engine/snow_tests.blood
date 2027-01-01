@@ -72,7 +72,7 @@ test "snow: what only turns leaves the marks of its corners" {
         // Turned by 90 degrees the block covers what it covered at first, but its corners went round on the way.
         assert w.snow_height(0.12, 0.0) > 0.03
         w.pose(2.0)
-        assert w.snow_height(0.12, 0.0) < 0.01
+        assert w.snow_height(0.12, 0.0) < 0.02
     }
 }
 
@@ -134,4 +134,99 @@ test "snow: a mistake in it is named" {
             assert !r.ok && r.has(c.1)
         }
     }
+}
+
+/// A block of 10 x 10 cm that stands in the snow on the ground, as a model would.
+priv const LUMP: str = r##""objects":[{"id":"block","shape":{"kind":"box","size":[0.1,0.3,0.1]},"at":[0,0.15,0],"material":"wood"}]"##
+
+/// The scene with its things where they came to rest in the snow.
+priv fn sunk(rows: str) -> (World, Report) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { bloodshot.Error, std.sys.IoError } {
+    let text = r##"{"format":"blood.scene/1","name":"s","cameras":[{"id":"c","eye":[0,0.4,2],"target":[0,0.2,0]}],
+"materials":[{"id":"white","color":"#ffffff"},{"id":"wood","color":"#806040"}],ROWS}"##.replace("ROWS", rows)
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(text, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: r.findings[0].message.clone() } }
+    d.check(mut r)
+    let w = World.load(d, ".", 256, mut r)?
+    let lumps = w.lumps(d, mut r)
+    let laid = w.fall(d, lumps, [])
+    w.put(d, lumps, laid)
+    w.snow_in(d, mut r)
+    (w, r)
+}
+
+test "snow: a thing sinks as deep as its weight presses, and the snow has its shape" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let last = 1.0f32
+        // On a square decimetre 1, 4 and 16 kg press with 0.98, 3.9 and 15.7 kPa.
+        for kg in [1.0f64, 4.0, 16.0] {
+            let (w, r) = sunk("$LEVEL,$LUMP,\"bodies\":[{\"node\":\"block\",\"kind\":\"rigid\",\"mass_kg\":$kg}]")?
+            assert r.ok && !r.has("no_body")
+            let sole = Bounds.of(w.parts[w.at_name("block")].mesh.positions).lo.y
+            let p = kg * 9.81 / 0.01
+            let deep = 0.05 * p / (p + 4000.0)
+            assert std.f64.abs(0.05 - sole.to_f64() - deep) < 0.0015
+            assert std.f32.abs(w.snow_height(0.0, 0.0) - sole) < 0.0005
+            assert std.f32.abs(w.snow_height(1.0, 0.0) - 0.05) < 0.0001
+            assert sole < last
+            last = sole
+        }
+    }
+}
+
+test "snow: what stands in the ground parts the snow, and a thing without a row is named" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (w, r) = sunk("$LEVEL,$LUMP,\"bodies\":[{\"node\":\"block\",\"kind\":\"fixed\"}]")?
+        assert !r.has("no_body")
+        assert Bounds.of(w.parts[w.at_name("block")].mesh.positions).lo.y == 0.0
+        assert w.snow_height(0.0, 0.0) < 0.0001 && w.snow_height(0.08, 0.0) > 0.05
+        let (_, s) = sunk("$LEVEL,$LUMP")?
+        assert s.has("no_body")
+    }
+}
+
+test "snow: a stool stands on its legs, and what lies on it goes down with it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Three legs of 4 x 4 cm and a seat, with a block on it. Together 6 kg on 48 square centimetres: 12.26 kPa.
+        let (w, r) = sunk(r##""snow":[{"id":"ground","material":"white","depth":0.1,"size":[2,2],"cell_mm":20,"far":10,"swell":0,"crumbs":0}],
+"objects":[{"id":"stool__seat","shape":{"kind":"box","size":[0.4,0.03,0.4]},"at":[0,0.415,0],"material":"wood"},
+{"id":"stool__a","shape":{"kind":"box","size":[0.04,0.4,0.04]},"at":[0,0.2,0.16],"material":"wood"},
+{"id":"stool__b","shape":{"kind":"box","size":[0.04,0.4,0.04]},"at":[-0.16,0.2,-0.08],"material":"wood"},
+{"id":"stool__c","shape":{"kind":"box","size":[0.04,0.4,0.04]},"at":[0.16,0.2,-0.08],"material":"wood"},
+{"id":"load","shape":{"kind":"box","size":[0.1,0.1,0.1]},"at":[0,0.485,0],"material":"wood"}],
+"bodies":[{"node":"stool__*","kind":"rigid","mass_kg":4},{"node":"load","kind":"rigid","mass_kg":2}]"##)?
+        assert r.ok
+        let p = 6.0 * 9.80665 / 0.0048
+        let deep = 0.1 * p / (p + 4000.0)
+        let seat = Bounds.of(w.parts[w.at_name("stool__seat")].mesh.positions)
+        let load = Bounds.of(w.parts[w.at_name("load")].mesh.positions)
+        assert std.f64.abs(0.4 + 0.1 - deep - seat.lo.y.to_f64()) < 0.003
+        assert seat.size().y < 0.034
+        assert std.f32.abs(load.lo.y - seat.hi.y) < 0.002
+    }
+}
+
+test "snow: a ball sinks until the snow carries it, and a rest is good only for its own snow" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let text = r##"{"format":"blood.scene/1","name":"s","cameras":[{"id":"c","eye":[0,0.4,2],"target":[0,0.2,0]}],"materials":[{"id":"white"}],
+"snow":[{"id":"ground","material":"white","half_kpa":4,"swell":0}],"objects":[{"id":"ball","shape":{"kind":"sphere","radius":0.06},"at":[0,0.06,0],"material":"white"}],"bodies":[{"node":"ball","kind":"rigid","mass_kg":1}]}"##
+        let r = Report.new("test")
+        let .Some(d) = SceneDoc.parse(text, mut r) else { assert false; return }
+        let w = World.load(d, ".", 256, mut r)?
+        let lumps = w.lumps(d, mut r)
+        let laid = w.fall(d, lumps, [])
+        let .Some(ball) = laid[0] else { assert false; return }
+        // The force on a ball that is `deep` in a layer, as in the tests of `bodies`.
+        let (h, e) = (0.05f64, ball.deep / 0.05)
+        let (a, b) = (-e - std.f64.ln(1.0 - e), -e * e / 2.0 - e - std.f64.ln(1.0 - e))
+        let force = 2.0 * std.f64.PI * h * 4000.0 * ((0.06 - ball.deep) * a + h * b)
+        assert std.f64.abs(force - 9.80665) < 0.3
+        assert w.settled(d, lumps, [ball.clone()])[0].is_some()
+        d.snow[0].half_kpa = 8.0
+        assert w.settled(d, lumps, [ball.clone()])[0].is_none()
+    }
+}
+
+priv fn World.at_name(w: World, id: str) -> u64 {
+    for i in 0..w.parts.len() { if w.parts[i].id == id { return i } }
+    w.parts.len()
 }

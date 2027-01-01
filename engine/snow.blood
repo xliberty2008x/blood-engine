@@ -33,6 +33,8 @@ pub struct Snow {
     pack: Vec<f32>
     /// What makes a rim uneven, from 0 to 1.
     broken: Vec<f32>
+    /// How low the things reach that stand in it all the time.
+    still: Vec<f32>
     /// The lowest that anything has reached in the first `seen` moments.
     low: Vec<f32>
     seen: u64 = 0
@@ -53,6 +55,7 @@ fn SceneDoc.check_snow(d: SceneDoc, looks: Set<str>, mut ids: Set<str>, mut r: R
         }
         check_range(mut r, "$at.y", s.y, -500.0, 500.0)
         check_range(mut r, "$at.depth", s.depth, 0.005, 1.0)
+        check_range(mut r, "$at.half_kpa", s.half_kpa, 0.1, 10000.0)
         check_range(mut r, "$at.far", s.far, 0.0, 400.0)
         check_range(mut r, "$at.swell", s.swell, 0.0, 0.5)
         check_range(mut r, "$at.crumbs", s.crumbs, 0.0, 1.0)
@@ -81,6 +84,36 @@ priv fn lines(from: f64, step: f64, count: u64, far: f64) -> (Vec<f64>, u64) {
 
 priv fn soft(x: f64) -> f64 { let t = std.num.clamp(x, 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
+/// How high the snow lies above `y` at a place where nobody has been, without its crumbs.
+fn SnowDoc.rise(s: SnowDoc, x: f64, z: f64, fine: f64) -> f64 {
+    let hills = sand.Swell { size: 1.1, height: s.swell.to_f32(), seed: s.grain() }
+    std.num.max(0.2 * s.depth, s.depth + (if fine > 0.0 && s.swell > 0.0 { fine * sand.rise(hills, x, z) } else { 0.0 }))
+}
+priv fn SnowDoc.grain(s: SnowDoc) -> u32 { (scramble(s.seed) & 1048575u64).to_u32() }
+
+/// x0, z0, x1, z1 of the snow in a box, if there is any.
+fn SnowDoc.under(s: SnowDoc, b: (contact.V, contact.V)) -> Option<[f64; 4]> {
+    let (cx, cz): (f64, f64) = if s.at.len() == 2 { (s.at[0], s.at[1]) } else { (0.0, 0.0) }
+    let (a, c) = (0.5 * s.size[0] + s.far, 0.5 * s.size[1] + s.far)
+    let r = [std.num.max(b.0.x, cx - a), std.num.max(b.0.z, cz - c), std.num.min(b.1.x, cx + a), std.num.min(b.1.z, cz + c)]
+    if r[2] - r[0] > 0.001 && r[3] - r[1] > 0.001 { .Some(r) } else { .None }
+}
+
+/// The height at which things come to rest before they sink in: over the highest hill.
+fn SnowDoc.level(s: SnowDoc) -> f64 { s.y + s.depth + s.swell }
+
+/// The snow in a room as a block that closes, for things to come to rest on: x, y, z of three corners for each
+/// triangle, and where its outside is.
+fn SnowDoc.block(s: SnowDoc, room: (contact.V, contact.V)) -> Option<(Vec<f32>, Vec<f32>)> {
+    let .Some(r) = s.under(room) else { return .None }
+    let m = bloodshot.Mesh3D {}
+    m.push_box(bloodshot.v3(r[0].to_f32(), (s.level() - 1.0).to_f32(), r[1].to_f32()), bloodshot.v3(r[2].to_f32(), s.level().to_f32(), r[3].to_f32()), 1.0)
+    let points: Vec<f32> = []
+    for v in m.positions { for q in [v.x, v.y, v.z] { points.push(q) } }
+    let outside = contact.sides(points, m.indices) catch { _ => return .None }
+    .Some((Vec.from_fn(3 * m.indices.len(), |k| points[3 * m.indices[k / 3].to_u64() + k % 3]), outside))
+}
+
 priv fn SnowDoc.lay(s: SnowDoc, part: u64) -> Snow fails { sand.Problem } {
     let step = s.cell_mm * 0.001
     let (wide, long) = (std.f64.ceil(s.size[0] / step).to_u64(), std.f64.ceil(s.size[1] / step).to_u64())
@@ -88,15 +121,13 @@ priv fn SnowDoc.lay(s: SnowDoc, part: u64) -> Snow fails { sand.Problem } {
     let from = (cx - 0.5 * step * wide.to_f64(), cz - 0.5 * step * long.to_f64())
     let (xs, a) = lines(from.0, step, wide, s.far)
     let (zs, b) = lines(from.1, step, long, s.far)
-    let seed = (scramble(s.seed) & 1048575u64).to_u32()
-    let hills = sand.Swell { size: 1.1, height: s.swell.to_f32(), seed }
+    let seed = s.grain()
     let smooth: Vec<f32> = Vec.with_capacity(xs.len() * zs.len())
     for j in 0..zs.len() { for i in 0..xs.len() {
         // Far away a square is wider than a hill, and there the snow is level.
         let (gx, gz) = (xs[std.num.min(i + 1, xs.len() - 1)] - xs[i], zs[std.num.min(j + 1, zs.len() - 1)] - zs[j])
         let fine = 1.0 - soft(std.num.max(gx, gz) / 0.5)
-        let y = s.depth + (if fine > 0.0 && s.swell > 0.0 { fine * sand.rise(hills, xs[i], zs[j]) } else { 0.0 })
-        smooth.push(FLOOR + std.num.max(y, 0.2 * s.depth).to_f32())
+        smooth.push(FLOOR + s.rise(xs[i], zs[j], fine).to_f32())
     } }
     let w = wide + 1
     let n = w * (long + 1)
@@ -128,20 +159,26 @@ priv fn SnowDoc.lay(s: SnowDoc, part: u64) -> Snow fails { sand.Problem } {
         h[k] = plain[k] + (h[k] - plain[k]) * f
         pack[k] *= f
     }
-    Snow { part, doc: s.clone(), xs, zs, skip: (a, b), wide: w, long: long + 1, from, step, smooth, base: h, pack, broken, low: Vec.filled(n, UNTOUCHED) }
+    Snow { part, doc: s.clone(), xs, zs, skip: (a, b), wide: w, long: long + 1, from, step, smooth, base: h, pack, broken, still: Vec.filled(n, UNTOUCHED), low: Vec.filled(n, UNTOUCHED) }
 }
 
 /// Press a shape into the middle: under each of its triangles the snow reaches no higher than it does.
 priv fn Snow.press(s: Snow, mut low: [f32], at: [bloodshot.V3], faces: [u32]) {
-    let top = (s.doc.y + s.doc.depth + 2.0 * s.doc.swell + s.doc.crumb_mm * 0.001).to_f32()
-    let (w, l) = (s.wide.to_i64(), s.long.to_i64())
-    let (k, lift) = (1.0 / s.step, FLOOR - s.doc.y.to_f32())
+    let top = s.doc.y + s.doc.depth + 2.0 * s.doc.swell + s.doc.crumb_mm * 0.001
+    underside(mut low, s.wide, s.long, s.from, s.step, at, faces, top.to_f32(), FLOOR - s.doc.y.to_f32(), FLOOR - BELOW)
+}
+
+/// The lowest point of a shape over each corner of a grid. What lies higher than `top` counts for nothing. Heights
+/// are kept `lift` higher, and none below `floor`.
+fn underside(mut low: [f32], wide: u64, long: u64, from: (f64, f64), step: f64, at: [bloodshot.V3], faces: [u32], top: f32, lift: f32, floor: f32) {
+    let (w, l) = (wide.to_i64(), long.to_i64())
+    let k = 1.0 / step
     for t in 0..faces.len() / 3 {
         let (a, b, c) = (at[faces[3 * t].to_u64()], at[faces[3 * t + 1].to_u64()], at[faces[3 * t + 2].to_u64()])
         if std.num.min(a.y, std.num.min(b.y, c.y)) > top { continue }
-        let (ax, az) = ((a.x.to_f64() - s.from.0) * k, (a.z.to_f64() - s.from.1) * k)
-        let (bx, bz) = ((b.x.to_f64() - s.from.0) * k, (b.z.to_f64() - s.from.1) * k)
-        let (cx, cz) = ((c.x.to_f64() - s.from.0) * k, (c.z.to_f64() - s.from.1) * k)
+        let (ax, az) = ((a.x.to_f64() - from.0) * k, (a.z.to_f64() - from.1) * k)
+        let (bx, bz) = ((b.x.to_f64() - from.0) * k, (b.z.to_f64() - from.1) * k)
+        let (cx, cz) = ((c.x.to_f64() - from.0) * k, (c.z.to_f64() - from.1) * k)
         let area = (bx - ax) * (cz - az) - (cx - ax) * (bz - az)
         if std.f64.abs(area) < 0.000000001 { continue }
         let i0 = std.num.clamp(std.f64.ceil(std.num.clamp(std.num.min(ax, std.num.min(bx, cx)), -1.0, 1000000.0)).to_i64(), 0, w)
@@ -155,7 +192,7 @@ priv fn Snow.press(s: Snow, mut low: [f32], at: [bloodshot.V3], faces: [u32]) {
             if u < -0.000001 || v < -0.000001 || u + v > 1.000001 { continue }
             let y = (a.y.to_f64() + u * (b.y - a.y).to_f64() + v * (c.y - a.y).to_f64()).to_f32() + lift
             let n = (j * w + i).to_u64()
-            low[n] = std.num.min(low[n], std.num.max(y, FLOOR - BELOW))
+            low[n] = std.num.min(low[n], std.num.max(y, floor))
         } }
     }
 }
@@ -225,29 +262,41 @@ priv fn World.trod(w: World, mut s: Snow, t: f64) -> (Vec<f32>, Vec<f32>) {
         s.low = low
         s.seen = due
     }
-    let low = s.low.clone()
-    w.press_all(s, mut low, t, false)
+    // What stands in the snow now holds its walls up. Where something has left, they slide in.
+    let here = s.still.clone()
+    w.press_all(s, mut here, t, false)
+    let low: Vec<f32> = Vec.from_fn(here.len(), |k| std.num.min(here[k], s.low[k]))
     let (h, pack) = (s.base.clone(), s.pack.clone())
     let gone: Vec<f32> = Vec.from_fn(h.len(), |k| std.num.max(0.0f32, h[k] - low[k]))
     let any = false
     for x in gone { if x > 0.0 { any = true } }
     if !any { return (h, pack) }
     let rim = gone.clone()
-    heap_up(mut rim, s.wide, std.num.max(1, (0.3 * s.doc.depth / s.step).to_u64()))
-    let most = (0.5 * s.doc.depth).to_f32()
+    heap_up(mut rim, s.wide, std.num.max(1, (0.2 * s.doc.depth / s.step).to_u64()))
+    let most = (0.6 * s.doc.depth).to_f32()
     for k in 0..h.len() {
+        let held = here[k] < h[k]
         if gone[k] > 0.0 {
-            h[k] = low[k]
             pack[k] = std.num.max(pack[k], std.num.clamp(gone[k] / (0.8 * s.doc.depth).to_f32(), 0.0, 1.0))
-        } else {
+            if !held { h[k] = low[k] }
+        }
+        if gone[k] <= 0.0 || held {
             // Four feet close together throw up no mountain between them.
-            let up = rim[k] * (0.25 + 1.1 * s.broken[k])
+            let up = rim[k] * (0.7 + 3.5 * s.broken[k])
             h[k] += up * most / (up + most)
         }
     }
     // The only thing that could be wrong here has been checked when the snow was laid.
     try { sand.settle(s.wide, s.step.to_f32(), SLOPE, 3u32, mut h)? } catch { sand.Problem { .. } => () }
     round_off(mut h, gone, s.wide, (0.0121 / s.step).to_u64())
+    // The snow reaches one square into what stands in it, so its own sides cut it off and not the squares.
+    let full = h.clone()
+    for j in 1..s.long - 1 { for i in 1..s.wide - 1 {
+        let k = j * s.wide + i
+        let inner = true
+        for n in [k - s.wide - 1, k - s.wide, k - s.wide + 1, k - 1, k, k + 1, k + s.wide - 1, k + s.wide, k + s.wide + 1] { if here[n] >= full[n] { inner = false } }
+        if inner { h[k] = here[k] }
+    } }
     (h, pack)
 }
 
@@ -278,12 +327,37 @@ priv fn Snow.sheet(s: Snow, h: [f32], pack: [f32], tint: bloodshot.V3) -> (blood
     (m, color)
 }
 
+/// Does a part end in the snow with nothing of it below? What goes on below is ground or a wall.
+priv fn Part.stands_in(p: Part, s: SnowDoc) -> bool {
+    if p.mesh.positions.len() == 0 { return false }
+    let b = Bounds.of(p.mesh.positions)
+    let (lo, hi) = (solid(b.lo), solid(b.hi))
+    s.under((lo, hi)).is_some() && lo.y > s.y - 0.01 && lo.y < s.y + s.depth && hi.y > s.y + s.depth
+}
+
 /// Lay the snow of a scene. Only a picture has it: call it before the hair grows.
 pub fn World.snow_in(mut w: World, d: SceneDoc, mut r: Report) {
     for i in 0..d.snow.len() {
         let doc = d.snow[i]
         let s = try { doc.lay(w.parts.len())? } catch { sand.Problem { code, message, .. } => { r.error(code, "snow[$i]", message); return } }
         let look = look_index(w.looks, doc.material) ?? 0
+        // Whatever `bodies` names is a thing that stands in the snow, where `settle` left it.
+        let still = std.mem.take(mut s.still)
+        for k in 0..w.parts.len() {
+            let p = w.parts[k]
+            if !(p.mover is .Nothing) || !w.solid_part(k) || p.is_curves() { continue }
+            if d.body_of(p.id).is_some() { s.press(mut still, p.mesh.positions, p.mesh.indices) } else if p.stands_in(doc) {
+                r.warn("no_body", "snow[$i]", "${p.id} stands in the snow and leaves no mark; name it in bodies: rigid with its mass_kg sinks by its weight, fixed stays where it is")
+            }
+        }
+        // A trunk stands in the ground, and the snow lies around it.
+        for g in w.groves { for q in g.stands {
+            let (x, z) = (q.place.origin.x.to_f64() - s.from.0, q.place.origin.z.to_f64() - s.from.1)
+            if x < -1.0 || z < -1.0 || x > s.step * s.wide.to_f64() + 1.0 || z > s.step * s.long.to_f64() + 1.0 { continue }
+            let wood = g.sorts[q.sort].wood.mesh
+            s.press(mut still, Vec.from_fn(wood.positions.len(), |k| q.place.point(wood.positions[k])), wood.indices)
+        } }
+        s.still = still
         w.add(Part { id: doc.id.clone(), look, color: [], metric_uv: true, mover: .Snow })
         w.snows.push(s)
     }
