@@ -47,6 +47,23 @@ fn arc(a: vec3f, b: vec3f) -> f32 {
 // Radiance of a white matte point under the lamp: irradiance divided by pi.
 fn lamp_matte(lamp: Lamp, p: vec3f, n: vec3f) -> f32 {
   if (p.y >= lamp.at.y) { return 0.0; }
+  let h = lamp.at.y - p.y;
+  let low = lamp.at.xz - lamp.half - p.xz;
+  let high = lamp.at.xz + lamp.half - p.xz;
+  let least = min(n.xz * low, n.xz * high);
+  if (n.y * h + least.x + least.y > 1e-4) {
+    // The whole lamp is above the horizon. Its sides run along X and Z, which makes the same sum short.
+    // Sides at the low and the high Z, then at the low and the high X, each with the axis it is offset along.
+    let side = vec4f(low.y, high.y, low.x, high.x);
+    let r2 = h * h + side * side;
+    let r = sqrt(r2);
+    let size = (high - low).xxyy;
+    let ends = (low * high).xxyy;
+    let weight = vec4f(-1.0, 1.0, -1.0, 1.0) * (n.y * side - n.zzxx * h) / r;
+    let y = r * size;
+    let x = r2 + ends;
+    return max(dot(weight, vec4f(turn(y.x, x.x), turn(y.y, x.y), turn(y.z, x.z), turn(y.w, x.w))), 0.0) / (2.0 * PI);
+  }
   let axes = frame_of(n);
   var sum = 0.0;
   var first = vec3f(0.0);

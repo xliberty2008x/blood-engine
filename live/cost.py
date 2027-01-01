@@ -1,6 +1,7 @@
 """What each part of the light costs: one table with sixteen balls, drawn with parts left out.
 
-python3 cost.py [frames] after ./run.sh. Times are of this machine, only their ratios travel."""
+python3 cost.py [frames] after ./run.sh. Times are of this machine, only their ratios travel.
+They are of the GPU alone where it can tell them, otherwise of the whole frame."""
 import json
 import math
 from pathlib import Path
@@ -14,7 +15,8 @@ from verify import EXE, ball, looking
 R = 0.034
 CLOTH, LACQUER, MATTE = [0, 1, 1], [0, 1.5, 0.03], [0, 1, 1]
 # Eye, target, and how many times everything is larger: the near plane stands 1 m from the eye.
-VIEWS = {"table": ((0.2, 1.4, 1.2), (0.1, 0, 0.05), 1), "balls": ((0.42, 0.2, 0.3), (0.58, 0.02, 0), 5)}
+VIEWS = {"table": ((0.2, 1.4, 1.2), (0.1, 0, 0.05), 1), "balls": ((0.42, 0.2, 0.3), (0.58, 0.02, 0), 5),
+         "above": ((0, 1.9, 0.01), (0, 0, 0), 1)}
 
 
 def table(view="table", lamp=True, shadow=True, coat=True):
@@ -61,7 +63,8 @@ def measure(scene, frames, folder, *more, exe=EXE):
     path = Path(folder) / "cost.json"
     path.write_text(json.dumps(scene))
     out = subprocess.run([exe, "--scene", path, str(frames), "hd", *more], cwd=folder, check=True, capture_output=True, text=True).stdout
-    return float(re.search(r"median_ms=([\d.]+)", out)[1])
+    whole, gpu = (float(re.search(name + r"=([-\d.]+)", out)[1]) for name in ("median_ms", "gpu_ms"))
+    return gpu if gpu > 0 else whole
 
 
 def main():

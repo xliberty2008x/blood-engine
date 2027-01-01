@@ -171,15 +171,15 @@ fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, x: vec2f) -> Cut 
   return Cut(start, to, min(1.0, abs(t.area) / ((to - start) * width)));
 }
 
-// All rays from the point to the lamp: where they pass the plane of the lamp, and one over its height.
-struct Beam { low: vec2f, high: vec2f, rise: f32 }
+// All rays from the point to the lamp: the middle and the half width of what they cover on the plane
+// of the lamp together with the point itself, and the height of that plane.
+struct Beam { middle: vec2f, reach: vec2f, h: f32 }
 
-// Whether the beam, which widens with height, meets a box somewhere between the lowest and the highest level of it.
+// Whether a box can be in the beam. Up to the top of the box the beam covers no more than there.
 fn meets(beam: Beam, c: vec3f, half: vec3f) -> bool {
-  let down = clamp((c.y - half.y) * beam.rise, 0.0, 1.0);
-  let up = clamp((c.y + half.y) * beam.rise, 0.0, 1.0);
-  return down < 1.0 && c.y + half.y > 1e-5 && all(c.xz - half.xz <= max(down * beam.high, up * beam.high))
-    && all(c.xz + half.xz >= min(down * beam.low, up * beam.low));
+  let top = c.y + half.y;
+  let up = min(top / beam.h, 1.0);
+  return top > 1e-5 && c.y - half.y < beam.h && all(abs(c.xz - up * beam.middle) <= up * beam.reach + half.xz);
 }
 
 struct Near { things: array<u32, NEAR>, gaps: array<f32, NEAR>, count: u32 }
@@ -203,12 +203,14 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   let h = lamp.at.y - p.y;
   if (h <= 0.0) { return 1.0; }
   let boxes = boxes_after(spheres);
-  let beam = Beam(lamp.at.xz - p.xz - lamp.half, lamp.at.xz - p.xz + lamp.half, 1.0 / h);
+  let low = min(lamp.at.xz - p.xz - lamp.half, vec2f(0.0));
+  let high = max(lamp.at.xz - p.xz + lamp.half, vec2f(0.0));
+  let beam = Beam(0.5 * (low + high), 0.5 * (high - low), h);
   var near = Near();
   for (var i = 0u; i < spheres; i++) {
     let ball = blockers[i];
     let c = ball.xyz - p;
-    if (dot(c, n) + 0.999 * ball.w > 0.0 && meets(beam, c, ball.www)) { keep(&near, i, length(max(abs(c) - ball.w, vec3f(0.0)))); }
+    if (meets(beam, c, ball.www) && dot(c, n) + 0.999 * ball.w > 0.0) { keep(&near, i, length(max(abs(c) - ball.w, vec3f(0.0)))); }
   }
   for (var i = spheres; i < spheres + boxes; i++) {
     let one = blockers[2u * i - spheres];
@@ -220,7 +222,7 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
       half = 0.5 * abs(two.xyz - one.xyz) + max(two.w, one.w);
       c = 0.5 * (two.xyz + one.xyz) - p;
     }
-    if (dot(c, n) + 0.999 * dot(half, abs(n)) > 0.0 && meets(beam, c, half)) { keep(&near, i, length(max(abs(c) - half, vec3f(0.0)))); }
+    if (meets(beam, c, half) && dot(c, n) + 0.999 * dot(half, abs(n)) > 0.0) { keep(&near, i, length(max(abs(c) - half, vec3f(0.0)))); }
   }
   if (near.count == 0u) { return 1.0; }
   let step = 2.0 * lamp.half.y / f32(strips);

@@ -50,6 +50,9 @@ static void device_lost(WGPUDevice const *device, WGPUDeviceLostReason reason,
         problem("device_lost", "device", "Перевірте драйвер і повторіть запуск.");
 }
 
+// Time on the GPU alone, where the device can tell it. Two marks around the pass.
+static struct { WGPUQuerySet marks; WGPUBuffer ticks, read; } gpu;
+
 static WGPUDevice open_device(void *layer, WGPUSurface *surface) {
 #ifdef __APPLE__
     const WGPUInstanceBackend backend = WGPUInstanceBackend_Metal;
@@ -79,12 +82,22 @@ static WGPUDevice open_device(void *layer, WGPUSurface *surface) {
     }
     WGPUDevice device = NULL;
     WGPUDeviceDescriptor desc = WGPU_DEVICE_DESCRIPTOR_INIT;
+    const WGPUFeatureName timing = WGPUFeatureName_TimestampQuery;
+    const bool timed = wgpuAdapterHasFeature(adapter, timing);
+    if (timed) { desc.requiredFeatureCount = 1; desc.requiredFeatures = &timing; }
     desc.uncapturedErrorCallbackInfo.callback = gpu_error;
     desc.deviceLostCallbackInfo.callback = device_lost;
     desc.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
     wgpuAdapterRequestDevice(adapter, &desc, (WGPURequestDeviceCallbackInfo){
         .mode = WGPUCallbackMode_AllowSpontaneous, .callback = device_ready, .userdata1 = &device});
     if (!device) problem("no_device", "device", "Перевірте драйвер Vulkan або Metal.");
+    if (timed) {
+        gpu.marks = wgpuDeviceCreateQuerySet(device, &(WGPUQuerySetDescriptor){.type = WGPUQueryType_Timestamp, .count = 2});
+        gpu.ticks = wgpuDeviceCreateBuffer(device, &(WGPUBufferDescriptor){
+            .usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, .size = 16});
+        gpu.read = wgpuDeviceCreateBuffer(device, &(WGPUBufferDescriptor){
+            .usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, .size = 16});
+    }
     wgpuAdapterRelease(adapter);
     wgpuInstanceRelease(instance);
     return device;
@@ -243,7 +256,8 @@ static void draw(WGPUDevice device, WGPUQueue queue, Scene scene, WGPURenderPipe
     z.depthStoreOp = color ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
     WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &(WGPURenderPassDescriptor){
         .colorAttachmentCount = color ? 1 : 0, .colorAttachments = color ? &rgba : NULL,
-        .depthStencilAttachment = &z});
+        .depthStencilAttachment = &z, .timestampWrites = gpu.marks ? &(WGPUPassTimestampWrites){
+            .querySet = gpu.marks, .beginningOfPassWriteIndex = 0, .endOfPassWriteIndex = 1} : NULL});
     wgpuRenderPassEncoderSetPipeline(pass, pipeline);
     wgpuRenderPassEncoderSetBindGroup(pass, 0, scene.view, 0, NULL);
     for (int i = 0; i < 5; i++)
@@ -255,6 +269,10 @@ static void draw(WGPUDevice device, WGPUQueue queue, Scene scene, WGPURenderPipe
     }
     wgpuRenderPassEncoderEnd(pass);
     wgpuRenderPassEncoderRelease(pass);
+    if (gpu.marks) {
+        wgpuCommandEncoderResolveQuerySet(encoder, gpu.marks, 0, 2, gpu.ticks, 0);
+        wgpuCommandEncoderCopyBufferToBuffer(encoder, gpu.ticks, 0, gpu.read, 0, 16);
+    }
     WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, NULL);
     wgpuQueueSubmit(queue, 1, &commands);
     wgpuCommandBufferRelease(commands);
@@ -264,6 +282,20 @@ static void draw(WGPUDevice device, WGPUQueue queue, Scene scene, WGPURenderPipe
 
 static void mapped(WGPUMapAsyncStatus status, WGPUStringView msg, void *out, void *unused) {
     *(bool *)out = status == WGPUMapAsyncStatus_Success;
+}
+
+// What the last pass took on the GPU, in milliseconds. Less than zero when the device does not tell.
+static double gpu_ms(WGPUDevice device, WGPUQueue queue) {
+    if (!gpu.marks) return -1;
+    bool ok = false;
+    wgpuBufferMapAsync(gpu.read, WGPUMapMode_Read, 0, 16, (WGPUBufferMapCallbackInfo){
+        .mode = WGPUCallbackMode_AllowSpontaneous, .callback = mapped, .userdata1 = &ok});
+    wgpuDevicePoll(device, true, NULL);
+    if (!ok) return -1;
+    uint64_t ticks[2];
+    memcpy(ticks, wgpuBufferGetConstMappedRange(gpu.read, 0, 16), 16);
+    wgpuBufferUnmap(gpu.read);
+    return ticks[1] > ticks[0] ? (ticks[1]-ticks[0])*(double)wgpuQueueGetTimestampPeriod(queue)/1e6 : -1;
 }
 
 typedef enum { COLOR, DEPTH, LIGHT } Kind;
@@ -320,7 +352,7 @@ static void headless(WGPUDevice device, WGPUQueue queue, Scene scene, WGPUBuffer
     WGPUTexture resolved = texture(device, to->size, format, 1);
     WGPUTextureView r = wgpuTextureCreateView(resolved, NULL);
 
-    double *times = calloc(frames, sizeof(double));
+    double *times = calloc(2*frames, sizeof(double)), *alone = times + frames;
     if (!times) problem("memory", "frames", "Зменште кількість кадрів.");
     for (long i = -1; i < frames; i++) {
         resize(device, to, full, speed->numbers[0], format);
@@ -338,12 +370,14 @@ static void headless(WGPUDevice device, WGPUQueue queue, Scene scene, WGPUBuffer
         draw(device, queue, scene, render, to->z, to->c, r);
         if (i < 0) continue;
         times[i] = ms() - start;
+        alone[i] = gpu_ms(device, queue);
         pace(speed, times[i]);
     }
     qsort(times, frames, sizeof(double), compare);
+    qsort(alone, frames, sizeof(double), compare);
     double median = (times[(frames-1)/2] + times[frames/2])/2;
-    printf("%ux%u frames=%ld warmup=1 median_ms=%.3f p95_ms=%.3f\n",
-           to->size.width, to->size.height, frames, median, times[(95*frames-1)/100]);
+    printf("%ux%u frames=%ld warmup=1 median_ms=%.3f p95_ms=%.3f gpu_ms=%.3f\n",
+           to->size.width, to->size.height, frames, median, times[(95*frames-1)/100], alone[(frames-1)/2]);
     free(times);
     WGPUExtent3D size = to->size;
     WGPUTexture light = texture(device, size, WGPUTextureFormat_RGBA32Float, 1);
@@ -436,6 +470,9 @@ static int run(int argc, char **argv) {
     for (int i = 0; i < 7; i++) wgpuBufferRelease(scene.buffers[i]);
     wgpuRenderPipelineRelease(render);
     wgpuPipelineLayoutRelease(layout); wgpuBindGroupLayoutRelease(group);
+    if (gpu.marks) {
+        wgpuQuerySetRelease(gpu.marks); wgpuBufferRelease(gpu.ticks); wgpuBufferRelease(gpu.read);
+    }
     wgpuQueueRelease(queue); wgpuDeviceRelease(device);
     return 0;
 }
