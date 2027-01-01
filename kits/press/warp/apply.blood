@@ -1,0 +1,106 @@
+namespace warp
+
+/// Послідовно перенеси сітку крізь локальні зсуви із закріпленнями.
+/// У кожному записі спочатку позиція xyz, потім ненульова нормаль xyz.
+pub fn apply(fields:[f64],ends:[u32],anchors:[f64],steps:u32,min_det:f64,tolerance:f64,
+             stride:u64,mut data:[f32]) -> Report fails {Problem} {
+    if !std.f64.is_finite(tolerance) || tolerance<0.0 || fields.len()%8!=0 || fields.len()/8!=ends.len() || anchors.len()%8!=0 ||
+       steps==0 || stride<6 || data.len()%stride!=0 || !(min_det>=0.0 && min_det<=1.0) {
+        fail problem(-1,0,"перевір розміри, число підкроків, поріг і допуск")
+    }
+    let influences=field_list(fields,ends,anchors.len()/8,steps)?
+    let locks=lock_list(anchors)?
+    let stats=Report{min_step:1.0,min_det:1.0,max_shift:0.0,touched:0}
+    let count=data.len()/stride
+    let next=Vec.filled(count*6,0.0f32)
+    for i in 0u64..count {
+        let at=i*stride
+        let p=[0.0f64;3]
+        let n=[0.0f64;3]
+        for k in 0u64..3 {
+            p[k]=data[at+k].to_f64()
+            n[k]=data[at+3+k].to_f64()
+        }
+        if !bounded(p) || !bounded(n) || dot(n,n)==0.0 {
+            fail problem(-4,i,"вкажи скінченну точку та ненульову нормаль")
+        }
+        let start=p
+        let initial=n
+        let changed=false
+        let product=1.0f64
+        for j in 0u32..steps {
+            for f in influences {
+                let q=value(f,locks,p,n)
+                if q[0]==0.0 { continue }
+                let scale=q[1]
+                let det=1.0+scale
+                let margin=if std.f64.abs(scale)<0.5 {(1.0-min_det)+scale} else {det-min_det}
+                let eps=1.4210854715202004e-14f64
+                let guard=eps*(1.0+q[5])
+                let singular=det<=guard
+                if q[6]!=0.0 && scale!=0.0 && det<=4.0*guard {
+                    singular=direct_margin(f,p,eps,true)<=0.0
+                    det=direct_margin(f,p,0.0,false)
+                    margin=if min_det==0.0 {det} else {direct_margin(f,p,min_det,false)}
+                    if std.f64.abs(margin)<det { det=min_det+margin }
+                } else if q[6]!=0.0 && std.f64.abs(margin)<=4.0*guard && scale!=0.0 {
+                    margin=direct_margin(f,p,min_det,false)
+                    det=min_det+margin
+                }
+                if !std.f64.is_finite(det) || singular || margin<0.0 {
+                    fail problem(-5,i,"зменш стиснення або поділи дію на більше підкроків")
+                }
+                let change=mul(f.delta,q[0])
+                if crosses(f,locks,p,change) { fail problem(-7,i,"не перетинай закріплення") }
+                // det(J) J⁻ᵀ n = n + (grad × n) × delta. Масштаб
+                // нормалізується після кожної зміни, щоб не зростав добуток.
+                let moved=n
+                for a in 0u64..3 {
+                    moved[a]+=q[a+2]
+                    p[a]+=change[a]
+                }
+                let size=norm(moved)
+                product*=det
+                if !(size>0.0) || !std.f64.is_finite(size) || !bounded(p) ||
+                   !(product>0.0) || !std.f64.is_finite(product) {
+                    fail problem(-6,i,"перевір масштаб поля та одиниці координат")
+                }
+                n=mul(moved,1.0/size)
+                stats.min_step=std.num.min(stats.min_step,det)
+                changed=true
+            }
+            if !changed { break }
+        }
+        if changed {
+            let distance=norm(sub(p,start))
+            stats.max_shift=std.num.max(stats.max_shift,distance)
+            stats.min_det=std.num.min(stats.min_det,product)
+            // Вимірюємо до округлення f32. Нульовий допуск зберігає
+            // поворот нормалі навіть за взаємного скасування зсувів.
+            if tolerance>0.0 && distance<=tolerance { p=start; n=initial }
+            else { stats.touched+=1 }
+        }
+        for k in 0u64..3 {
+            next[6*i+k]=p[k].to_f32()
+            next[6*i+3+k]=n[k].to_f32()
+        }
+    }
+    for i in 0u64..count {
+        for k in 0u64..6 { data[i*stride+k]=next[6*i+k] }
+    }
+    stats
+}
+
+@export("warp_apply")
+pub fn ffi_apply(fields:[f64],ends:[u32],anchors:[f64],steps:u32,min_det:f64,tolerance:f64,
+                 stride:u64,mut data:[f32],mut info:[f64]) -> i32 {
+    if info.len()!=4 { return -1 }
+    try {
+        let s=apply(fields,ends,anchors,steps,min_det,tolerance,stride,mut data)?
+        info[0]=s.min_step
+        info[1]=s.min_det
+        info[2]=s.max_shift
+        info[3]=s.touched.to_f64()
+        1
+    } catch { e => e.code }
+}

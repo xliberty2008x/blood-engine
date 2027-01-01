@@ -1,0 +1,192 @@
+namespace warp
+
+// Дві складові добутку за Деккером і додавання з окремим залишком.
+// Параметри в діапазоні f32, проміжні значення у f64. Довгий шлях
+// потрібний лише при близькості до межі або взаємному скасуванні.
+priv fn product_pair(a:f64,b:f64) -> [f64;2] {
+    let p=a*b
+    let s=134217729.0f64*a
+    let t=134217729.0f64*b
+    let hi=s-(s-a)
+    let hj=t-(t-b)
+    let lo=a-hi
+    let lj=b-hj
+    let e=lo*lj-(((p-hi*hj)-lo*hj)-hi*lj)
+    [e,p]
+}
+
+priv fn accumulate(mut terms:[f64],count:u64,x:f64) -> u64 {
+    let carry=x
+    let out=0u64
+    for i in 0u64..count {
+        let v=terms[i]
+        let s=carry+v
+        let tmp=s-carry
+        let d=(carry-(s-tmp))+(v-tmp)
+        if d!=0.0 { terms[out]=d; out+=1 }
+        carry=s
+    }
+    if carry!=0.0 { terms[out]=carry; out+=1 }
+    out
+}
+
+priv fn add_product(mut terms:[f64],count:u64,a:f64,b:f64) -> u64 {
+    let p=product_pair(a,b)
+    let c=accumulate(mut terms,count,p[0])
+    accumulate(mut terms,c,p[1])
+}
+
+priv fn total(terms:[f64],count:u64) -> f64 {
+    let s=0.0f64
+    for i in 0u64..count { s+=terms[i] }
+    s
+}
+
+fn robust_dot(a:[f64;3],b:[f64;3]) -> f64 {
+    let s=dot(a,b)
+    let size=std.f64.abs(a[0]*b[0])+std.f64.abs(a[1]*b[1])+std.f64.abs(a[2]*b[2])
+    if size==0.0 || std.f64.abs(s)>0.125*size { return s }
+    let terms=[0.0f64;6]
+    let n=0u64
+    for k in 0u64..3 { n=add_product(mut terms,n,a[k],b[k]) }
+    total(terms,n)
+}
+
+fn wedge(a:f64,b:f64,c:f64,d:f64) -> f64 {
+    let left=a*b
+    let right=c*d
+    let v=left-right
+    if left==0.0 || right==0.0 || std.f64.abs(v)>0.125*std.f64.abs(left) { return v }
+    let x=product_pair(a,b)
+    let y=product_pair(c,d)
+    v+(x[0]-y[0])
+}
+
+// Відстань до закріплення до ділення на ширину переходу.
+// Зберігаємо нерозділений чисельник площини до останньої дії.
+// Біля кулі використовуємо різницю квадратів.
+fn clearance(g:Lock,p:[f64;3],v:[f64;3]) -> f64 {
+    let h=if g.round {norm(v)} else {dot(v,g.axis)}
+    let approx=h-g.start
+    let size=std.f64.abs(g.start)
+    for i in 0u64..3 {
+        let scale=if g.round {1.0f64} else {std.f64.abs(g.axis[i])}
+        size+=scale*(std.f64.abs(p[i])+std.f64.abs(g.center[i]))
+    }
+    if size==0.0 || std.f64.abs(approx)>1.0e-5*size { return approx }
+    let t=[0.0f64;20]
+    let c=0u64
+    if g.round {
+        if h+g.start==0.0 { return 0.0 }
+        for i in 0u64..3 {
+            let a=p[i]
+            let b=g.center[i]
+            c=add_product(mut t,c,a,a)
+            c=add_product(mut t,c,-2.0*a,b)
+            c=add_product(mut t,c,b,b)
+        }
+        c=add_product(mut t,c,-g.start,g.start)
+        return total(t,c)/(h+g.start)
+    }
+    for i in 0u64..3 {
+        c=add_product(mut t,c,p[i],g.raw[i])
+        c=add_product(mut t,c,-g.center[i],g.raw[i])
+    }
+    c=add_product(mut t,c,-g.start,g.size)
+    total(t,c)/g.size
+}
+
+// Для проєкції всередині відрізка перевіряємо квадрат векторного
+// добутку. На дотичній не округлюємо точку найближчого підходу.
+fn interior(g:Lock,p:[f64;3],v:[f64;3],travel:[f64;3],size:f64) -> bool {
+    if g.start==0.0 { return false }
+    let left=0.0f64
+    let bound=0.0f64
+    for i in 0u64..3 {
+        let j=(i+1)%3
+        let cross=v[i]*travel[j]-v[j]*travel[i]
+        left+=cross*cross
+        let err=std.f64.abs(v[i]*travel[j])+std.f64.abs(v[j]*travel[i])
+        bound+=err*err
+    }
+    let right=g.start*g.start*size
+    if std.f64.abs(left-right)>1.0e-12*(bound+right) { return left<right }
+    // Три компоненти. На кожну 16 пар добутків і одна пара
+    // для радіуса. Кожна пара дає до восьми складових.
+    let terms=[0.0f64;408]
+    let count=0u64
+    for i in 0u64..3 {
+        let j=(i+1)%3
+        let factors=[p[i],-g.center[i],-p[j],g.center[j]]
+        let dirs=[travel[j],travel[j],travel[i],travel[i]]
+        for a in 0u64..4 {
+            let x=product_pair(factors[a],dirs[a])
+            for b in 0u64..4 {
+                let y=product_pair(factors[b],dirs[b])
+                for u in x { for w in y {
+                    count=add_product(mut terms,count,u,w)
+                } }
+            }
+        }
+        let r=product_pair(g.start,travel[i])
+        for u in r { for w in r { count=add_product(mut terms,count,-u,w) } }
+    }
+    total(terms,count)<0.0
+}
+
+priv fn times(a:[f64],b:[f64]) -> Vec<f64> {
+    let terms=Vec.filled(2*a.len()*b.len(),0.0f64)
+    let count=0u64
+    for x in a {
+        for y in b { count=add_product(mut terms,count,x,y) }
+    }
+    let result:Vec<f64>=[]
+    for k in 0u64..count { result.push(terms[k]) }
+    result
+}
+
+// Стабільне значення 1−q вздовж зовнішньої сфери компактного ядра.
+// Коли r² та d·d близькі, звичайне ділення першим втрачає розряди.
+fn compact_weight(field:Field,d:[f64;3],ratio:f64) -> f64 {
+    if ratio<0.875 || ratio>1.125 { return 1.0-ratio }
+    let terms=[0.0f64;8]
+    let n=add_product(mut terms,0,field.radius,field.radius)
+    for x in d { n=add_product(mut terms,n,-x,x) }
+    total(terms,n)/field.square
+}
+
+// На межі раціонального ядра порівнюємо без ділення на R⁶.
+// (1−m) R⁶ − 6 (R²−d·d)² (d·delta) має бути невід’ємним.
+// d і delta вже належать поточному підкроку з координатами f64.
+// Для однієї від'ємної складової s критерій виродження
+// 1+s ≤ e·(1−s) порівнюємо як (1−e)+(1+e)·s ≤ 0.
+fn direct_margin(field:Field,p:[f64;3],threshold:f64,guard:bool) -> f64 {
+    // Спільна двійкова зміна одиниць не змінює визначник.
+    // Вона захищає молодші розряди R⁶ біля нижньої межі f32.
+    let kappa=if field.radius<1.0e-15 {1.2676506002282294e30f64} else {1.0f64}
+    let d=mul(sub(p,field.center),kappa)
+    let delta=mul(field.delta,kappa)
+    let radius=field.radius*kappa
+    let r=product_pair(radius,radius)
+    let w=[0.0f64;8]
+    w[0]=r[0]
+    w[1]=r[1]
+    let s=[0.0f64;6]
+    for k in 0u64..3 {
+        let square=product_pair(-d[k],d[k])
+        let motion=product_pair(d[k],delta[k])
+        for j in 0u64..2 {
+            w[2+k*2+j]=square[j]
+            s[k*2+j]=motion[j]
+        }
+    }
+    let a=times([1.0f64,-threshold],times(r,times(r,r)))
+    let extra=if guard {-6.0*threshold} else {0.0f64}
+    let b=times(times(w,w),times([-6.0f64,extra],s))
+    let terms=Vec.filled(a.len()+b.len(),0.0f64)
+    let n=0u64
+    for x in a { n=accumulate(mut terms,n,x) }
+    for x in b { n=accumulate(mut terms,n,x) }
+    let square=radius*radius
+    total(terms,n)/(square*square*square)
+}
