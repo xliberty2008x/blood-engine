@@ -20,6 +20,8 @@ pub struct Scene {
     /// as centre and half sizes. They are not drawn, meshes on their own give no shadow.
     pub spheres: Vec<f32> = []
     pub boxes: Vec<f32> = []
+    /// Thin straight things at any angle: x, y, z, radius of one end, then of the other.
+    pub rods: Vec<f32> = []
     /// Colour RGB and the three numbers of materials for every sphere, then every box:
     /// what a coat mirrors. Empty makes them black in mirrors.
     pub paints: Vec<f32> = []
@@ -92,6 +94,16 @@ pub fn Scene.check(s: Scene) fails { Problem } {
             fail Problem { code: "range", at: "boxes[$i]", message: "Дайте додатні півширини." }
         }
     }
+    if s.rods.len()%8 != 0 {
+        fail Problem { code: "length", at: "rods", message: "На стрижень дайте два кінці, на кожен центр і радіус, вісім чисел." }
+    }
+    require_finite(s.rods, "rods")?
+    for i in 0..s.rods.len()/8 {
+        let r = s.rods[8*i..8*i+8]
+        if r[3] <= 0.0 || r[7] <= 0.0 || (r[0] == r[4] && r[1] == r[5] && r[2] == r[6]) {
+            fail Problem { code: "range", at: "rods[$i]", message: "Дайте додатні радіуси й два різні кінці." }
+        }
+    }
     if !s.paints.is_empty() && s.paints.len() != s.spheres.len()/4*6 + s.boxes.len() {
         fail Problem { code: "length", at: "paints", message: "На кожну кулю, далі на кожну коробку дайте колір і матеріал, шість чисел." }
     }
@@ -162,7 +174,7 @@ pub fn load(input: [u8], mut lengths: [u64], mut error: [u8],
         }
     }
     let sizes = [s.points.len(), s.normals.len(), s.transforms.len(), s.colors.len(), s.indices.len(), s.meshes.len(), s.colors.len(),
-                 std.num.max(s.spheres.len()*3 + s.boxes.len()/6*16, 4u64)]
+                 std.num.max(s.spheres.len()*3 + s.boxes.len()/6*16 + s.rods.len()*2, 4u64)]
     put(mut lengths, sizes)
     if query { return 1 }
     if p.len() != sizes[0] || n.len() != sizes[1] || t.len() != sizes[2] || c.len() != sizes[3] ||
@@ -180,7 +192,7 @@ pub fn load(input: [u8], mut lengths: [u64], mut error: [u8],
         put(mut materials, s.materials)
     }
     put(mut view, s.camera)
-    // WGSL sees vec4: a sphere is one, a box is two with the last number unused.
+    // WGSL sees vec4: a sphere is one, a box is two with zeros as the last numbers.
     put(mut blockers, s.spheres)
     for i in 0..s.boxes.len()/6 {
         for k in 0u64..3 {
@@ -188,8 +200,10 @@ pub fn load(input: [u8], mut lengths: [u64], mut error: [u8],
             blockers[s.spheres.len()+8*i+4+k] = s.boxes[6*i+3+k]
         }
     }
-    let paints = s.spheres.len() + s.boxes.len()/6*8
-    for i in 0..(blockers.len()-paints)/8 {
+    // A rod takes the two rows of a box, its radii tell them apart. Mirrors skip it, so its paint stays empty.
+    for i in 0..s.rods.len() { blockers[s.spheres.len()+s.boxes.len()/6*8+i] = s.rods[i] }
+    let paints = s.spheres.len() + s.boxes.len()/6*8 + s.rods.len()
+    for i in 0..(s.spheres.len()/4 + s.boxes.len()/6) {
         for k in 0u64..3 {
             blockers[paints+8*i+k] = if s.paints.is_empty() { 0.0 } else { s.paints[6*i+k] }
             blockers[paints+8*i+4+k] = if s.paints.is_empty() { 1.0 } else { s.paints[6*i+3+k] }
