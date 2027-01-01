@@ -53,6 +53,14 @@ pub fn level_right(forward: bloodshot.V3) -> bloodshot.V3 {
     if r.length() > 0.000001 { r.unit() } else { bloodshot.v3(1.0, 0.0, 0.0) }
 }
 
+/// Which way a camera looks, and what is right and up in its picture.
+fn axes(c: bloodshot.Camera3D) -> (bloodshot.V3, bloodshot.V3, bloodshot.V3) {
+    let forward = c.target.sub(c.eye).unit()
+    let (level, lean) = (level_right(forward), c.roll_deg * std.f32.PI / 180.0)
+    let right = level.mul(std.f32.cos(lean)).sub(level.cross(forward).mul(std.f32.sin(lean)))
+    (forward, right, right.cross(forward))
+}
+
 /// How far `up` leans the camera clockwise from level, or none when `up` says nothing about it.
 pub fn CameraDoc.roll_deg(c: CameraDoc) -> Option<f32> {
     if c.up.len() == 0 { return .Some(0.0) }
@@ -105,13 +113,25 @@ pub struct Stage {
     printed: Vec<Option<u64>>
     still: bloodshot.Geometry3DMark
     draws: u64
-    /// The hair of the parts that stand still, as far as it is laid.
+    /// What each hide looks like.
+    dyes: Vec<bloodshot.Material3D>
+    /// The hair of the parts that stand still, as far as it is laid, for which view, and how many pixels wide each
+    /// hair is there at least.
     combed: Vec<Combed>
+    view: fur.View
+    least: f64
+    /// What stands still in that view and hides what is behind it. A wide lens looks around edges: with `blurred`
+    /// it hides nothing.
+    cover: Cover
+    blurred: bool
+    /// The most hairs that a picture had, and how many pixels wide they had to be drawn to be no more than that.
+    hairs: u64
+    forced: f64
 }
 
 /// Hair on a part that stands still. It lies as it did until something that moves comes to it, and once more
 /// when that has gone.
-priv struct Combed { before: bloodshot.Geometry3DMark, draws: u64, room: (contact.V, contact.V), stirred: bool, share: f64 }
+priv struct Combed { before: bloodshot.Geometry3DMark, draws: u64, room: (contact.V, contact.V), stirred: bool, hairs: u64 }
 
 /// With hair in sight a picture is traced at twice its size with a quarter of the rays for each pixel, up to so
 /// many pixels. The rays are as many, and what takes the noise away can tell one hair from the next.
@@ -144,7 +164,8 @@ pub fn Stage.new(w: World, d: SceneDoc, opt: FrameOptions) -> Stage fails { bloo
         title: d.name.clone(), duration_ns: bloodshot.ms(100), rig: move shot, geometry: bloodshot.Geometry3D {}
         spec: if fine { twice } else { canvas }, tl: seq.compile_timeline()?, audio: []
     }
-    let s = Stage { scene, canvas, looks: [], turned: Vec.filled(w.looks.len(), .None), press: Press {}, printed: [], still: bloodshot.Geometry3DMark {}, draws: 0, combed: [] }
+    let nobody = fur.View { eye: solid(zero), ahead: solid(zero), up: solid(zero), wide: 0.0, high: 0.0, pixel: 0.0 }
+    let s = Stage { scene, canvas, looks: [], turned: Vec.filled(w.looks.len(), .None), press: Press {}, printed: [], still: bloodshot.Geometry3DMark {}, draws: 0, dyes: [], combed: [], view: nobody, least: 0.0, cover: Cover.new(nobody, 0, 0), blurred: false, hairs: 0, forced: 0.0 }
     for l in w.looks { s.looks.push(l.trace(mut s.scene.geometry, w.metric_uv)?) }
     for i in 0..w.parts.len() {
         let p = w.parts[i]
@@ -155,10 +176,10 @@ pub fn Stage.new(w: World, d: SceneDoc, opt: FrameOptions) -> Stage fails { bloo
         if p.mover is .Nothing && w.shows(p) { s.add(w, i)? }
     }
     for g in w.groves { s.plant(g, w)? }
+    for h in w.hides { s.dyes.push(h.dye(mut s.scene.geometry)?) }
     s.scene.rig.card = s.scene.geometry.add(bloodshot.Mesh3D.panel())
     s.still = s.scene.geometry.mark()
     s.draws = s.scene.rig.draws.len()
-    if d.cameras.len() > 0 { s.comb_still(w, d.cameras[0])? }
     s
 }
 
@@ -227,38 +248,82 @@ priv fn Stage.add_printed(mut s: Stage, p: Part, look: Look, k: u64) fails { blo
     }
 }
 
-/// Lay the hair of a part where the part is now. Returns the room in which a thing may make it lie differently.
-priv fn Stage.comb(mut s: Stage, w: World, h: Hide, share: f64) -> (contact.V, contact.V) fails { bloodshot.Error } {
-    let (mesh, paint, room) = h.body(w, share)?
-    s.scene.rig.draws.push(Draw { mesh: s.scene.geometry.painted_mesh(move mesh, paint)?, look: h.look.clone() })
-    room
+/// Lay these hairs of hide `k` where its part is now, and few of those that nobody sees behind `cover`. Returns the
+/// room in which a thing may make them lie differently, and how many they are.
+priv fn Stage.comb(mut s: Stage, w: World, k: u64, f: fur.Fewer, cover: Cover) -> ((contact.V, contact.V), u64) fails { bloodshot.Error } {
+    let (mesh, room, hairs) = w.hides[k].body(w, f, cover)?
+    let laid = s.scene.geometry.add(move mesh)
+    if laid.index == std.u32.MAX { fail bloodshot.err(bloodshot.ErrorKind.Verify, "the hair of ${w.parts[w.hides[k].part].id} is no mesh") }
+    s.scene.rig.draws.push(Draw { mesh: laid, look: s.dyes[k].clone() })
+    (room, hairs)
 }
 
-/// Lay the hair of everything that stands still, from the first that may lie differently now or that the
-/// camera `c` needs more or less of.
-priv fn Stage.comb_still(mut s: Stage, w: World, c: CameraDoc) fails { bloodshot.Error } {
-    let high = s.canvas.height_px.to_u64()
-    let shares: Vec<f64> = []
-    for h in w.hides { if w.parts[h.part].mover is .Nothing { shares.push(h.share(w, c, high)) } }
-    let same = 0u64
-    while same < s.combed.len() && !s.combed[same].stirred && s.combed[same].share == shares[same] && !w.stirs(s.combed[same].room) { same += 1 }
+/// Look at the hair of the finished picture from this camera: another view needs other hairs. Take away the hair
+/// of what stands still, from the first that may lie differently now.
+priv fn Stage.uncomb(mut s: Stage, w: World, c: CameraDoc) {
+    let (wide, high) = (s.canvas.width_px.to_u64(), s.canvas.height_px.to_u64())
+    let (same, was, v, blurred) = (0u64, s.view, c.view(wide, high), c.f_stop > 0.0)
+    let turned = v.eye.sub(was.eye).long() + v.ahead.sub(was.ahead).long() + v.up.sub(was.up).long()
+    if turned == 0.0 && v.wide == was.wide && v.high == was.high && v.pixel == was.pixel && blurred == s.blurred {
+        while same < s.combed.len() && !s.combed[same].stirred && !w.stirs(s.combed[same].room) { same += 1 }
+    } else if w.hides.len() > 0 {
+        s.cover = Cover.new(v, wide, high)
+        if !blurred { w.cover(mut s.cover, false) }
+    }
+    s.view = v
+    s.blurred = blurred
     if same < s.combed.len() {
         let _ = s.scene.geometry.rewind(s.combed[same].before)
         s.scene.rig.draws.truncate(s.combed[same].draws)
         s.combed.truncate(same)
     }
-    let k = 0u64
-    for h in w.hides {
-        if !(w.parts[h.part].mover is .Nothing) { continue }
-        if k >= same {
-            let (before, draws) = (s.scene.geometry.mark(), s.scene.rig.draws.len())
-            let room = s.comb(w, h, shares[k])?
-            s.combed.push(Combed { before, draws, room, stirred: w.stirs(room), share: shares[k] })
-        }
-        k += 1
+}
+
+/// Lay the hair of everything that stands still, where it does not lie already.
+priv fn Stage.comb_still(mut s: Stage, w: World, c: CameraDoc) fails { bloodshot.Error } {
+    s.uncomb(w, c)
+    let (same, still, rest): (u64, u64, Vec<u64>) = (s.combed.len(), 0, [])
+    for k in 0..w.hides.len() {
+        if !(w.parts[w.hides[k].part].mover is .Nothing) { continue }
+        if still >= same { rest.push(k) }
+        still += 1
+    }
+    // What is laid again alone is drawn as wide as it was among all.
+    let (seen, least) = w.seen(rest, s.view, if same > 0 { s.least } else { 0.0 }, if same > 0 { std.u64.MAX } else { DRAWN })?
+    s.least = least
+    for i in 0..rest.len() {
+        let (before, draws) = (s.scene.geometry.mark(), s.scene.rig.draws.len())
+        let (room, hairs) = s.comb(w, rest[i], seen[i], s.cover)?
+        s.combed.push(Combed { before, draws, room, stirred: w.stirs(room), hairs })
     }
     s.still = s.scene.geometry.mark()
     s.draws = s.scene.rig.draws.len()
+}
+
+/// So many numbers of vertices, a million vertices, are worth the trouble of `let_go`.
+const HEAVY: u64 = 8000000
+
+/// Between two frames of a film: have the tracer forget what moved, when it is more than `heavy` numbers of
+/// vertices and more than what stays. It keeps a scene until it has read the next, so the hair of a running animal
+/// would lie in memory twice. What stands still it keeps, and need not sort again.
+fn Stage.let_go(mut s: Stage, w: World, c: CameraDoc, heavy: u64) needs { ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
+    let before = s.scene.geometry.vertices.len()
+    let _ = s.scene.geometry.rewind(s.still)
+    s.scene.rig.draws.truncate(s.draws)
+    s.uncomb(w, c)
+    let rest = s.scene.geometry.vertices.len()
+    if before < rest + std.num.max(rest, heavy) { return }
+    let trace = s.scene.rig.trace.clone()
+    s.scene.rig.trace.spp = 1u32
+    s.scene.rig.trace.bounces = 1u32
+    s.scene.rig.trace.denoise_passes = 0u32
+    let spec = s.canvas.with_size_px(bloodshot.EvenPx(16), bloodshot.EvenPx(16))
+    let nobody: Vec<u8> = Vec.filled(spec.frame_bytes(), 0u8)
+    let reader = bloodshot.SceneReader.open(s.scene, spec)?
+    let done: Option<bloodshot.Error> = try { reader.read_bgra(s.scene, 0, bloodshot.BlurConfig { mode: .Fixed { samples: bloodshot.SubSamples(1u8) } }, mut nobody)?; .None } catch { e => .Some(e) }
+    reader.close()
+    s.scene.rig.trace = trace
+    if done is .Some(e) { fail e }
 }
 
 /// Render one camera to a PNG, with everything that moves where the world has it now. `d` gives the
@@ -269,11 +334,30 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
     s.scene.rig.draws.truncate(s.draws)
     s.comb_still(w, c)?
     for i in 0..w.parts.len() { if !(w.parts[i].mover is .Nothing) && w.shows(w.parts[i]) { s.add(w, i)? } }
-    for h in w.hides { if !(w.parts[h.part].mover is .Nothing) { let _ = s.comb(w, h, h.share(w, c, s.canvas.height_px.to_u64()))? } }
+    let (moving, laid): (Vec<u64>, u64) = ([], 0)
+    for k in 0..w.hides.len() { if !(w.parts[w.hides[k].part].mover is .Nothing) { moving.push(k) } }
+    for h in s.combed { laid += h.hairs }
+    let (seen, least) = w.seen(moving, s.view, 0.0, std.num.max(DRAWN / 4, DRAWN - std.num.min(DRAWN, laid)))?
+    let cover = s.cover.clone()
+    if moving.len() > 0 && !s.blurred { w.cover(mut cover, true) }
+    for i in 0..moving.len() {
+        let (_, hairs) = s.comb(w, moving[i], seen[i], cover)?
+        laid += hairs
+    }
+    s.hairs = std.num.max(s.hairs, laid)
+    s.forced = std.f64.max(s.forced, std.f64.max(s.least, least))
     s.scene.rig.lights = d.lights.clone()
     s.scene.rig.camera = c.lens()
     bloodshot.render_still(s.scene, s.scene.spec, 0, path)?
     if s.scene.spec.width_px != s.canvas.width_px { bloodshot.save_rgb_png(path, halved(bloodshot.load_rgb_image(path)?))? }
+}
+
+/// Say how many hairs the pictures had since the last time, and whether that is less than they needed.
+fn Stage.tell(mut s: Stage, name: str, mut r: Report) {
+    if s.hairs > 0 { r.note("$name.hairs", s.hairs.to_f64()) }
+    if s.forced > 0.0 { r.warn("coarse_hair", name, "more hairs are in sight than the $DRAWN that a picture holds, so the finest are drawn ${s.forced} pixels wide; make the hair less dense and wider, or go closer") }
+    s.hairs = 0
+    s.forced = 0.0
 }
 
 /// A picture of half the size each way. Light is what is averaged, not the bytes that stand for it.

@@ -68,4 +68,94 @@ test "fur: fewer hairs along a curve go the way they went" {
     for i in 0..f.pelt.count() { for j in 0..p.knots { for k in 0u64..3 {
         assert x[4 * (p.knots * i + j) + k] == all[4 * (p.knots * f.hairs[i].to_u64() + j) + k]
     } } }
+    // And each shows the same edge as among all, or the coat would glitter from one frame to the next.
+    let (whole, some) = (tubes(all, p.knots, [], [], 0, 2000), tubes(x, p.knots, f.hairs, [], 0, f.hairs.len()))
+    let step = 3 * (3 * p.knots - 1)
+    for i in 0..f.hairs.len() {
+        assert some.hair[step / 3 * i] == f.hairs[i]
+        for k in 0..step { assert some.normals[step * i + k] == whole.normals[step * f.hairs[i].to_u64() + k] }
+    }
+}
+
+/// A square skin that looks up or down, `wide` metres on each side, with its middle over the origin.
+fn board(wide: f32, high: f32, up: bool) -> (Vec<f32>, Vec<f32>, Vec<u32>) {
+    let (points, normals): (Vec<f32>, Vec<f32>) = ([], [])
+    for (x, z) in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+        for q in [x * wide, high, z * wide] { points.push(q) }
+        for q in [0.0f32, if up { 1.0f32 } else { -1.0f32 }, 0.0] { normals.push(q) }
+    }
+    (points, normals, if up { [0u32, 2, 1, 0, 3, 2] } else { [0u32, 1, 2, 0, 2, 3] })
+}
+
+test "fur: each hair is drawn as its own distance asks, and beside the picture a few are enough" {
+    let (points, normals, faces) = board(2.0, 0.0, true)
+    let p = Pelt.grow(points, normals, faces, Skin {}, Coat { length: 0.01, density: 50000.0, lift: 0.7, layers: [Layer { thick: 0.0001, spread: EVEN.spread }] })?
+    let all = covered(p.strands(points, normals, 0, p.count())?, p.knots).0
+    // A camera beside a rug, 20 cm high, that looks along it: half a pixel is 0.1 mm at 20 cm and 1 mm at 2 m.
+    let v = View { eye: contact.vec(0.0, 0.2, 1.2), ahead: contact.vec(0.0, 0.0, -1.0), up: contact.vec(0.0, 1.0, 0.0), wide: 20.0, high: 20.0, pixel: 0.001, least: 0.5 }
+    let f = p.seen(points, v)?
+    let sum: Vec<(f64, f64)> = Vec.filled(4, (0.0, 0.0))
+    let n = f.pelt.count()
+    assert n == f.hairs.len() && n == f.pixel.len()
+    for i in 0..n {
+        let far = p.root(f.pelt.roots[i], points).sub(v.eye).long()
+        assert std.f64.abs(f.pixel[i].to_f64() / (0.001 * far) - 1.0) < 0.000001
+        // None is thinner than half a pixel, but for those on their way out.
+        assert f.pelt.roots[i].thick.to_f64() < 1.0001 * std.f64.max(0.0001, 0.0005 * far)
+        let k = std.num.min(3, (far / 0.5).to_u64())
+        sum[k] = (sum[k].0 + 1.0, sum[k].1 + f.pelt.roots[i].thick.to_f64())
+    }
+    let most: Vec<f64> = Vec.filled(4, 0.0)
+    for r in p.roots { let k = std.num.min(3, (p.root(r, points).sub(v.eye).long() / 0.5).to_u64()); most[k] = most[k] + 1.0 }
+    for k in 0u64..4 {
+        // Everywhere they cover as much, and the farther the fewer.
+        assert std.f64.abs(sum[k].1 / (0.0001 * most[k]) - 1.0) < 0.03
+        if k > 0 { assert sum[k].0 / most[k] < 0.8 * sum[k - 1].0 / most[k - 1] }
+    }
+    assert p.seen(points, v)?.hairs == f.hairs
+    // Of those that something hides fewer are enough. They cover as much, and none gets wider than a pixel.
+    let (left, before, after) = (0u64, 0.0f64, 0.0f64)
+    for k in 0..n {
+        let (thick, wider) = (f.pelt.roots[k].thick.to_f64(), f.hidden(k))
+        if wider > 0.0 { left += 1 }
+        assert wider * thick < 1.0001 * std.f64.max(thick, f.pixel[k].to_f64())
+        before += thick
+        after += wider * thick
+    }
+    assert left.to_f64() / n.to_f64() < 0.7 && std.f64.abs(after / before - 1.0) < 0.02
+    // As they are, when nothing is asked, and close by.
+    for w in [View { least: 0.0, ..v }, View { pixel: 0.00005, ..v }] {
+        let same = p.seen(points, w)?
+        assert same.hairs.len() == p.count() && same.pelt.strands(points, normals, 0, p.count())? == p.strands(points, normals, 0, p.count())?
+        if w.least == 0.0 { assert same.hidden(7) == 1.0 }
+    }
+    // When the camera looks away a part of them is left, and that covers as much. Those on their way out are a
+    // quarter more.
+    let back = p.seen(points, View { ahead: contact.vec(0.0, 0.0, 1.0), wide: 0.3, high: 0.3, pixel: 0.00005, ..v })?
+    assert std.f64.abs(back.hairs.len().to_f64() / p.count().to_f64() / UNSEEN - 1.25) < 0.02
+    assert std.f64.abs(covered(back.pelt.strands(points, normals, 0, back.pelt.count())?, p.knots).0 / all - 1.0) < 0.01
+    // From very far away none is wider than allowed, and a few are always there.
+    let high = View { eye: contact.vec(0.0, 9000.0, 0.0), ahead: contact.vec(0.0, -1.0, 0.0), up: contact.vec(0.0, 0.0, -1.0), ..v }
+    let dot = p.seen(points, View { most: 0.0005, ..high })?
+    assert std.f64.abs(dot.hairs.len().to_f64() / p.count().to_f64() / 0.2 - 1.25) < 0.02
+    let dot = p.seen(points, high)?
+    assert dot.hairs.len() >= 615 && dot.hairs.len() <= 635
+    // Whiskers can be counted, so every one of them stays as it is, also when something hides it.
+    let few = p.fewer(0.0018)?.pelt.seen(points, high)?
+    assert few.hairs.len() > 400 && few.hairs.len() <= 500
+    for k in 0..few.hairs.len() { assert few.hidden(k) == 1.0 && few.hairs[k].to_u64() == k }
+}
+
+test "fur: along a curve its nearest point decides for all hairs" {
+    let points = [0.0f32, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 3.0, 0.0, 0.0, 3.0, 0.5, 0.0, 3.0, 1.0, 0.0]
+    let p = Pelt.along(6, Curves { points: [0u32, 1, 2, 3, 4, 5], first: [0u32, 3], radius: Vec.filled(6, 0.01f32), count: [10000.0f32, 0.0, 0.0, 10000.0, 0.0, 0.0] }, Coat { layers: [Layer { thick: 0.0001, ..EVEN }] })?
+    // 20 cm from the end of the first curve, and three metres from the second.
+    let v = View { eye: contact.vec(0.0, 1.0, 0.2), ahead: contact.vec(0.0, 0.0, -1.0), up: contact.vec(0.0, 1.0, 0.0), wide: 20.0, high: 20.0, pixel: 0.001, least: 0.5 }
+    let f = p.seen(points, v)?
+    let (near, far) = (0u64, 0u64)
+    for r in f.pelt.reeds { if r.curve == 0u32 { near += 1 } else { far += 1 } }
+    assert near == 10000 && far > 600 && far < 900
+    let sum = 0.0f64
+    for r in f.pelt.reeds { if r.curve == 1u32 { sum += r.thick.to_f64() } }
+    assert std.f64.abs(sum - 1.0) < 0.05
 }
