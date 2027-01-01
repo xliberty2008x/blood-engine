@@ -54,11 +54,12 @@ pub fn Pelt.along(points: u64, move curves: Curves, coat: Coat) -> Pelt fails { 
     let longest = 1.0f64
     for l in coat.layers { longest = std.f64.max(longest, l.length) }
     let out = Pelt { faces: [], points, waves: coat.waves, knots: coat.knots(curves.curl, std.num.max(4, most)) }
-    let (due, made) = (0.0f64, 0u64)
+    let (all, due, made) = (0.0f64, 0.0f64, 0u64)
+    for q in curves.first { all += curves.count[curves.points[q.to_u64()].to_u64()].to_f64() * coat.part }
+    if all > LIMIT.to_f64() { fail problem("too_dense", "curves.count", "more than $LIMIT hairs", "give fewer, or a part of them with thicker hairs") }
     for c in 0..curves.first.len() {
         let root = curves.points[curves.first[c].to_u64()].to_u64()
         due += curves.count[root].to_f64() * coat.part
-        if due > LIMIT.to_f64() { fail problem("too_dense", "curves.count", "more than $LIMIT hairs", "give fewer, or a part of them with thicker hairs") }
         let curl = if curves.curl.len() > 0 { curves.curl[root].to_f64() } else { coat.curl }
         let (phase, spin) = (2.0 * std.f64.PI * chance(coat.seed, c, 31), if chance(coat.seed, c, 32) < 0.5 { -1.0f64 } else { 1.0 })
         while made.to_f64() + 1.0 <= due + 0.000001 {

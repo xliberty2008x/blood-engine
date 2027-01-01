@@ -86,6 +86,13 @@ priv fn told(x: [f32], corners: (u64, u64, u64), u: f64, v: f64, other: f64) -> 
     x[corners.0].to_f64() * (1.0 - u - v) + x[corners.1].to_f64() * u + x[corners.2].to_f64() * v
 }
 
+/// How many hairs a triangle holds, and how dense they are at its corners.
+priv fn holds(points: [f32], faces: [u32], skin: Skin, coat: Coat, f: u64) -> (f64, (f64, f64, f64)) {
+    let (at, dense) = corners(points, faces, skin, coat, f)
+    let area = 0.5 * at.1.sub(at.0).cross(at.2.sub(at.0)).long()
+    (area * (dense.0 + dense.1 + dense.2) / 3.0 * coat.part, dense)
+}
+
 /// Let hair grow on a surface at rest. `points` and `normals` are x, y, z of each point, and `faces` has
 /// three points each, counterclockwise from outside.
 pub fn Pelt.grow(points: [f32], normals: [f32], faces: [u32], skin: Skin, coat: Coat) -> Pelt fails { Problem } {
@@ -107,13 +114,14 @@ pub fn Pelt.grow(points: [f32], normals: [f32], faces: [u32], skin: Skin, coat: 
     let sum = coat.shares()
     // A hair that only leans needs four points.
     let out = Pelt { faces: Vec.from_fn(faces.len(), |i| faces[i]), points: n, waves: coat.waves, knots: coat.knots(skin.curl, 4) }
-    let (due, made) = (chance(coat.seed, 0, 99), 0u64)
+    let (all, due, made) = (0.0f64, chance(coat.seed, 0, 99), 0u64)
+    // Too many are refused before the first is made.
+    for f in 0..faces.len() / 3 { all += holds(points, faces, skin, coat, f).0 }
+    if all > LIMIT.to_f64() { fail problem("too_dense", "density", "more than $LIMIT hairs", "give a smaller density, or a part of it with thicker hairs") }
     for f in 0..faces.len() / 3 {
-        let (at, dense) = corners(points, faces, skin, coat, f)
-        let area = 0.5 * at.1.sub(at.0).cross(at.2.sub(at.0)).long()
         // As many as the triangle holds, and what is left of one goes on to the next triangle.
-        due += area * (dense.0 + dense.1 + dense.2) / 3.0 * coat.part
-        if due > LIMIT.to_f64() { fail problem("too_dense", "density", "more than $LIMIT hairs", "give a smaller density, or a part of it with thicker hairs") }
+        let (some, dense) = holds(points, faces, skin, coat, f)
+        due += some
         while made.to_f64() + 1.0 <= due {
             made += 1
             if hair(points, normals, faces, skin, coat, f, made, dense, sum) is .Some(r) { out.roots.push(r) }
