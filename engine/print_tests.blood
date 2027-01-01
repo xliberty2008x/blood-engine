@@ -200,7 +200,7 @@ test "engine: a picture of one colour looks like that paint, and its look stays"
         let lamp = r##","lights":[{"id":"lamp","at":[0,160,120],"power":300000,"kind":{"kind":"area","size":[9,9],"target":[0,0,0]}}]"##
         let (d, w, r) = seen_through(hung(path, materials, bind, lamp))?
         assert codes(r) == ""
-        let rgb = w.shoot(d, Trial { scene: "", samples: 128 }, "album_paint")?
+        let rgb = w.shoot(d, Trial { scene: "", samples: 48 }, "album_paint")?
         for i in 0u64..3 {
             let y = 0.4 - 0.4 * i.to_f64()
             let (a, b, both) = (light_at(rgb, -0.5, y, 0.4, 0.32), light_at(rgb, 0.0, y, 0.4, 0.32), light_at(rgb, 0.5, y, 0.4, 0.32))
@@ -211,7 +211,7 @@ test "engine: a picture of one colour looks like that paint, and its look stays"
         let steps: Vec<f64> = []
         for x in ["0", "-0.5", "0.5"] {
             let (d, w, _) = seen_through(near.replace("X", x))?
-            let rgb = w.shoot(d, Trial { scene: "", samples: 64 }, "album_near")?
+            let rgb = w.shoot(d, Trial { scene: "", samples: 32 }, "album_near")?
             let (sum, off) = (0.0f64, 0.0f64)
             for j in 1u64..119 { for i in 1u64..159 {
                 let k = 3 * (160 * j + i)
@@ -222,7 +222,7 @@ test "engine: a picture of one colour looks like that paint, and its look stays"
             steps.push(off / sum)
         }
         assert steps[0] > 0.005
-        for x in steps { assert std.f64.abs(x / steps[0] - 1.0) < 0.15 }
+        for x in steps { assert std.f64.abs(x / steps[0] - 1.0) < 0.05 }
     }
 }
 
@@ -245,7 +245,7 @@ test "engine: through a hole in a picture one sees the wall, and light falls on 
             let text = hung(path, r##"{"id":"own"MORE},{"id":"wall","color":"#d0c020"}"##.replace("MORE", material), EVERY, wall).replace("\"ambient_power\":1", "\"ambient_power\":0.1")
             let (d, w, r) = seen_through(text)?
             assert codes(r) == ""
-            let rgb = w.shoot(d, Trial { scene: "", samples: 64 }, "album_holes")?
+            let rgb = w.shoot(d, Trial { scene: "", samples: 24 }, "album_holes")?
             // On the wall beside the card: lit, behind the left half, behind the right one. Then the card itself.
             let (lit, left, right) = (light_at(rgb, -0.4, 0.0, 0.1, 0.1), light_at(rgb, -0.1, 0.0, 0.1, 0.1), light_at(rgb, 0.05, 0.0, 0.06, 0.1))
             let (hole, card) = (light_at(rgb, 0.27, 0.0, 0.04, 0.1), light_at(rgb, 0.4, 0.0, 0.1, 0.1))

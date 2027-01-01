@@ -212,9 +212,10 @@ fn World.ink(w: World, p: Part, pelt: fur.Pelt) -> Vec<f32> {
 /// One direction of a map that holds a picture and the tile of a look.
 @derive(Copy)
 priv struct Side {
-    /// Pixels of one picture, and how many pictures lie one after another.
+    /// Pixels of one picture, how many pictures lie one after another, and pixels of the map that holds them all.
     px: u64
     cells: u64
+    wide: u64
     /// How many tiles go along all of them.
     tiles: f64
     /// What follows after the edge of a picture, and after that of the map.
@@ -225,27 +226,39 @@ priv struct Side {
 /// The longest side of a map that is made larger than its picture for the sake of the relief, and of any map.
 const RELIEF_PX: u64 = 2048
 const PRINT_PX: u64 = 4096
+/// And how many times it may hold its picture, or twice that in a mirror.
+const MOTIFS: u64 = 64
 
 /// Beyond the edges of its picture a part needs a whole number of tiles, so the map holds as many pictures as come
 /// closest to one. In a mirror every second of them is turned over, and the relief must not be. Where the part ends
 /// with the picture, the other edge of it must not shine through.
 priv fn Side.plan(pixels: u64, long: f64, past: bool, wrap: rigglb.Wrap, look: Look) -> Side {
     let picture = if past { wrap } else { rigglb.Wrap.Clamp }
-    if look.px == 0 { return Side { px: pixels, cells: 1, tiles: 0.0, picture, map: picture } }
+    if look.px == 0 { return Side { px: pixels, cells: 1, wide: pixels, tiles: 0.0, picture, map: picture } }
     let tiles = long / look.tile_m.to_f64()
     let one = if picture is .Mirror { 2u64 } else { 1u64 }
-    let need = std.num.min(std.f64.ceil(tiles * look.px.to_f64()), RELIEF_PX.to_f64()).to_u64()
-    let px = std.num.clamp(std.num.max(pixels, need), 2, PRINT_PX / one)
-    if picture is .Clamp { return Side { px, cells: 1, tiles, picture, map: picture } }
-    let best = Side { px, cells: one, tiles: std.num.max(std.f64.round(tiles * one.to_f64()), 1.0), picture, map: .Repeat }
-    let off = std.f64.abs(best.tiles / (tiles * one.to_f64()) - 1.0)
-    for k in 2u64..=6 {
+    // At least one whole tile goes on a small motif that is repeated.
+    let few = if picture is .Clamp { 1u64 } else { one * std.num.clamp(std.f64.ceil(1.0 / (tiles * one.to_f64())), 1.0, MOTIFS.to_f64()).to_u64() }
+    let px = std.num.clamp(pixels, 2, PRINT_PX / few)
+    // The pixels that the threads under one picture need. Where the picture has fewer, the map has those of the
+    // tile, one for one: between two of them a thread would be a blur.
+    let need = tiles * look.px.to_f64()
+    let fine = need > px.to_f64() && need <= RELIEF_PX.to_f64()
+    let most = std.num.max(px, std.num.min(std.f64.round(need), RELIEF_PX.to_f64()).to_u64())
+    if picture is .Clamp {
+        let own = most.to_f64() / look.px.to_f64()
+        return Side { px, cells: 1, wide: most, tiles: if fine && std.f64.abs(own / tiles - 1.0) < 0.01 { own } else { tiles }, picture, map: picture }
+    }
+    let best = Side { px, cells: few, wide: 0, tiles: 1.0, picture, map: .Repeat }
+    let off = 1.0e30f64
+    for k in few / one..=MOTIFS {
         let cells = k * one
-        if off < 0.05 || cells * px > PRINT_PX { break }
+        if off < 0.05 || off < 1.0e30 && cells * most > PRINT_PX { break }
         let n = std.num.max(std.f64.round(tiles * cells.to_f64()), 1.0)
         let miss = std.f64.abs(n / (tiles * cells.to_f64()) - 1.0)
         if miss < off { off = miss; best.cells = cells; best.tiles = n }
     }
+    best.wide = if fine { best.tiles.to_u64() * look.px } else { best.cells * most }
     best
 }
 
@@ -298,7 +311,7 @@ fn Press.pull(mut x: Press, w: World, p: Part, print: Print, mut g: bloodshot.Ge
     let light = toned(holds, if own { WHITEST } else { 1.0 }, if doubled { look.translucency } else { 0.0 })
     let m = if look.px > 0 {
         let texels = look.under(pic, light, a, b)
-        look.bound(g.bake_pbr16(texels, (a.px * a.cells).to_u32(), (b.px * b.cells).to_u32(), (size[0] * a.cells.to_f64()).to_f32(), (size[1] * b.cells.to_f64()).to_f32())?)
+        look.bound(g.bake_pbr16(texels, a.wide.to_u32(), b.wide.to_u32(), (size[0] * a.cells.to_f64()).to_f32(), (size[1] * b.cells.to_f64()).to_f32())?)
     } else {
         let bytes: Vec<u8> = Vec.from_fn(768, |i| rigglb.srgb_byte(light[i]))
         let rgba: Vec<u8> = Vec.with_capacity(pic.rgba.len())
@@ -361,10 +374,24 @@ priv fn rigglb.Picture.holes(p: rigglb.Picture, strength: f32, a: Side, b: Side,
     g.scalar_image16(wide.to_u32(), high.to_u32(), out)?
 }
 
+/// As many pictures beside and below each other as the two sides say.
+priv fn rigglb.Picture.rows(p: rigglb.Picture, a: Side, b: Side) -> rigglb.Picture {
+    if a.cells * b.cells == 1 { return p.clone() }
+    let (wide, high) = (p.wide * a.cells, p.high * b.cells)
+    let rgba: Vec<u8> = Vec.with_capacity(4 * wide * high)
+    for y in 0..high {
+        for x in 0..wide {
+            let i = 4 * (b.picture.pixel(y.to_i64(), p.high) * p.wide + a.picture.pixel(x.to_i64(), p.wide))
+            for c in 0u64..4 { rgba.push(p.rgba[i + c]) }
+        }
+    }
+    rigglb.Picture { wide, high, rgba }
+}
+
 /// The colours of a picture over the relief of the look: one map with both.
 priv fn Look.under(l: Look, pic: rigglb.Picture, light: [f32], a: Side, b: Side) -> Vec<bloodshot.PbrSample3D> {
-    let p = pic.sized(a.px, b.px, a.picture, b.picture)
-    let (wide, high) = (a.px * a.cells, b.px * b.cells)
+    let (wide, high) = (a.wide, b.wide)
+    let p = pic.sized(a.px, b.px, a.picture, b.picture).rows(a, b).sized(wide, high, a.map, b.map)
     // The tile, brought near to the size of these pixels, so that what is smaller is averaged and not skipped.
     let (px, small): (u64, Vec<bloodshot.PbrSample3D>) = (l.px, [])
     while px > 1 && 2.0 * wide.to_f64() <= a.tiles * px.to_f64() && 2.0 * high.to_f64() <= b.tiles * px.to_f64() {
@@ -375,7 +402,7 @@ priv fn Look.under(l: Look, pic: rigglb.Picture, light: [f32], a: Side, b: Side)
     let out: Vec<bloodshot.PbrSample3D> = Vec.with_capacity(wide * high)
     for y in 0..high {
         for x in 0..wide {
-            let i = 4 * (b.picture.pixel(y.to_i64(), b.px) * a.px + a.picture.pixel(x.to_i64(), a.px))
+            let i = 4 * (y * wide + x)
             let s = tile_at(tile, px, (x.to_f64() + 0.5) / wide.to_f64() * a.tiles, (y.to_f64() + 0.5) / high.to_f64() * b.tiles)
             let c = bloodshot.v3(light[p.rgba[i].to_u64()], light[256 + p.rgba[i + 1].to_u64()], light[512 + p.rgba[i + 2].to_u64()])
             s.color = tinted(c, tinted(s.color, l.gain)).min(bloodshot.v3(1.0, 1.0, 1.0))
