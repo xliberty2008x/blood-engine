@@ -132,7 +132,10 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     if !r.ok && a.command != "check" { return true }
     // All the rest of a scene can be checked before its cloths are laid.
     r.ok = true
-    if a.command != "export" && a.command != "audit" { world.grow(doc, a.hair, mut r) }
+    if a.command != "export" && a.command != "audit" { world.grow(doc, a.hair, mut r) } else {
+        let n = world.unprint()
+        if n > 0 && a.command == "export" { r.warn("left_out", "pictures", "the package holds no pictures: $n parts have the mean colour of theirs instead, and holes in them are closed") }
+    }
     if !r.ok { return true }
     // What helps the denoiser, the colour and the way that each pixel faces, is as noisy as the light where hairs
     // are thinner than a pixel. It has to be cleaned first.
