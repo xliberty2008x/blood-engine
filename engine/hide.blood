@@ -110,8 +110,10 @@ pub fn World.grow(mut w: World, d: SceneDoc, share: f64, mut r: Report) {
         if pelt.count() == 0 { continue }
         // The colours that the scene names win, then those of the file, then the surface itself.
         let own = numbers(p.color)
-        let root = dyed(f.root, pelt, if p.hair.root.len() > 0 { p.hair.root } else { own })
-        let tip = dyed(f.tip, pelt, if p.hair.tip.len() > 0 { p.hair.tip } else if p.hair.root.len() > 0 { p.hair.root } else { own })
+        let none: Vec<f32> = []
+        let ink = if p.hair.root.len() > 0 { none.clone() } else { w.ink(p, pelt) }
+        let root = dyed(f.root, pelt, if p.hair.root.len() > 0 { p.hair.root } else { own }, ink)
+        let tip = dyed(f.tip, pelt, if p.hair.tip.len() > 0 { p.hair.tip } else if p.hair.root.len() > 0 { p.hair.root } else { own }, if p.hair.tip.len() > 0 { none } else { ink })
         let look = bloodshot.Material3D { fiber: true, roughness: f.roughness.to_f32() }
         w.hides.push(Hide { part: i, thick: pelt.thick(), pelt, root, tip, look, min_px: f.min_px, most: STOUT * f.length_mm * 0.001 })
     }
@@ -177,14 +179,16 @@ priv fn blended(x: [f32], size: u64, from: [[u64; 3]], share: [(f32, f32)]) -> V
     out
 }
 
-/// One colour for each hair: the given one, or what the points of the surface have where the hair grows.
-priv fn dyed(given: Option<str>, pelt: fur.Pelt, own: [f32]) -> Vec<f32> {
+/// One colour for each hair: the given one, or what the points of the surface have where the hair grows, times the
+/// `ink` of a picture there.
+priv fn dyed(given: Option<str>, pelt: fur.Pelt, own: [f32], ink: [f32]) -> Vec<f32> {
     if given is .Some(text) && color(text) is .Some(c) {
         let out: Vec<f32> = Vec.with_capacity(3 * pelt.count())
         for _ in 0..pelt.count() { for x in [c.x, c.y, c.z] { out.push(std.f32.min(x, WHITEST)) } }
         return out
     }
     let out = pelt.at_roots(own, 3) catch { _ => Vec.filled(3 * pelt.count(), 0.5f32) }
+    for i in 0..ink.len() { out[i] *= ink[i] }
     for x in mut out { x = std.f32.clamp(x, 0.0, WHITEST) }
     out
 }

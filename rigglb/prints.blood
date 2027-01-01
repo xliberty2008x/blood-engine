@@ -1,0 +1,219 @@
+/// The pictures of a model file: what glTF calls the `baseColorTexture` of a material, and on which faces it lies.
+namespace rigglb
+
+/// What the pixels do to the things behind.
+@derive(Copy)
+pub enum Cover {
+    /// They hide everything, whatever they say about it.
+    Whole
+    /// A pixel that covers less than this is a hole.
+    Cut { least: f32 }
+    /// A pixel lets through as much as it does not cover.
+    Partly
+}
+
+/// Where a picture lies in the texture coordinates of a mesh: first its size, then a turn, then a move.
+@derive(Copy)
+pub struct Lay { pub u: f64 = 0.0, pub v: f64 = 0.0, pub turn: f64 = 0.0, pub wide: f64 = 1.0, pub high: f64 = 1.0 }
+
+/// The point of the picture under a point of the mesh. Both run from 0 to 1, to the right and down, as in glTF.
+pub fn Lay.at(l: Lay, u: f64, v: f64) -> (f64, f64) {
+    let (s, c) = (std.f64.sin(l.turn), std.f64.cos(l.turn))
+    let (x, y) = (l.wide * u, l.high * v)
+    (c * x + s * y + l.u, c * y - s * x + l.v)
+}
+
+/// A picture on one primitive of one node.
+@derive(Copy)
+pub struct Print {
+    /// Their numbers in the file.
+    pub node: u64
+    pub primitive: u64
+    /// Its place in `Prints.files`.
+    pub file: u64
+    pub across: Wrap
+    pub down: Wrap
+    pub cover: Cover
+    /// Linear red, green and blue that the picture is multiplied by, and the same for what it covers.
+    pub tint: [f32; 4]
+    pub lay: Lay
+}
+
+/// The bytes of one picture within the GLB.
+pub struct PictureFile { pub name: str, pub start: u64, pub size: u64 }
+
+/// A picture that a primitive has and that is not among the prints: `what` it is for, and `why`.
+pub struct Unprinted { pub node: u64, pub primitive: u64, pub what: str, pub why: str }
+
+pub struct Prints {
+    pub files: Vec<PictureFile> = []
+    pub list: Vec<Print> = []
+    pub left: Vec<Unprinted> = []
+    /// Does the file say anything about pictures?
+    pub any: bool = false
+    /// What each node of the file is called, or `nodes[3]` where it has no name.
+    pub names: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Shift { offset: Vec<f64> = [0.0, 0.0], rotation: f64 = 0.0, scale: Vec<f64> = [1.0, 1.0], texCoord: Option<u64> }
+@derive(std.Json)
+priv struct InfoMore { KHR_texture_transform: Option<Shift> }
+@derive(std.Json)
+priv struct Info { index: u64, texCoord: u64 = 0, extensions: Option<InfoMore> }
+@derive(std.Json)
+priv struct Pbr { baseColorFactor: Vec<f32> = [1.0, 1.0, 1.0, 1.0], baseColorTexture: Option<Info>, metallicRoughnessTexture: Option<Info> }
+@derive(std.Json)
+priv struct PrintMaterial {
+    pbrMetallicRoughness: Option<Pbr>, normalTexture: Option<Info>, occlusionTexture: Option<Info>, emissiveTexture: Option<Info>
+    alphaMode: str = "OPAQUE", alphaCutoff: f32 = 0.5
+}
+@derive(std.Json)
+priv struct Texture { source: Option<u64>, sampler: Option<u64> }
+@derive(std.Json)
+priv struct PrintSampler { wrapS: u64 = 10497, wrapT: u64 = 10497 }
+@derive(std.Json)
+priv struct Image { name: str = "", uri: Option<str>, bufferView: Option<u64> }
+@derive(std.Json)
+priv struct View { buffer: u64 = 0, byteOffset: u64 = 0, byteLength: u64 }
+@derive(std.Json)
+priv struct PrintAttributes { TEXCOORD_0: Option<u64> }
+@derive(std.Json)
+priv struct PrintPrimitive { attributes: PrintAttributes, material: Option<u64> }
+@derive(std.Json)
+priv struct PrintMesh { primitives: Vec<PrintPrimitive> }
+@derive(std.Json)
+priv struct PrintNode { name: str = "", mesh: Option<u64> }
+@derive(std.Json)
+priv struct PrintDocument {
+    nodes: Vec<PrintNode> = [], meshes: Vec<PrintMesh> = [], materials: Vec<PrintMaterial> = [], textures: Vec<Texture> = []
+    samplers: Vec<PrintSampler> = [], images: Vec<Image> = [], bufferViews: Vec<View> = []
+}
+
+const OTHER: str = "only the colour of a surface is read"
+priv fn Prints.miss(mut p: Prints, node: u64, primitive: u64, what: str, why: str) { p.left.push(Unprinted { node, primitive, what: what.clone(), why: why.clone() }) }
+
+/// Find the pictures of a GLB. What else it says is for others to judge: only what concerns the pictures is an
+/// error here.
+pub fn prints(glb: [u8]) -> Prints fails { Problem } {
+    if glb.len() < 20 || word(glb, 0) != 0x46546c67 { fail issue("header", "header", "this is not a GLB") }
+    let end = 20 + word(glb, 12)
+    if end > glb.len() { fail issue("header", "JSON", "the file ends too early") }
+    let doc = try { std.json.decode_bytes<PrintDocument>(glb[20..end])? } catch {
+        std.json.Bad { at, .. } => fail issue("json", "JSON", "byte $at is not what glTF has there")
+    }
+    let out = Prints { any: doc.images.len() + doc.textures.len() > 0 }
+    // The place in `files` of every image that somebody uses.
+    let known: Map<u64, u64> = Map.new()
+    for n in 0..doc.nodes.len() {
+        out.names.push(if doc.nodes[n].name == "" { "nodes[$n]" } else { doc.nodes[n].name.clone() })
+        let .Some(mesh) = doc.nodes[n].mesh else { continue }
+        if mesh >= doc.meshes.len() { fail issue("mesh", "nodes[$n].mesh", "invalid mesh index") }
+        for k in 0..doc.meshes[mesh].primitives.len() {
+            let p = doc.meshes[mesh].primitives[k]
+            let .Some(id) = p.material else { continue }
+            if id >= doc.materials.len() { fail issue("material", "meshes[$mesh].primitives[$k].material", "invalid material index") }
+            let m = doc.materials[id]
+            if m.normalTexture.is_some() { out.miss(n, k, "normalTexture", OTHER) }
+            if m.occlusionTexture.is_some() { out.miss(n, k, "occlusionTexture", OTHER) }
+            if m.emissiveTexture.is_some() { out.miss(n, k, "emissiveTexture", OTHER) }
+            let .Some(pbr) = m.pbrMetallicRoughness else { continue }
+            if pbr.metallicRoughnessTexture.is_some() { out.miss(n, k, "metallicRoughnessTexture", OTHER) }
+            let .Some(info) = pbr.baseColorTexture else { continue }
+            let at = "materials[$id].pbrMetallicRoughness.baseColorTexture"
+            if info.index >= doc.textures.len() { fail broken("$at.index", "there is no such texture") }
+            let t = doc.textures[info.index]
+            let lay = Lay {}
+            let channel = info.texCoord
+            if info.extensions is .Some(x) && x.KHR_texture_transform is .Some(s) {
+                if s.offset.len() != 2 || s.scale.len() != 2 || !std.f64.is_finite(s.offset[0] + s.offset[1] + s.scale[0] + s.scale[1] + s.rotation) { fail broken("$at.extensions.KHR_texture_transform", "expected two finite numbers each for offset and scale, and one for rotation") }
+                lay = Lay { u: s.offset[0], v: s.offset[1], turn: s.rotation, wide: s.scale[0], high: s.scale[1] }
+                channel = s.texCoord ?? channel
+            }
+            if channel != 0 || p.attributes.TEXCOORD_0.is_none() { out.miss(n, k, "baseColorTexture", "it lies over TEXCOORD_$channel; put its coordinates into TEXCOORD_0"); continue }
+            // WebP and KTX stand in extensions, sometimes beside a PNG.
+            let .Some(image) = t.source else { out.miss(n, k, "baseColorTexture", "its format is that of an extension; save the picture as PNG"); continue }
+            let (across, down) = if t.sampler is .Some(i) {
+                if i >= doc.samplers.len() { fail broken("textures[${info.index}].sampler", "there is no such sampler") }
+                (wrap(doc.samplers[i].wrapS, i)?, wrap(doc.samplers[i].wrapT, i)?)
+            } else { (Wrap.Repeat, Wrap.Repeat) }
+            if pbr.baseColorFactor.len() != 4 { fail broken("materials[$id].pbrMetallicRoughness.baseColorFactor", "expected four numbers from 0 to 1") }
+            let tint = [0.0f32; 4]
+            for i in 0u64..4 {
+                tint[i] = pbr.baseColorFactor[i]
+                if !(tint[i] >= 0.0 && tint[i] <= 1.0) { fail broken("materials[$id].pbrMetallicRoughness.baseColorFactor", "expected four numbers from 0 to 1") }
+            }
+            let cover = if m.alphaMode == "MASK" { Cover.Cut { least: m.alphaCutoff } } else if m.alphaMode == "BLEND" { Cover.Partly } else { Cover.Whole }
+            let file = if known.get_cloned(image) is .Some(f) { f } else {
+                out.files.push(kept(doc, image, glb, end)?)
+                known.insert(image, out.files.len() - 1)
+                out.files.len() - 1
+            }
+            out.list.push(Print { node: n, primitive: k, file, across, down, cover, tint, lay })
+        }
+    }
+    out
+}
+
+priv fn wrap(mode: u64, sampler: u64) -> Wrap fails { Problem } {
+    if mode == 10497 { .Repeat } else if mode == 33071 { .Clamp } else if mode == 33648 { .Mirror }
+    else { fail broken("samplers[$sampler]", "$mode is not a way to go on beyond the edge") }
+}
+
+/// Where the bytes of an image stand. `end`: the end of the JSON, where the chunk with all the bytes begins.
+priv fn kept(doc: PrintDocument, image: u64, glb: [u8], end: u64) -> PictureFile fails { Problem } {
+    let at = "images[$image]"
+    if image >= doc.images.len() { fail broken(at, "there is no such image") }
+    let i = doc.images[image]
+    let .Some(v) = i.bufferView else { fail broken(at, "the picture ${i.name} is not in the file; embed it") }
+    if v >= doc.bufferViews.len() || doc.bufferViews[v].buffer != 0 { fail broken(at, "its bytes are not in the file; embed them") }
+    let from = end + 8 + doc.bufferViews[v].byteOffset
+    let size = doc.bufferViews[v].byteLength
+    if size == 0 || from > glb.len() || glb.len() - from < size { fail broken(at, "its bytes end beyond the file") }
+    PictureFile { name: i.name.clone(), start: from, size }
+}
+
+/// Take out of a GLB what it says about pictures, for a reader that would stumble over them. Nothing else in the
+/// file moves: blanks stand where that was.
+pub fn drop_pictures(mut glb: Vec<u8>) fails { Problem } {
+    if glb.len() < 20 || 20 + word(glb, 12) > glb.len() { fail issue("header", "JSON", "the file ends too early") }
+    let said = try { pictured(glb[20..20 + word(glb, 12)])? } catch { std.json.Bad { at, .. } => fail issue("json", "JSON", "byte $at is not JSON") }
+    for (from, to, text) in said {
+        if to - from < text.len() { continue }
+        for i in from..to { glb[20 + i] = if i - from < text.len() { text.byte(i - from) } else { ' ' } }
+    }
+}
+
+/// Where the JSON of a file speaks of pictures, and what to say there instead.
+priv fn pictured(json: [u8]) -> Vec<(u64, u64, str)> fails { std.json.Bad } {
+    let out: Vec<(u64, u64, str)> = []
+    let p = std.json.Pull.new(json)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        let from = p.offset()
+        if std.json.key_eq(key, "materials") { textures_in(mut p, mut out)? }
+        else if std.json.key_eq(key, "images") || std.json.key_eq(key, "textures") || std.json.key_eq(key, "samplers") { p.skip_value()?; out.push((from, p.offset(), "[]")) }
+        else if std.json.key_eq(key, "extensionsUsed") || std.json.key_eq(key, "extensionsRequired") {
+            let kept: Vec<str> = []
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { let name = p.read_str()?; if !name.contains("_texture_") { kept.push("\"$name\"") } }
+            out.push((from, p.offset(), "[${std.text.join(kept, ",")}]"))
+        } else { p.skip_value()? }
+    }
+    out
+}
+
+/// All that a material says about textures, whichever extension says it: their names end alike.
+priv fn textures_in(mut p: std.json.Pull, mut out: Vec<(u64, u64, str)>) fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Object => {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(key) {
+                let from = p.offset()
+                if std.json.key_str(key)?.ends_with("Texture") { p.skip_value()?; out.push((from, p.offset(), "null")) } else { textures_in(mut p, mut out)? }
+            }
+        }
+        .Array => { p.enter_array()?; while p.next_elem_kind()? is .Some(_) { textures_in(mut p, mut out)? } }
+        _ => p.skip_value()?
+    }
+}

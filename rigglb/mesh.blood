@@ -282,7 +282,7 @@ fn geometry(doc: Document, bin: [u8], skin: u64, mut order: Order, mut model: Mo
             } else { "" }
             let vertices=model.vertices.len()/14-vertex
             model.surfaces.push(Surface {
-                node: title(node,i), material
+                node: title(node,i), material, node_id: i, primitive: j
                 vertex, vertices, index, indices: model.indices.len()-index
                 uv: p.attributes.uv.is_some(), color: p.attributes.color.is_some()
                 hair: hair(doc,bin,p.attributes,vertices,seat,along,at)?

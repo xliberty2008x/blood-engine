@@ -79,7 +79,7 @@ pub fn CameraDoc.lens(c: CameraDoc) -> bloodshot.Camera3D {
     if c.f_stop > 0.0 { lens.f_stop(0.024, c.f_stop.to_f32()) } else { lens }
 }
 
-priv fn mean_paint(color: [bloodshot.V3]) -> bloodshot.V3 {
+fn mean_paint(color: [bloodshot.V3]) -> bloodshot.V3 {
     let sum = bloodshot.v3(0.0, 0.0, 0.0)
     for c in color { sum = sum.add(c) }
     sum.mul(1.0 / std.num.max(color.len(), 1).to_f32())
@@ -100,6 +100,9 @@ pub struct Stage {
     looks: Vec<bloodshot.Material3D>
     /// A part may read its UVs the other way than most of the scene.
     turned: Vec<Option<bloodshot.Material3D>>
+    /// Looks with pictures, and which of them each part has.
+    press: Press
+    printed: Vec<Option<u64>>
     still: bloodshot.Geometry3DMark
     draws: u64
     /// The hair of the parts that stand still, as far as it is laid.
@@ -141,11 +144,15 @@ pub fn Stage.new(w: World, d: SceneDoc, opt: FrameOptions) -> Stage fails { bloo
         title: d.name.clone(), duration_ns: bloodshot.ms(100), rig: move shot, geometry: bloodshot.Geometry3D {}
         spec: if fine { twice } else { canvas }, tl: seq.compile_timeline()?, audio: []
     }
-    let s = Stage { scene, canvas, looks: [], turned: Vec.filled(w.looks.len(), .None), still: bloodshot.Geometry3DMark {}, draws: 0, combed: [] }
+    let s = Stage { scene, canvas, looks: [], turned: Vec.filled(w.looks.len(), .None), press: Press {}, printed: [], still: bloodshot.Geometry3DMark {}, draws: 0, combed: [] }
     for l in w.looks { s.looks.push(l.trace(mut s.scene.geometry, w.metric_uv)?) }
-    for p in w.parts {
-        if p.metric_uv != w.metric_uv && s.turned[p.look].is_none() { s.turned[p.look] = .Some(w.looks[p.look].trace(mut s.scene.geometry, p.metric_uv)?) }
-        if p.mover is .Nothing && w.shows(p) { s.add(w, p)? }
+    for i in 0..w.parts.len() {
+        let p = w.parts[i]
+        let printed: Option<u64> = .None
+        if p.print is .Some(print) { if w.shows(p) { printed = .Some(s.press.pull(w, p, print, mut s.scene.geometry)?) } }
+        else if p.metric_uv != w.metric_uv && s.turned[p.look].is_none() { s.turned[p.look] = .Some(w.looks[p.look].trace(mut s.scene.geometry, p.metric_uv)?) }
+        s.printed.push(printed)
+        if p.mover is .Nothing && w.shows(p) { s.add(w, i)? }
     }
     for g in w.groves { s.plant(g, w)? }
     s.scene.rig.card = s.scene.geometry.add(bloodshot.Mesh3D.panel())
@@ -182,8 +189,10 @@ priv fn Stage.plant(mut s: Stage, g: Grove, w: World) fails { bloodshot.Error } 
 /// Whether the part has a surface to be drawn. The hair on it is another matter.
 fn World.shows(w: World, p: Part) -> bool { !w.looks[p.look].bare && !p.is_curves() }
 
-priv fn Stage.add(mut s: Stage, w: World, p: Part) fails { bloodshot.Error } {
+priv fn Stage.add(mut s: Stage, w: World, i: u64) fails { bloodshot.Error } {
+    let p = w.parts[i]
     let look = w.looks[p.look]
+    if s.printed[i] is .Some(k) { return s.add_printed(p, look, k)? }
     let doubled = look.translucency > 0.0 && p.two_sided()
     // Vertex paint reaches neither the glow nor the light that goes through. The first takes a
     // draw for each colour, the second the mean colour of the part.
@@ -200,6 +209,21 @@ priv fn Stage.add(mut s: Stage, w: World, p: Part) fails { bloodshot.Error } {
         let shone = m.clone()
         if look.glow > 0.0 { shone.emission = look.paint(own).mul(look.glow) }
         s.scene.rig.draws.push(Draw { mesh: s.scene.geometry.painted_mesh(piece.mesh.clone(), paint)?, look: shone })
+    }
+}
+
+/// The same for a part with a picture, whose look `k` is in the press.
+priv fn Stage.add_printed(mut s: Stage, p: Part, look: Look, k: u64) fails { bloodshot.Error } {
+    let groups: Vec<(bloodshot.V3, Painted)> = []
+    if look.glow > 0.0 { groups = p.shape().by_color() } else { groups.push((look.tint, p.shape())) }
+    for (own, piece) in groups {
+        let x = s.press.made[k].1
+        let paint: Vec<bloodshot.Paint3D> = Vec.from_fn(piece.color.len(), |i| bloodshot.Paint3D { tint: x.paint(piece.color[i]), source: piece.mesh.positions[i] })
+        let mesh = piece.mesh.clone()
+        x.stretch(mut mesh)
+        let shone = x.look.clone()
+        if look.glow > 0.0 { shone.emission = x.paint(own).mul(look.glow) }
+        s.scene.rig.draws.push(Draw { mesh: s.scene.geometry.painted_mesh(move mesh, paint)?, look: shone })
     }
 }
 
@@ -244,7 +268,7 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
     let _ = s.scene.geometry.rewind(s.still)
     s.scene.rig.draws.truncate(s.draws)
     s.comb_still(w, c)?
-    for p in w.parts { if !(p.mover is .Nothing) && w.shows(p) { s.add(w, p)? } }
+    for i in 0..w.parts.len() { if !(w.parts[i].mover is .Nothing) && w.shows(w.parts[i]) { s.add(w, i)? } }
     for h in w.hides { if !(w.parts[h.part].mover is .Nothing) { let _ = s.comb(w, h, h.share(w, c, s.canvas.height_px.to_u64()))? } }
     s.scene.rig.lights = d.lights.clone()
     s.scene.rig.camera = c.lens()

@@ -1,0 +1,135 @@
+/// Pictures in memory: what a PNG shows, its light at a point, and the same picture with another number of pixels.
+namespace rigglb
+
+fn broken(at: str, message: str) -> Problem { issue("broken", at, message) }
+fn unread(at: str, message: str) -> Problem { issue("unread", at, message) }
+
+/// Rows from the top, four bytes for each pixel: red, green and blue as sRGB, then how much the pixel covers.
+/// Colour is not multiplied by that.
+pub struct Picture { pub wide: u64, pub high: u64, pub rgba: Vec<u8> }
+
+/// The longest side and the most pixels that a picture may have. 64 million of them take 256 MB.
+pub const PICTURE_SIDE: u64 = 16384
+pub const PICTURE_PIXELS: u64 = 67108864
+
+/// Read a picture, whatever its file is called. `code` is `broken` for a file that is not whole, and `unread` for
+/// one that is sound but of a kind that is not read here.
+pub fn read_picture(file: [u8]) -> Picture fails { Problem } {
+    if file.len() >= 8 && file[0..8] == PNG { return read_png(file)? }
+    if file.len() >= 3 && file[0] == 255u8 && file[1] == 216u8 && file[2] == 255u8 { fail unread("header", "this is a JPEG; save the picture as PNG") }
+    if file.len() >= 12 && file[0] == 'R' && file[1] == 'I' && file[8] == 'W' && file[9] == 'E' { fail unread("header", "this is a WebP; save the picture as PNG") }
+    if file.len() >= 12 && file[1] == 'K' && file[2] == 'T' && file[3] == 'X' { fail unread("header", "this is a KTX; save the picture as PNG") }
+    fail broken("header", "this is not a PNG")
+}
+
+/// What lies beyond the edge of a picture.
+@derive(Copy, Eq)
+pub enum Wrap { Repeat, Clamp, Mirror }
+
+/// The light that each of the 256 steps of an sRGB byte stands for.
+pub fn srgb_light() -> Vec<f32> {
+    Vec.from_fn(256, |i| {
+        let x = i.to_f64() / 255.0
+        (if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }).to_f32()
+    })
+}
+
+/// The byte for an amount of light from 0 to 1.
+pub fn srgb_byte(x: f32) -> u8 {
+    let c = std.f32.clamp(x, 0.0, 1.0)
+    ((if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 }) * 255.0 + 0.5).to_u8()
+}
+
+/// The pixel that stands at place `i` of a row of `n`, when the row goes on beyond its ends.
+pub fn Wrap.pixel(w: Wrap, i: i64, n: u64) -> u64 {
+    let size = n.to_i64()
+    if i >= 0 && i < size { return i.to_u64() }
+    match w {
+        .Clamp => if i < 0 { 0u64 } else { n - 1 }
+        .Repeat => { let r = i % size; (if r < 0 { r + size } else { r }).to_u64() }
+        .Mirror => {
+            let r = i % (2 * size)
+            let k = if r < 0 { r + 2 * size } else { r }
+            (if k < size { k } else { 2 * size - 1 - k }).to_u64()
+        }
+    }
+}
+
+/// Linear red, green and blue at a point of the picture, and how much it covers there, mixed from the four nearest
+/// pixels. `u` runs to the right and `v` down, 1 is the whole picture. `table` is `srgb_light()`.
+pub fn Picture.at(p: Picture, table: [f32], across: Wrap, down: Wrap, u: f64, v: f64) -> [f32; 4] {
+    let (x, y) = (u * p.wide.to_f64() - 0.5, v * p.high.to_f64() - 0.5)
+    let out = [0.0f32; 4]
+    // So far away no pixel can be told from its neighbour.
+    if !(std.f64.abs(x) < 1.0e15 && std.f64.abs(y) < 1.0e15) { return out }
+    let (i, j) = (std.f64.floor(x), std.f64.floor(y))
+    let (s, t) = ((x - i).to_f32(), (y - j).to_f32())
+    for k in 0u64..4 {
+        let share = (if k % 2 == 0 { 1.0 - s } else { s }) * (if k < 2 { 1.0 - t } else { t })
+        if share == 0.0 { continue }
+        let at = 4 * (down.pixel(j.to_i64() + (k / 2).to_i64(), p.high) * p.wide + across.pixel(i.to_i64() + (k % 2).to_i64(), p.wide))
+        let cover = share * p.rgba[at + 3].to_f32() / 255.0
+        for c in 0u64..3 { out[c] += cover * table[p.rgba[at + c].to_u64()] }
+        out[3] += cover
+    }
+    if out[3] > 0.0 { for c in 0u64..3 { out[c] /= out[3] } }
+    out
+}
+
+/// Which pixels of a row of `from` one of `to` is mixed of: the first of them, and the share of each.
+priv fn shares(from: u64, to: u64) -> Vec<(i64, Vec<f32>)> {
+    let step = from.to_f64() / to.to_f64()
+    let reach = std.num.max(step, 1.0)
+    Vec.from_fn(to, |i| -> (i64, Vec<f32>) {
+        let mid = (i.to_f64() + 0.5) * step - 0.5
+        let first = std.f64.ceil(mid - reach).to_i64()
+        let w: Vec<f32> = []
+        let sum = 0.0f64
+        let k = first
+        while k.to_f64() < mid + reach {
+            let s = std.num.max(1.0 - std.f64.abs(k.to_f64() - mid) / reach, 0.0)
+            w.push(s.to_f32())
+            sum += s
+            k += 1
+        }
+        for x in mut w { x = (x.to_f64() / sum).to_f32() }
+        (first, w)
+    })
+}
+
+/// The same picture with so many pixels. Light is what is mixed, not the bytes that stand for it, and a pixel has as
+/// much say as it covers. Beyond the edges it goes on as `across` and `down` say.
+pub fn Picture.sized(p: Picture, wide: u64, high: u64, across: Wrap, down: Wrap) -> Picture {
+    if wide == p.wide && high == p.high { return Picture { wide, high, rgba: p.rgba.clone() } }
+    let table = srgb_light()
+    let columns = shares(p.wide, wide)
+    let rows = shares(p.high, high)
+    // First every row gets its new length, and then the rows are mixed.
+    let lean: Vec<f32> = Vec.filled(4 * wide * p.high, 0.0)
+    for y in 0..p.high {
+        for x in 0..wide {
+            let sum = [0.0f32; 4]
+            let first = columns[x].0
+            for k in 0..columns[x].1.len() {
+                let at = 4 * (y * p.wide + across.pixel(first + k.to_i64(), p.wide))
+                let cover = p.rgba[at + 3].to_f32() / 255.0 * columns[x].1[k]
+                for c in 0u64..3 { sum[c] += cover * table[p.rgba[at + c].to_u64()] }
+                sum[3] += cover
+            }
+            for c in 0u64..4 { lean[4 * (y * wide + x) + c] = sum[c] }
+        }
+    }
+    let rgba: Vec<u8> = Vec.with_capacity(4 * wide * high)
+    for y in 0..high {
+        for x in 0..wide {
+            let sum = [0.0f32; 4]
+            for k in 0..rows[y].1.len() {
+                let at = 4 * (down.pixel(rows[y].0 + k.to_i64(), p.high) * wide + x)
+                for c in 0u64..4 { sum[c] += rows[y].1[k] * lean[at + c] }
+            }
+            for c in 0u64..3 { rgba.push(if sum[3] > 0.0 { srgb_byte(sum[c] / sum[3]) } else { 0u8 }) }
+            rgba.push((std.f32.clamp(sum[3], 0.0, 1.0) * 255.0 + 0.5).to_u8())
+        }
+    }
+    Picture { wide, high, rgba }
+}

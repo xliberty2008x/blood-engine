@@ -1,0 +1,183 @@
+namespace rigglb
+
+/// Eleven by nine pixels of every kind that PNG knows, made by ImageMagick and Pillow, with all five filters among
+/// them, and the check sum of the pixels as Pillow reads them.
+priv const KINDS: [(str, u64, str); 10] = [
+    // one bit of gray
+    ("bit1", 0x1984a53a, "89504e470d0a1a0a0000000d494844520000000b000000090100000000cc1feb800000001f49444154789c63608000050686074cfc0c4c060c8cff1f323130303030000021c703278b96d0480000000049454e44ae426082")
+    // sixteen bits of gray, in seven passes
+    ("gray16_laced", 0xff55d372, "89504e470d0a1a0a0000000d494844520000000b000000091000000001e6986524000000894944415408d76588a10e02311005db5e93b76a0dc9aa6691179255e862910df2f058fcfd03028bc0e1f178fe008fc7e341342501326226e39c3b0e318d6970c5421a3de762c57c2fc58a45ce6cdce4a1bd34226796869fec3e1f0a8140a8250934426b4022690d48d7ede5363dcceef3d3e2b13caf9eebcbe6b5bd06e837a450d2f0bb2ae17f41a16ff9b81d67f611ca6e0000000049454e44ae426082")
+    // gray and how much it covers, in seven passes
+    ("graya8_laced", 0xddc55b06, "89504e470d0a1a0a0000000d494844520000000b000000090804000001396a2e30000000c24944415408d735c5414a03311400d01fe7fb93927412b10885c254d0a90b0fd08de8bad01b74ed997a08775e2407c8ca4d838581c0874020c68595b77862d95ee0aa839f37d8b66eb916ef6de5072f9eda0003e02eaefd8defd2e1fb830fe2b5f5ec78c696ef18f760a3093acc830ee2be59b0e0c0023e16cb3376dc338ec54d2eda388fb82966325f26d8201e4ec6df7aedfba3786eb2aa8a55557d59565d7103b250a64cf93affadf222e30854882951ea135db48423c8a2584eeafc8fceeaf317f44f59be4ec7e0b80000000049454e44ae426082")
+    // four colours of a palette, in seven passes
+    ("pal4_laced", 0x3e84f055, "89504e470d0a1a0a0000000d494844520000000b000000090203000001ee0d0e280000000c504c5445333838b2384f33b95db2b960251b887a000000324944415408d763106010600081350c220c7b8098318061f507064607105a7f0084581d181844431856b0c630acdaff078401fb0e0d7e67d8e69a0000000049454e44ae426082")
+    // a palette whose colours cover more and less
+    ("palclear", 0xa79d3102, "89504e470d0a1a0a0000000d494844520000000b000000090403000000164acb1e00000030504c5445c9e580c9b95484d67dc98e40848e4133e57f33b9514a8e3e118e44c95430c9283c844521b210b533541f33280e3310938806e2380000000474524e530080ff3ceeedfcef0000004449444154789c05c1c10d80201045c1b76413dbb322cf36612f3640a00243057e0ec693b0ced84d8efebac0b4243827dd768db21e09981b7ef1357091a13910c28251797e537319fcc38b5da70000000049454e44ae426082")
+    // red, green and blue
+    ("rgb8", 0x60b97b67, "89504e470d0a1a0a0000000d494844520000000b0000000908020000006b06417a0000008d49444154789c7dcf310ac2401005d0174c5c8288854a0a91809516d67a478f66ed21441bc5b02c2a5a2c422a618acff03ecc14d55a23fc99d2724a41cd999a592f3fd864f124b025702430e2c593511615898e3b73123712156d161f4a56445a220d910f872c12c35f6fdccb89491603021702a75e1eb0c8e2ddfb624f4d459df759042291cbef9a8e2b81dd1749102769577601f70000000049454e44ae426082")
+    // the same in sixteen bits
+    ("rgb16", 0x60b97b67, "89504e470d0a1a0a0000000d494844520000000b0000000910020000003b969d39000000206348524d00007a26000080840000fa00000080e8000075300000ea6000003a98000017709cba513c00000006624b4744ffffffffffff0958f7dc000000c64944415428cf9d91c10a824014458fe438c4202e2c5c8804ae6ae15affd14f6bdd47446e9442c2c2168f7843ccaacde370b99ce1bd898c391ea128c0daff660c5595e7005104b0dd025cafcabb5d38bfdf014e274fb12c00d602348df2f9acec1cc0eba57de73c853100cf27c0e301304d00fbbde6e3a82cfdc3c153ac2b401c03d435c03c4b49b92894a5dff79e42dc49f2fb5a9a86739959e629361bddf97653be5cc2b9f4cbd253bcdfe15fe83a65d95ff8dbf714e2963d65ca9bfe5de4ccc3a0fdb6fd00b5864eb06438dbf60000000049454e44ae426082")
+    // the same with one colour that stands for nothing
+    ("rgbclear", 0x73c5b3b8, "89504e470d0a1a0a0000000d494844520000000b0000000908020000006b06417a000000206348524d00007a26000080840000fa00000080e8000075300000ea6000003a98000017709cba513c0000000674524e5300050028000090189fb900000006624b474400ff00ff00ffa0bda7930000000774494d4507eb01010f36309112e9d00000008d4944415418d37dcf310ac2401005d0174c5c8288854a0a91809516d67a478f66ed21441bc5b02c2a5a2c422a618acff03ecc14d55a23fc99d2724a41cd999a592f3fd864f124b025702430e2c593511615898e3b73123712156d161f4a56445a220d910f872c12c35f6fdccb89491603021702a75e1eb0c8e2ddfb624f4d459df759042291cbef9a8e2b81dd174910276979f61e130000000049454e44ae426082")
+    // four numbers, in seven passes
+    ("rgba8_laced", 0x7669bcb3, "89504e470d0a1a0a0000000d494844520000000b0000000908060000019363e6bb0000010e4944415418d35dccb14ac35014c6f1ffd57bd1168c508780045128253a0444072d0e22b875b3631675f1018af828451c7d03973e4628e294a9d3d540a0e56a48305e875c511c3e7ee77c1c8e502176c211123d06564fb90c03bbbcff79bb2dd4c3c0c6c824a69b8883d0b33101310192d1a1866e028f896434d4104ce0ee46a8ab9e8d5832111d1331759e19c96800b4352c52d84a1b9f5311842b36c2e36f24fdcd0a3a06a6a6511b497faf022f87130d9e860fedca450eb359f3b39dba32cf613883fc05bec6429d6f581f51fbb46a9f57e7cebf5dd43ebbb5a4df0354056501eb45e39bf3dda90ab828dc71594169a09c37399effce3fb99fbbe3ba82960195432b83b5ac5139eb0cae9fbe01dfc0822945be3d390000000049454e44ae426082")
+    // the same in sixteen bits
+    ("rgba16", 0x7669bcb3, "89504e470d0a1a0a0000000d494844520000000b000000091006000000b4f40a6e000000206348524d00007a26000080840000fa00000080e8000075300000ea6000003a98000017709cba513c00000006624b4744ffffffffffff0958f7dc0000000774494d4507eb01010f36309112e9d0000001114944415428cfadd1b1cac2301885e1236d0c41c4c14a0711a1930ece7a8fde8ce065387b034e4aa4104909b186381c8a7ccb3ffdd3cb699a07b123a5361b20e7ba06b406feab25b05acde700008c4629018031ece3217755fd7dee3dbbdda624e0bee781d6ef3700ec76ecb02f17b92713f6f361fbfef75cc04a118e912f745d0800f07ab18b051b23eb9cdc4ab1eb750802ce997059126e1abe1882f7bcc00ebbaee5ce993d1ebd17708c84c763c2bf5fc40bd3a9733c679d6363949dcd9c137051c8ffd85ac25a13be5e7951ebb6e5393beca26097cbb615704ac357265c55848d217c381036868052d672b3290dfb7c16b0d68443201c02616b09370de11008771da1e7f37ee7fdd30900f6fbdbed0b48f7e94aa6c717de0000000049454e44ae426082")
+]
+
+priv fn half(c: u8) -> u8 { if c >= 'a' { c - 87u8 } else { c - 48u8 } }
+priv fn bytes(hex: str) -> Vec<u8> {
+    Vec.from_fn(hex.len() / 2, |i| half(hex.byte(2 * i)) * 16u8 + half(hex.byte(2 * i + 1)))
+}
+
+/// Is it refused, and with this code?
+priv fn refused(file: [u8], code: str) -> bool {
+    let p = try { read_picture(file)? } catch { Problem { code: c, .. } => return c == code }
+    p.wide == 0
+}
+
+test "rigglb: a PNG of every kind shows what its maker put in" {
+    for (name, sum, hex) in KINDS {
+        let p = read_picture(bytes(hex))?
+        assert p.wide == 11 && p.high == 9 && p.rgba.len() == 396
+        if std.hash.crc32(p.rgba).to_u64() != sum { provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("$name differs") }; assert false }
+    }
+}
+
+test "rigglb: a file that is cut, changed or not a PNG is refused, and the code says which" {
+    for (_, _, hex) in KINDS {
+        let file = bytes(hex)
+        for n in [0u64, 7, 20, 40, file.len() - 13, file.len() - 1] { assert refused(file[0..n], "broken") }
+        // Any changed byte of a part breaks its check sum.
+        for i in [18u64, 30, file.len() / 2, file.len() - 5] {
+            let bad = file.clone()
+            bad[i] = bad[i] ^ 16u8
+            assert refused(bad, "broken")
+        }
+    }
+    assert refused([255u8, 216u8, 255u8, 224u8, 0u8, 16u8, 'J', 'F', 'I', 'F', 0u8, 1u8], "unread")
+    assert refused(std.bytes.of_str("RIFF1234WEBPVP8 "), "unread")
+    assert refused(std.bytes.of_str("GIF89a, or anything else"), "broken")
+}
+
+priv fn run(w: Wrap) -> Vec<u64> { Vec.from_fn(13, |i| w.pixel(i.to_i64() - 5, 3)) }
+
+test "rigglb: a picture goes on beyond its edges as its sampler says" {
+    assert run(.Repeat) == [1u64, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1]
+    assert run(.Clamp) == [0u64, 0, 0, 0, 0, 0, 1, 2, 2, 2, 2, 2, 2]
+    assert run(.Mirror) == [1u64, 2, 2, 1, 0, 0, 1, 2, 2, 1, 0, 0, 1]
+}
+
+/// Two pixels side by side: black, and white that covers as much as `cover`.
+priv fn pair(cover: u8) -> Picture { Picture { wide: 2, high: 1, rgba: [0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, cover] } }
+
+test "rigglb: between pixels the light is mixed, not the bytes" {
+    let table = srgb_light()
+    let p = pair(255u8)
+    for (u, want) in [(0.25f64, 0.0f32), (0.75, 1.0), (0.5, 0.5), (0.375, 0.25), (0.0, 0.5)] {
+        // At the left edge the white pixel of the next copy is as near.
+        assert std.f32.abs(p.at(table, .Repeat, .Repeat, u, 0.5)[0] - want) < 0.0001
+    }
+    assert p.at(table, .Clamp, .Clamp, 0.0, 0.5)[0] == 0.0
+    assert p.at(table, .Mirror, .Mirror, 1.25, 7.0)[0] == 1.0
+    assert p.at(table, .Mirror, .Mirror, -0.25, 0.5)[0] == 0.0
+    for i in 0u64..256 { assert srgb_byte(table[i]).to_u64() == i }
+}
+
+test "rigglb: with another number of pixels the light and the cover stay" {
+    // Half of the light is the byte 188. What covers nothing has no say in the colour.
+    assert pair(255u8).sized(1, 1, .Clamp, .Clamp).rgba == [188u8, 188u8, 188u8, 255u8]
+    assert pair(0u8).sized(1, 1, .Clamp, .Clamp).rgba == [0u8, 0u8, 0u8, 128u8]
+    let table = srgb_light()
+    let p = read_picture(bytes(KINDS[5].2))?
+    for (wide, high) in [(5u64, 4u64), (11, 9), (23, 31), (64, 2)] {
+        let q = p.sized(wide, high, .Repeat, .Repeat)
+        assert q.rgba.len() == 4 * wide * high
+        for c in 0u64..3 {
+            let (a, b) = (0.0f64, 0.0f64)
+            for i in 0u64..99 { a += table[p.rgba[4 * i + c].to_u64()].to_f64() / 99.0 }
+            for i in 0..wide * high { b += table[q.rgba[4 * i + c].to_u64()].to_f64() / (wide * high).to_f64() }
+            assert std.f64.abs(a - b) < 0.02
+        }
+    }
+}
+
+/// A GLB with this JSON and these bytes.
+priv fn glb(json: str, bin: [u8]) -> Vec<u8> {
+    let text = json.clone()
+    while text.len() % 4 != 0 { text.push(" ") }
+    let out: Vec<u8> = []
+    out.push_str("glTF")
+    out.push_u32_le(2u32)
+    out.push_u32_le((28 + text.len() + bin.len()).to_u32())
+    out.push_u32_le(text.len().to_u32())
+    out.push_str("JSON")
+    out.push_str(text)
+    out.push_u32_le(bin.len().to_u32())
+    out.push_str("BIN")
+    out.push(0u8)
+    out.push_bytes(bin)
+    out
+}
+
+priv const CARDS: str = r##"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1,2]}],"buffers":[{"byteLength":8}],
+"bufferViews":[{"buffer":0,"byteLength":4},{"buffer":0,"byteOffset":4,"byteLength":4}],
+"nodes":[{"name":"empty"},{"name":"card","mesh":0},{"name":"again","mesh":0}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0},{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":1},{"attributes":{"POSITION":0},"material":2},{"attributes":{"POSITION":0}}]}],
+"materials":[{"name":"print","pbrMetallicRoughness":{"baseColorTexture":{"index":1},"baseColorFactor":[1,0.5,0.25,1]}},
+ {"alphaMode":"MASK","normalTexture":{"index":0},"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"extensions":{"KHR_texture_transform":{"offset":[0.25,0.5],"rotation":1.5707963267948966,"scale":[2,3]}}}}},
+ {"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+"textures":[{"source":1,"sampler":0},{"source":0}],"samplers":[{"wrapS":33648,"wrapT":33071}],
+"images":[{"bufferView":0,"mimeType":"image/png","name":"first"},{"bufferView":1,"mimeType":"image/png"}]}"##
+
+test "rigglb: a model file says which picture lies on which faces" {
+    let file = glb(CARDS, [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8])
+    let p = prints(file)?
+    assert p.files.len() == 2
+    assert file[p.files[0].start..p.files[0].start + p.files[0].size] == [1u8, 2u8, 3u8, 4u8]
+    assert file[p.files[1].start..p.files[1].start + p.files[1].size] == [5u8, 6u8, 7u8, 8u8]
+    assert p.files[0].name == "first"
+    // Two nodes share the mesh, and two of its four primitives have a picture that can be laid on them.
+    assert p.list.len() == 4
+    let (a, b) = (p.list[0], p.list[1])
+    assert a.node == 1 && a.primitive == 0 && a.file == 0 && a.across == Wrap.Repeat && a.tint == [1.0f32, 0.5, 0.25, 1.0]
+    assert b.node == 1 && b.primitive == 1 && b.file == 1 && b.across == Wrap.Mirror && b.down == Wrap.Clamp
+    assert a.cover is .Whole
+    if b.cover is .Cut { least } { assert least == 0.5f32 } else { assert false }
+    assert p.list[2].node == 2
+    // The size first, then a quarter turn, then the move.
+    let (u, v) = b.lay.at(0.5, 0.1)
+    assert std.f64.abs(u - 0.55) < 0.000001 && std.f64.abs(v + 0.5) < 0.000001
+    // For each of the two nodes: a normal map, and a picture with nothing that says where it lies.
+    assert p.left.len() == 4
+    assert p.left[0].what == "normalTexture" && p.left[0].primitive == 1 && p.left[1].primitive == 2
+}
+
+test "rigglb: a picture that is not in the file is an error" {
+    for (had, has) in [
+        ("\"images\":[{\"bufferView\":0", "\"images\":[{\"uri\":\"a.png\",\"was\":0")
+        ("\"byteOffset\":4,\"byteLength\":4", "\"byteOffset\":4,\"byteLength\":40")
+        ("\"source\":1", "\"source\":7")
+        ("\"sampler\":0", "\"sampler\":3")
+        ("33648", "12")
+    ] {
+        assert CARDS.contains(had)
+        let found = try { let _ = prints(glb(CARDS.replace(had, has), [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]))?; "" } catch { Problem { code, .. } => code }
+        assert found == "broken"
+    }
+}
+
+test "rigglb: a file without its pictures says all the rest as before" {
+    let more = ",\"extensionsRequired\":[\"KHR_mesh_quantization\",\"KHR_texture_transform\",\"EXT_texture_webp\"],\"animations\":[{\"samplers\":[{\"input\":1}]}]}"
+    let text = CARDS.replace("\"alphaMode\":\"MASK\"", "\"alphaMode\":\"MASK\",\"extensions\":{\"KHR_materials_clearcoat\":{\"clearcoatFactor\":1,\"clearcoatTexture\":{\"index\":1}}}")
+    let was = glb("${text[0..text.len() - 1]}$more", [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8])
+    let file = was.clone()
+    drop_pictures(mut file)?
+    let end = 20 + word(file, 12)
+    assert file.len() == was.len() && file[0..20] == was[0..20] && file[end..file.len()] == was[end..was.len()]
+    let p = prints(file)?
+    assert prints(was)?.any && !p.any && p.list.len() == 0 && p.left.len() == 0 && p.names[1] == "card"
+    let said = std.text.from_utf8_slice(file[20..end])?
+    for word in ["\"index\"", "image/png", "wrapS", "_texture_"] { assert !said.contains(word) }
+    for word in ["\"baseColorFactor\":[1,0.5,0.25,1]", "\"alphaMode\":\"MASK\"", "\"clearcoatFactor\":1", "[\"KHR_mesh_quantization\"]", "\"samplers\":[{\"input\":1}]"] { assert said.contains(word) }
+}

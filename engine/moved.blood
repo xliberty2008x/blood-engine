@@ -11,7 +11,7 @@ pub enum Mover {
 }
 
 /// The parts of a model with a skeleton, one for each surface of its file.
-fn World.embody(mut w: World, d: SceneDoc, doc: ModelDoc, actor: u64, mut binds: Binds, mut r: Report) {
+fn World.embody(mut w: World, d: SceneDoc, doc: ModelDoc, worn: Worn, actor: u64, mut binds: Binds, mut r: Report) {
     let body = w.motion.actors[actor].body
     let k = doc.scale.to_f32()
     for i in 0..w.motion.bodies[body].model.surfaces.len() {
@@ -20,20 +20,27 @@ fn World.embody(mut w: World, d: SceneDoc, doc: ModelDoc, actor: u64, mut binds:
         let twins = 0u64
         for x in m.surfaces { if x.node == s.node { twins += 1 } }
         let name = if twins > 1 && s.material.len() > 0 { "${doc.id}/${s.node}/${s.material}" } else { "${doc.id}/${s.node}" }
+        let .Some(look) = binds.look(d, w, name, mut r) else { continue }
         let mesh = bloodshot.Mesh3D {}
         let color: Vec<bloodshot.V3> = []
+        let print = worn.on(w, s.node_id, s.primitive)
         for v in s.vertex..s.vertex + s.vertices {
             let p = m.vertices[14 * v..14 * v + 6]
             mesh.positions.push(bloodshot.v3(p[0], p[1], p[2]).mul(k))
             mesh.normals.push(bloodshot.v3(p[3], p[4], p[5]))
-            mesh.uvs.push(bloodshot.UV3D { u: m.uvs[2 * v] * k, v: m.uvs[2 * v + 1] * k })
-            if s.color { color.push(bloodshot.v3(m.colors[3 * v], m.colors[3 * v + 1], m.colors[3 * v + 2])) }
+            let own = bloodshot.v3(m.colors[3 * v], m.colors[3 * v + 1], m.colors[3 * v + 2])
+            if print is .Some((_, lay, tint)) {
+                mesh.uvs.push(laid_uv(lay, m.uvs[2 * v], m.uvs[2 * v + 1]))
+                color.push(tinted(own, tint))
+                continue
+            }
+            mesh.uvs.push(if w.looks[look].pictured() { laid_uv(rigglb.Lay {}, m.uvs[2 * v], m.uvs[2 * v + 1]) } else { bloodshot.UV3D { u: m.uvs[2 * v] * k, v: m.uvs[2 * v + 1] * k } })
+            if s.color { color.push(own) }
         }
         for j in s.index..s.index + s.indices { mesh.indices.push(m.indices[j] - s.vertex.to_u32()) }
         let mover = Mover.Skin { actor, points: Vec.from_fn(s.vertices, |j| (s.vertex + j).to_u32()) }
-        let .Some(look) = binds.look(d, w, name, mut r) else { continue }
         let paint = w.paint(d, look, color, mesh.positions.len())
-        let part = Part { id: name, look, home: mesh, color: paint, metric_uv: doc.uv == "meters", mover, hair: sized_hair(s.hair, doc.scale) }
+        let part = Part { id: name, look, home: mesh, color: paint, metric_uv: doc.uv == "meters", print: w.looks[look].keeps(if print is .Some((own, _, _)) { .Some(own) } else { .None }), mover, hair: sized_hair(s.hair, doc.scale) }
         if part.is_curves() && d.materials[look].fur.is_none() {
             r.warn("no_fur", "materials[$look]", "${part.id} has curves for hair, and ${d.materials[look].id} has no fur, so nothing of it will be seen; give it fur, or bind the node to a material that has it")
         }
@@ -42,9 +49,10 @@ fn World.embody(mut w: World, d: SceneDoc, doc: ModelDoc, actor: u64, mut binds:
 }
 
 /// A moving part keeps its pattern. The tracer lays a tile over the world, where it would stand
-/// still while the part goes through it, so the part gets texture coordinates of its own.
+/// still while the part goes through it, so the part gets texture coordinates of its own. Those of a picture
+/// move with the part already.
 fn Part.settled(move p: Part, look: Look) -> Part {
-    if p.metric_uv || look.px == 0 || p.is_curves() { return p }
+    if p.metric_uv || p.print.is_some() || look.px == 0 || p.is_curves() { return p }
     let from = unwrap(mut p.home)
     p.color = Vec.from_fn(from.len(), |i| p.color[from[i].to_u64()])
     if p.mover is .Skin { actor, points } { p.mover = .Skin { actor, points: Vec.from_fn(from.len(), |i| points[from[i].to_u64()]) } }
