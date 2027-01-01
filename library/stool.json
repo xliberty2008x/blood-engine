@@ -1,0 +1,95 @@
+{
+ "format": "blood.piece/1",
+ "name": "stool",
+ "version": 1,
+ "about": "Круглий табурет",
+ "params": {
+  "height": {
+   "default": 0.45,
+   "min": 0.25,
+   "max": 0.8,
+   "about": "висота сидіння, м"
+  },
+  "radius": {
+   "default": 0.17,
+   "min": 0.12,
+   "max": 0.3,
+   "about": "радіус сидіння, м"
+  },
+  "color": {
+   "default": "#8a5f40",
+   "about": "колір дерева"
+  }
+ },
+ "materials": [
+  {
+   "id": "wood",
+   "recipe": "oak_quartersawn",
+   "color": "=color",
+   "contrast": 0.45,
+   "roughness": 0.45
+  }
+ ],
+ "objects": [
+  {
+   "id": "seat",
+   "shape": {
+    "kind": "cylinder",
+    "radius": "=radius",
+    "height": 0.045,
+    "round": 0.01
+   },
+   "at": [
+    0,
+    "=height - 0.0225",
+    0
+   ],
+   "material": "wood"
+  },
+  {
+   "id": "leg_a",
+   "shape": {
+    "kind": "cylinder",
+    "radius": 0.022,
+    "height": "=height - 0.045",
+    "round": 0.003
+   },
+   "at": [
+    "=radius * 0",
+    "=(height - 0.045) / 2",
+    "=radius * 0.65"
+   ],
+   "material": "wood"
+  },
+  {
+   "id": "leg_b",
+   "shape": {
+    "kind": "cylinder",
+    "radius": 0.022,
+    "height": "=height - 0.045",
+    "round": 0.003
+   },
+   "at": [
+    "=radius * 0.563",
+    "=(height - 0.045) / 2",
+    "=radius * -0.325"
+   ],
+   "material": "wood"
+  },
+  {
+   "id": "leg_c",
+   "shape": {
+    "kind": "cylinder",
+    "radius": 0.022,
+    "height": "=height - 0.045",
+    "round": 0.003
+   },
+   "at": [
+    "=radius * -0.563",
+    "=(height - 0.045) / 2",
+    "=radius * -0.325"
+   ],
+   "material": "wood"
+  }
+ ]
+}

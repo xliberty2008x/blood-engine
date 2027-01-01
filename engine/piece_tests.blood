@@ -188,3 +188,26 @@ test "piece: a pale coat with few bounces is a warning" {
         assert staged(dir.path(), text.replace("\"samples\":4", "\"samples\":4,\"bounces\":8"))?.2.has("few_bounces")
     }
 }
+
+priv const TREE: str = r##"{"format":"blood.piece/1","name":"tree","version":2,"needs":{"bounces":8},
+"params":{"height":{"default":4,"min":2,"max":9}},
+"materials":[{"id":"bark","color":"#403020"}],
+"woods":[{"id":"one","kind":"bare","stem":[0,0],"height":["=height","=height"],"bark":"bark"}]}"##
+
+test "piece: a recipe is one tree where the scene puts it, as tall as the scene says" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("recipe")?
+        defer std.test.TempDir.close_quiet(move dir)
+        std.sys.write_text(std.path.join(dir.path(), "tree.json"), TREE)?
+        let (d, w, r) = staged(dir.path(), scene_with(r##","use":[{"id":"t","file":"tree.json","at":[3,0,-2],"set":{"height":7}}]"##))?
+        assert r.ok && r.number("t.version") == 2.0 && r.number("t/one.plants") == 1.0
+        assert d.woods[0].height == [7.0, 7.0] && d.woods[0].stem == [3.0, -2.0]
+        assert w.groves[0].stands.len() == 1 && w.groves[0].sorts.len() == 1
+        let (_, _, plain) = staged(dir.path(), scene_with(r##","use":[{"id":"t","file":"tree.json"}]"##))?
+        assert plain.number("t.fingerprint") != r.number("t.fingerprint")
+        let (_, _, named) = staged(dir.path(), scene_with(r##","use":[{"id":"t","file":"tree.json","set":{"height":4.0}}]"##))?
+        assert named.number("t.fingerprint") == plain.number("t.fingerprint")
+        let (_, _, short) = staged(dir.path(), scene_with(r##","use":[{"id":"t","file":"tree.json","set":{"height":99}}]"##))?
+        assert !short.ok && short.has("out_of_range")
+    }
+}
