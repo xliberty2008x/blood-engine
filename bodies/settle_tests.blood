@@ -57,7 +57,7 @@ test "bodies: flat loads and balls sink into a layer as deep as the pressure und
         let t = std.perf.now_ns()
         let (d, r) = sunk(load, depth, half)?
         provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("${d * 1000.0} mm of ${want * 1000.0}, ${r.steps} steps, drift ${r.drift}, ${r.cells(0)} faces, ${(std.perf.now_ns() - t) / 1000000} ms") }
-        assert near(d, want, want * 0.02)
+        assert near(d, want, want * 0.005)
     }
 }
 
