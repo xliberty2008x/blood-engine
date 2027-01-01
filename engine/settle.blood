@@ -200,6 +200,7 @@ pub fn World.settle(mut w: World, d: SceneDoc, path: str, mut r: Report) needs {
             if free { ready.push(i) }
         }
         if ready.len() == 0 { break }
+        for i in ready { std.sys.Stdio.eprintln("laying ${d.cloths[i].id}") }
         let lying = std.tasks.par_map(ready, |i| -> Option<cloth.Draped> { w.drape(plans, laid, i) })
         for k in 0..ready.len() {
             let (i, id) = (ready[k], d.cloths[ready[k]].id.clone())
