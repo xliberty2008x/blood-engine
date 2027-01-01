@@ -38,7 +38,7 @@
 | Що вміє | Доказ | Межа |
 | --- | --- | --- |
 | `live/`: сітки й копії, одна прямокутна лампа, відблиск, м’які тіні від куль, коробок і тонких стрижнів, лак із відображенням | `live/verify.py` проти прямої суми й `reference/`, частина `live-frame` | Без текстур, без тіней від сіток. Швидкість на Mac Metal і телефоні не міряли |
-| Плавний рух числа до нової цілі, `glide/` | Тести в [PR №265](https://github.com/xliberty2008x/blood-engine/pull/265) | PR |
+| Плавний рух числа до нової цілі: пружина, рівний хід, кути коротшим боком | `cadence/glide.blood`, `cadence/glide_tests.blood` | Лише числа. У wasm збирається без решти рушія, сцену рухає споживач |
 
 ## Більярд і еталони
 
@@ -60,7 +60,7 @@
 | Біомеханіка | М’яз, шарнір під дією м’язів, дві ланки, пальці, реакція опори | `muscle`, `drive`, `linkage`, `digits`, `inertial` |
 | Гнучкі деталі | Згин, скручування, інерція, розширення, край і бічний хід смуги | `flexure`, `bendarc`, `twist`, `loadlag`, `bulk`, `rimarc`, `seatspan` |
 | Запис у GLB | Сітки й анімований скелет із масивів Blood. Готовий файл уже читає сцена | `meshframe`, `skinclip` |
-| Частинки й сипке | Політ частинок, пил, удар об сферу, плівка рідини, пісок і слід | `particles`, `mote`, `sweep`, `wetfilm`, `sand` |
+| Частинки й сипке | Політ частинок, пил, удар об сферу, плівка рідини, пісок і слід, сніг з уламками, рваним краєм і втоптаним кольором ([приклад із кадром](../../../examples/snow/run.sh)) | `particles`, `mote`, `sweep`, `wetfilm`, `sand` |
 | Камера й оптика | Розмиття, діафрагма, витримка, крива плівки, рельєф, заломлення, сферичне джерело | `lens`, `aperture`, `shutter`, `photometry`, `relief`, `refract`, `skylobe` |
 | Звук і час | Акцент, збіг звуку з подією, рух за гучністю, нерівні кадри, доріжка без втрат у MP4 | `pulse`, `cuepcm`, `pcmcurve`, `cadence`, `soundfilm` |
 | Спільна основа | Вектори й прості форми, спрощення сітки | `core`, `simplify` |
@@ -72,7 +72,6 @@
 | Що вміє | Де | Доказ | Чого чекає |
 | --- | --- | --- | --- |
 | Речі стають на місце й продавлюють м’яке: `bodies/` | Гілка `claude/project-thread-q9jjrn` | Числа автора: [110 речей за 16 с](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8281862591) | PR і рев’ю |
-| Сніг: уламки, сліди з рваним краєм, утоптаний колір | PR [№266](https://github.com/xliberty2008x/blood-engine/pull/266) | Тести й вигадана сцена автора | Рев’ю |
 | Ліс із глибиною: `woods` і `haze` у сцені | PR [№267](https://github.com/xliberty2008x/blood-engine/pull/267) | Тести автора | Рев’ю |
 | Волосини на рухомій шкірі, стрічки з них, довжина й проміжки | PR [№220](https://github.com/xliberty2008x/blood-engine/pull/220), [№229](https://github.com/xliberty2008x/blood-engine/pull/229), [№232](https://github.com/xliberty2008x/blood-engine/pull/232), [№238](https://github.com/xliberty2008x/blood-engine/pull/238), [№246](https://github.com/xliberty2008x/blood-engine/pull/246) | Тести авторів. `checks` тестів у `kits/` не запускали | Спільної збірки `kits/` |
 | Дотик, зазори, слід і деформація поверхні на одному годиннику | PR [№219](https://github.com/xliberty2008x/blood-engine/pull/219), [№224](https://github.com/xliberty2008x/blood-engine/pull/224)–[№228](https://github.com/xliberty2008x/blood-engine/pull/228), [№236](https://github.com/xliberty2008x/blood-engine/pull/236), [№237](https://github.com/xliberty2008x/blood-engine/pull/237), [№239](https://github.com/xliberty2008x/blood-engine/pull/239), [№242](https://github.com/xliberty2008x/blood-engine/pull/242), [№245](https://github.com/xliberty2008x/blood-engine/pull/245) | Так само | Так само |
