@@ -1,0 +1,125 @@
+namespace action
+
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Clock {
+    pub frames:u64
+    pub fps:u64
+    pub rate:u64
+    pub steps:u64=1
+}
+pub fn Clock.check(c:Clock) fails {Problem} {
+    let max=18446744073709551615u64
+    if c.steps==0 || c.fps==0 || c.rate==0 || c.frames==0 ||
+       c.fps>max/c.steps || c.frames>(max-1)/c.steps || c.rate%(c.fps*c.steps)!=0 ||
+       c.frames>max/2/(c.rate/c.fps) {
+        fail error("clock","steps","use a positive whole number of PCM frames per pose within u64")
+    }
+}
+pub fn Clock.count(c:Clock) -> u64 { c.frames*c.steps+1 }
+pub fn Clock.hz(c:Clock) -> u64 { c.fps*c.steps }
+pub fn Clock.tick(c:Clock,i:u64) -> u64 { i*(c.rate/c.hz()) }
+pub fn Clock.time(c:Clock,i:u64) -> f64 { i.to_f64()/c.hz().to_f64() }
+
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Mark { pub source:u64=0, pub event:u64 }
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Response {
+    pub brief:u64
+    pub span:u64
+    pub weight:f64
+    pub low:f64
+    pub high:f64
+    pub power:f64=1.0
+}
+
+// One RMS response for an arbitrary list of sample queries, in order.
+// Separate windows support a fast transient and a slower underlying level.
+pub fn response(data:[f32],channels:u64,m:Mark,ticks:[u64],r:Response) -> Vec<f64> fails {Problem} {
+    if !(r.weight>=0.0 && r.weight<=1.0 && r.low>=0.0 && r.high>r.low &&
+         std.f64.is_finite(r.high) && r.power>0.0 && std.f64.is_finite(r.power)) {
+        fail error("range","response","check weight, low/high amplitude and exponent")
+    }
+    let a=Vec.filled(ticks.len(),0.0f64)
+    let b=Vec.filled(ticks.len(),0.0f64)
+    if pcmcurve.levels(data,channels,m.source,m.event,ticks,r.brief,r.brief,0.0,1.0,mut a)!=1 ||
+       pcmcurve.levels(data,channels,m.source,m.event,ticks,r.span,r.span,0.0,1.0,mut b)!=1 {
+        fail error("levels","response","check the PCM layout, source marker and nonzero windows")
+    }
+    for i in 0u64..a.len() {
+        let x=r.weight*a[i]+(1.0-r.weight)*b[i]
+        let f=std.num.min(1.0,std.num.max(0.0,(x-r.low)/(r.high-r.low)))
+        a[i]=std.f64.pow(f,r.power)
+    }
+    a
+}
+
+pub struct Signal { pub data:Vec<f32>, pub peak:f32 }
+pub fn window(source:[f32],channels:u64,hz:u64,times:[f64],levels:[f64]) -> Signal fails {Problem} {
+    if (channels!=1 && channels!=2) || hz==0 || source.len()%channels!=0 || source.len()==0 {
+        fail error("samples","window","supply complete PCM frames at a positive sample rate")
+    }
+    let n=source.len()/channels
+    let positions=Vec.from_fn(n,|i|i.to_f64()/hz.to_f64())
+    let curve=Vec.filled(n,0.0f64)
+    if pulse.envelope(times,levels,positions,mut curve)!=1 {
+        fail error("envelope","window","order times in seconds, begin and end with zero gain")
+    }
+    let signal=Signal{data:Vec.with_capacity(source.len()),peak:0.0}
+    for i in 0u64..source.len() {
+        let x=source[i]*curve[i/channels].to_f32()
+        if !std.f32.is_finite(x) {fail error("number","samples","supply finite PCM")}
+        signal.data.push(x)
+        signal.peak=std.num.max(signal.peak,std.f32.abs(x))
+    }
+    signal
+}
+
+pub fn place(source:[f32],channels:u64,m:Mark,first:u64,left:f32,right:f32,mut dst:[f32]) fails {Problem} {
+    let rc=cuepcm.mix(source,channels,m.source,m.event,first,left,right,mut dst)
+    if rc!=1 { fail error("mix","mark","check channels, gain, marker and output window (cuepcm $rc)") }
+}
+
+pub fn pcm16(data:[f32]) -> Vec<i16> fails {Problem} {
+    let pcm:Vec<i16> = Vec.with_capacity(data.len())
+    for sample in data {
+        if !(sample>= -1.0f32 && sample<=1.0f32) { fail error("peak","mix","reduce gain and check finite samples") }
+        let x=sample.to_f64()
+        pcm.push((x*32767.0+(if x>0.0 {0.5} else {-0.5})).to_i16())
+    }
+    pcm
+}
+
+test "integer clock keeps the end pose out of the last sound sample" {
+    let c=Clock{frames:17,fps:25,rate:48000,steps:4}
+    try {c.check()?} catch {_=>{assert false}}
+    assert c.count()==69 && c.tick(68)==32640 && c.tick(4)==1920
+    c.fps=23
+    let failed=try {c.check()?;false} catch {_=>true}
+    assert failed
+}
+
+test "single calibrated sample reaches both channels and half-open response, silence stays zero" {
+    let m=Mark{source:2,event:19}
+    let samples=[1.0f32,0.0,1.0,0.0,1.0]
+    let times=[0.0f64,0.5,1.0]
+    let levels=[0.0f64,1.0,0.0]
+    let shape=Response{brief:1,span:2,weight:0.25,low:0.0,high:1.0}
+    try {
+        let cue=window(samples,1,4,times,levels)?
+        assert cue.peak==1.0f32 && cue.data[0]==0.0f32 && cue.data[4]==0.0f32
+        let dst=[0.0f32;10]
+        let ticks=[19u64,17,22]
+        let quiet=response(dst,2,m,ticks,shape)?
+        assert quiet[0]==0.0 && quiet[1]==0.0 && quiet[2]==0.0
+        place(cue.data,1,m,17,0.5,-0.25,mut dst)?
+        assert dst[4]==0.5f32 && dst[5]== -0.25f32
+        let pcm=pcm16(dst)?
+        assert pcm[4]==16384 && pcm[5]== -8192
+        let y=response(cue.data,1,m,ticks,shape)?
+        assert std.f64.abs(y[0]-0.25*std.f64.sqrt(0.5)-0.375)<1.0e-10
+        assert y[1]==0.0 && y[2]==0.0
+    } catch {_=>{assert false}}
+}
