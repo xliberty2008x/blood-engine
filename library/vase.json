@@ -1,7 +1,7 @@
 {
  "format": "blood.piece/1",
  "name": "vase",
- "version": 1,
+ "version": 2,
  "about": "Керамічна ваза",
  "params": {
   "height": {
@@ -105,6 +105,13 @@
     ]
    },
    "material": "clay"
+  }
+ ],
+ "bodies": [
+  {
+   "node": "*",
+   "kind": "rigid",
+   "mass_kg": "=height * height * height * 74"
   }
  ]
 }

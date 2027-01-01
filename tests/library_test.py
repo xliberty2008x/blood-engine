@@ -13,12 +13,17 @@ def check(engine, folder, item, choice, at):
     scene.write_text(json.dumps({
         "format": "blood.scene/1", "name": "library-test",
         "use": [{"id": "item", "file": str(item), "at": at, "set": choice}],
+        "materials": [{"id": "floor"}],
+        "objects": [{"id": "floor", "shape": {"kind": "box", "size": [40, 0.2, 40]}, "at": [0, -0.1, 0], "material": "floor"}],
         "cameras": [{"id": "c", "eye": [0, 30, 120], "target": [0, 1, 0]}],
         "render": {"width": 64, "height": 64, "samples": 1, "ambient": "#ffffff", "ambient_power": 1}}))
-    run = subprocess.run([engine, "check", scene], capture_output=True, text=True)
-    out = json.loads(run.stdout)
-    if not out["ok"] or run.returncode:
-        raise SystemExit(f"{item.name} with {choice} at {at}: {out['findings']}")
+    # An item with a weight has to be laid on the floor before it can be looked at.
+    (folder / "scene.rest.glb").unlink(missing_ok=True)
+    for command in ("settle", "check"):
+        run = subprocess.run([engine, command, scene], capture_output=True, text=True)
+        out = json.loads(run.stdout)
+        if not out["ok"] or run.returncode:
+            raise SystemExit(f"{item.name} with {choice} at {at}, {command}: {out['findings']}")
     return {m["name"]: m["value"] for m in out["measures"]}
 
 

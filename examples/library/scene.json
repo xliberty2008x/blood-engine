@@ -11,11 +11,12 @@
     { "id": "grove", "file": "../../library/grove.json", "at": [0, 0, -36], "set": { "width": 70, "depth": 44 } }
   ],
   "materials": [ { "id": "ground", "color": "#e9edf2", "roughness": 0.9 } ],
-  "objects": [ { "id": "ground", "shape": { "kind": "box", "size": [160, 0.2, 160] }, "at": [0, -0.1, -40], "material": "ground" } ],
-  "lights": [ { "id": "sun", "at": [6, 9, 6], "color": "#fff1de", "power": 900, "kind": { "kind": "area", "size": [3, 3], "target": [0, 0.5, 0] } } ],
+  "snow": [ { "id": "ground", "material": "ground", "depth": 0.08, "size": [6, 5], "cell_mm": 8, "trodden": 0.1 } ],
+  "lights": [ { "id": "sun", "at": [-11, 4.5, 3], "color": "#ffe3c0", "power": 8000, "kind": { "kind": "area", "size": [1.5, 1.5], "target": [0, 0, 0] } } ],
   "cameras": [
     { "id": "shelf", "eye": [1.1, 1.65, 2.9], "target": [-0.15, 0.6, 0], "fov_deg": 46 },
+    { "id": "feet", "eye": [-0.55, 0.45, 1.35], "target": [-0.85, 0.08, 0.25], "fov_deg": 40 },
     { "id": "wide", "eye": [3, 2.2, 9], "target": [-1, 2.2, -8], "fov_deg": 48 }
   ],
-  "render": { "width": 960, "height": 640, "samples": 32, "bounces": 4, "ambient": "#dfe5ec", "ambient_power": 0.8, "exposure": 1.2, "haze": { "half_m": 110, "from_m": 12, "color": "#b3b8bd" } }
+  "render": { "width": 960, "height": 640, "samples": 32, "bounces": 4, "ambient": "#dfe5ec", "ambient_power": 0.8, "exposure": 0.86, "haze": { "half_m": 110, "from_m": 12, "color": "#b3b8bd" } }
 }

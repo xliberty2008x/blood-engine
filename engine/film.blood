@@ -62,6 +62,7 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
             w.pose(t)
             let now = w.motion.freeze(d, t)
             let picture = if keep { std.path.join(folder, frame_name(n)) } else { std.path.join(dir, "$name.part.png") }
+            if n > k.first { stage.let_go(w, now.cameras[camera], HEAVY)? }
             stage.shoot(w, now, now.cameras[camera], picture)?
             let rgb = bloodshot.load_rgb_image(picture)?.rgb.clone()
             let s = frame_stats(rgb)
@@ -85,6 +86,7 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     r.at_most(clipped.name(name, "clipped_share", clipped.value <= 0.05), clipped.value, 0.05)
     r.at_most(crushed.name(name, "crushed_share", crushed.value <= 0.35), crushed.value, 0.35)
     r.note("$name.frames", (k.end - k.first).to_f64())
+    stage.tell(name, mut r)
     r.write(path, std.sys.Fs.read(path)?)?
     if !keep { return }
     r.record(folder, bytes, hash.finish())
