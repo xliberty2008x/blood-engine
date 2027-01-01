@@ -110,3 +110,48 @@ test "rigglb: a broken shape is named" {
     let two=shaped("{\"POSITION\":0}","").replace("\"targets\":[{\"POSITION\":0}]\n  }]","\"targets\":[{\"POSITION\":0}]},{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"indices\":4}]")
     assert rejection(triangle_bytes(two))=="morph"
 }
+
+test "rigglb: hanging targets carry normal deltas even when no point moves" {
+    // Two sparse deltas of the same vertex, (0,0,1) and (1,2,0).
+    let row=LIFT.replace("\"bufferView\":6,\"byteOffset\":16","\"bufferView\":5,\"byteOffset\":12")
+    let doc=hanging("child","{\"mesh\":1}").replace("\"NORMAL\":1},\"indices\":4}]}]",
+        "\"NORMAL\":1},\"indices\":4,\"targets\":[{\"NORMAL\":9},{\"NORMAL\":10}]}]}]")
+        .replace("\"type\":\"VEC4\"}\n  ]","\"type\":\"VEC4\"}$LIFT$row\n  ]")
+    let m=read(triangle_bytes(doc),0)?
+    assert m.shapes.len()==2
+    for s in m.shapes {
+        assert s.vertices.len()==1 && s.vertices[0]==5
+        assert s.moves[0]==0.0 && s.moves[1]==0.0 && s.moves[2]==0.0
+    }
+    let a=m.shapes[0].moves
+    let b=m.shapes[1].moves
+    assert a[3]==0.0 && a[4]==0.0 && a[5]==1.0
+    assert b[3]==1.0 && b[4]==2.0 && b[5]==0.0
+    // Scale by (-2,1,4), then rotate around Z. A normal (x,y,z) goes to (-y,-x/2,z/4).
+    // The transformed rest normal is (0,0,1/4). The same factor of 4 applies to both deltas,
+    // even for a blend whose length differs from the rest length.
+    let moved=doc.replace("{\"mesh\":1}","{\"mesh\":1,\"translation\":[1,3,5],\"scale\":[-2,1,4],\"rotation\":[0,0,0.70710678,0.70710678]}")
+    // The rest normal still fits, but the relative X change would be 10^39.
+    assert rejection(triangle_bytes(doc.replace("{\"mesh\":1}","{\"mesh\":1,\"scale\":[1e-16,1,1e23]}")))=="number"
+    let n=read(triangle_bytes(moved),0)?
+    let u=n.shapes[0].moves
+    let v=n.shapes[1].moves
+    assert near(u[3],0.0) && near(u[4],0.0) && near(u[5],1.0)
+    assert near(v[3],-8.0) && near(v[4],-2.0) && near(v[5],0.0)
+    // Blend the two deltas with weights -1 and 1/2 in the original space: (1/2,1,0).
+    for j in 0u64..3 {
+        let mixed=n.vertices[14*5+3+j]-u[3+j]+0.5f32*v[3+j]
+        assert near(mixed,[-4.0f32,-1.0,0.0][j])
+    }
+}
+
+test "rigglb: an adjacent primitive with no target normals keeps the face fallback" {
+    let p="{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"indices\":4"
+    let doc=hanging("child","{\"mesh\":1}").replace("$p}]}]",
+        "$p,\"targets\":[{\"NORMAL\":9}]},$p,\"targets\":[{\"POSITION\":9}]}]}]")
+        .replace("\"type\":\"VEC4\"}\n  ]","\"type\":\"VEC4\"}$LIFT\n  ]")
+    let s=read(triangle_bytes(doc),0)?.shapes[0].clone()
+    assert s.vertices.len()==4 && s.vertices[0]==5 && s.vertices[3]==8
+    assert s.moves[4]==0.0 && s.moves[5]==1.0
+    for i in 1u64..4 { assert s.moves[6*i+4]<0.0 && s.moves[6*i+5]<0.0 }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "weave"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["weave_axis"] }
+}

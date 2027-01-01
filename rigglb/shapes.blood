@@ -40,7 +40,7 @@ priv fn called(mesh: Mesh, k: u64) -> str {
 }
 
 /// Read the shapes of node `id`. Its surfaces, vertices and indices begin at `first`.
-fn shapes(doc: Document, bin: [u8], id: u64, seat: Seat, first: (u64,u64,u64), mut model: Model) fails { Problem } {
+fn shapes(doc: Document, bin: [u8], id: u64, seat: Seat, first: (u64,u64,u64), lengths: [f32], mut model: Model) fails { Problem } {
     let node=doc.nodes[id]
     let .Some(which)=node.mesh else { return }
     let mesh=doc.meshes[which]
@@ -54,20 +54,37 @@ fn shapes(doc: Document, bin: [u8], id: u64, seat: Seat, first: (u64,u64,u64), m
     let form=Form.of(model,first.1,first.2)
     for k in 0u64..n {
         let place: Vec<f32>=[]
-        let turn: Vec<f32>=[]
-        let given=true
+        let missing=false
         for j in 0u64..mesh.primitives.len() {
             let count=model.surfaces[first.0+j].vertices
             let t=mesh.primitives[j].targets[k]
             if t.position is .Some(a) { place.append_copy(changes(doc,bin,a,count)?) } else { place.append_copy(Vec.filled(3*count,0.0f32)) }
-            if t.normal is .Some(a) { turn.append_copy(changes(doc,bin,a,count)?) } else { given=false }
+            if t.normal.is_none() { missing=true }
         }
-        if seat is .Joint { m, .. } {
-            place=turned(m,place)
-            // Normals of a mesh on a joint have been through the matrix of its nodes already.
-            given=false
+        if seat is .Joint { m, .. } { place=turned(m,place) }
+        // Only the primitives without normals use the face estimate. A neighbouring
+        // primitive may carry a deliberate change in shading with no change in position.
+        let turn=if missing { form.leans(model,place) } else { Vec.filled(place.len(),0.0f32) }
+        for j in 0u64..mesh.primitives.len() {
+            let .Some(a)=mesh.primitives[j].targets[k].normal else { continue }
+            let offset=model.surfaces[first.0+j].vertex-first.1
+            let count=model.surfaces[first.0+j].vertices
+            let delta=changes(doc,bin,a,count)?
+            if seat is .Joint { m, .. } {
+                // Divide every target by the same length that scaled the rest normal.
+                // The weighted sum then has the direction of the transformed blend.
+                let map=normal_matrix(m)
+                for i in 0u64..count { for r in 0u64..3 {
+                    let x=0.0f64
+                    for c in 0u64..3 { x+=map[3*r+c].to_f64()*delta[3*i+c].to_f64() }
+                    let value=(x/lengths[offset+i].to_f64()).to_f32()
+                    if !std.f32.is_finite(value) { fail issue("number","accessors[$a]","reduce scale differences or normal deltas to fit in f32") }
+                    turn[3*(offset+i)+r]=value
+                } }
+            } else {
+                for i in 0u64..delta.len() { turn[3*offset+i]=delta[i] }
+            }
         }
-        if !given { turn=form.leans(model,place) }
         let s=Shape { name: "${title(node,id)}/${called(mesh,k)}", rest: if own.len()==n { own[k] } else { 0.0f32 } }
         if !std.f32.is_finite(s.rest) { fail issue("number","nodes[$id]","expected finite weights") }
         for i in 0u64..place.len()/3 {

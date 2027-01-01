@@ -1,0 +1,180 @@
+namespace skinclip
+
+priv struct Packet {
+    bin: Vec<u8> = []
+    views: Vec<str> = []
+    accessors: Vec<str> = []
+}
+
+// Every view starts on a four-byte boundary. Even 8-bit joints occupy
+// one complete word per vertex. All integers and floats are little-endian.
+priv fn Packet.access(mut f: Packet, start: u64, count: u64, format: u64, kind: str,
+                      extra: str = "", target: u64 = 34962) -> u64 {
+    let id = f.views.len()
+    let size = f.bin.len()-start
+    let tag = if target == 0 { "" } else { ",\"target\":$target" }
+    f.views.push("{\"buffer\":0,\"byteOffset\":$start,\"byteLength\":$size$tag}")
+    f.accessors.push("{\"bufferView\":$id,\"componentType\":$format,\"count\":$count,\"type\":\"$kind\"$extra}")
+    id
+}
+
+priv fn Packet.array(mut f: Packet, values: [f32], lanes: u64, kind: str,
+                     extra: str = "", target: u64 = 0) -> u64 {
+    let start = f.bin.len()
+    for a in values { f.bin.push_u32_le(a.to_bits()) }
+    f.access(start,values.len()/lanes,5126,kind,extra,target)
+}
+
+priv fn xyz(v: [f32]) -> str {
+    "[${v[0].to_f64()},${v[1].to_f64()},${v[2].to_f64()}]"
+}
+
+priv fn Packet.primitive(mut f: Packet, m: Surface, id: u64, wide: bool) -> str {
+    let n = m.vertices.len()/14
+    let low = [m.vertices[0],m.vertices[1],m.vertices[2]]
+    let high = low
+    let start = f.bin.len()
+    for i in 0u64..n {
+        for j in 0u64..3u64 {
+            let x = m.vertices[14*i+j]
+            low[j] = std.num.min(low[j],x)
+            high[j] = std.num.max(high[j],x)
+            f.bin.push_u32_le(x.to_bits())
+        }
+    }
+    let position = f.access(start,n,5126,"VEC3",",\"min\":${xyz(low)},\"max\":${xyz(high)}")
+    start = f.bin.len()
+    for i in 0u64..n {
+        for j in 3u64..6u64 { f.bin.push_u32_le(m.vertices[14*i+j].to_bits()) }
+    }
+    let normal = f.access(start,n,5126,"VEC3")
+    let attrs = "\"POSITION\":$position,\"NORMAL\":$normal"
+    if m.colors.len() > 0 {
+        let color = f.array(m.colors,3,"VEC3","",34962)
+        attrs = "$attrs,\"COLOR_0\":$color"
+    }
+    if m.uvs.len() > 0 {
+        let uv = f.array(m.uvs,2,"VEC2","",34962)
+        attrs = "$attrs,\"TEXCOORD_0\":$uv"
+    }
+    start = f.bin.len()
+    for i in 0u64..n {
+        for j in 0u64..4u64 {
+            let joint = if m.vertices[14*i+6+j] == 0.0f32 { 0u16 } else { m.vertices[14*i+10+j].to_u16() }
+            if wide { f.bin.push_u16_le(joint) } else { f.bin.push(joint.to_u8()) }
+        }
+    }
+    let joints = f.access(start,n,if wide {5123u64} else {5121u64},"VEC4")
+    start = f.bin.len()
+    for i in 0u64..n {
+        for j in 6u64..10u64 { f.bin.push_u32_le(m.vertices[14*i+j].to_bits()) }
+    }
+    let weights = f.access(start,n,5126,"VEC4")
+    attrs = "$attrs,\"JOINTS_0\":$joints,\"WEIGHTS_0\":$weights"
+    start = f.bin.len()
+    for index in m.indices { f.bin.push_u32_le(index) }
+    let indices = f.access(start,m.indices.len(),5125,"SCALAR","",34963)
+    "{\"attributes\":{$attrs},\"indices\":$indices,\"material\":$id}"
+}
+
+priv fn Packet.animate(mut f: Packet, s: Skeleton, c: Clip) -> str {
+    let n = s.parents.len()
+    let first = if c.times[0] == 0.0f32 { "0" } else { "${c.times[0].to_f64()}" }
+    let last = c.times[c.times.len()-1].to_f64()
+    let clock = f.array(c.times,1,"SCALAR",",\"min\":[$first],\"max\":[$last]")
+    let channels: Vec<str> = []
+    let samplers: Vec<str> = []
+    for i in 0u64..n {
+        for part in 0u64..2u64 {
+            let rotate = part == 1
+            let lanes = if rotate {4u64} else {3u64}
+            let rest = [0.0f32,0.0,0.0,1.0]
+            if !rotate {
+                for j in 0u64..3u64 { rest[j] = s.offset(i,j).to_f32() }
+            }
+            let changed = false
+            let values: Vec<f32> = []
+            for k in 0u64..c.times.len() {
+                let a = (k*n+i)*10+3*part
+                for j in 0u64..lanes {
+                    let v = c.keys[a+j]
+                    if v != rest[j] { changed = true }
+                    values.push(v)
+                }
+            }
+            // A fully stationary clip still needs one channel for its clock.
+            if !changed && !(i+1 == n && rotate && channels.len() == 0) { continue }
+            let attr = if rotate { "rotation" } else { "translation" }
+            let kind = if rotate { "VEC4" } else { "VEC3" }
+            let out = f.array(values,lanes,kind)
+            let h = channels.len()
+            channels.push("{\"sampler\":$h,\"target\":{\"node\":$i,\"path\":\"$attr\"}}")
+            samplers.push("{\"input\":$clock,\"output\":$out,\"interpolation\":\"LINEAR\"}")
+        }
+    }
+    let name = std.json.encode(c.name)
+    let samps = std.text.join(samplers,",")
+    "{\"name\":$name,\"channels\":[${std.text.join(channels,",")}],\"samplers\":[$samps]}"
+}
+
+priv fn Packet.skeleton(mut f: Packet, node: str, s: Skeleton, c: Clip) -> str {
+    let n = s.parents.len()
+    let nodes: Vec<str> = []
+    let joints: Vec<str> = []
+    let inverse: Vec<f32> = []
+    let kids: Vec<Vec<str>> = []
+    for _ in 0u64..n { kids.push([]) }
+    for j in 1u64..n { kids[s.parents[j].to_u64()].push("$j") }
+    for i in 0u64..n {
+        let children = if kids[i].len()>0 {",\"children\":[${std.text.join(kids[i],",")}]"} else {""}
+        let local = "[${s.offset(i,0)},${s.offset(i,1)},${s.offset(i,2)}]"
+        nodes.push("{\"name\":${std.json.encode(s.names[i])},\"translation\":$local$children}")
+        joints.push("$i")
+        for a in [1.0f32,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0] { inverse.push(a) }
+        for j in 0u64..3u64 { inverse.push((-s.centers[3*i+j]).to_f32()) }
+        inverse.push(1.0)
+    }
+    let matrices = f.array(inverse,16,"MAT4")
+    nodes.push("{\"name\":${std.json.encode(node)},\"mesh\":0,\"skin\":0}")
+    let names = std.text.join(joints,",")
+    let rig = "{\"name\":${std.json.encode(s.name)},\"skeleton\":0,\"inverseBindMatrices\":$matrices,\"joints\":[$names]}"
+    let clip = f.animate(s,c)
+    "\"scenes\":[{\"nodes\":[0,$n]}],\"nodes\":[${std.text.join(nodes,",")}],\"skins\":[$rig],\"animations\":[$clip]"
+}
+/// Build one self-contained GLB in memory. The skin node is a sibling of
+/// the root. All caller-supplied labels are serialized as JSON strings.
+pub fn encode(node: str, mesh: str, s: Skeleton, surfaces: [Surface], c: Clip) -> Vec<u8> fails { Problem } {
+    check(s,c)?
+    if surfaces.len() == 0 { fail issue("surfaces","surfaces","provide at least one material group") }
+    let f = Packet {}
+    let primitives: Vec<str> = []
+    let materials: Vec<str> = []
+    for i in 0u64..surfaces.len() {
+        let m = surfaces[i]
+        m.check(i,s.parents.len())?
+        primitives.push(f.primitive(m,i,s.parents.len()>256))
+        let pbr = "{\"metallicFactor\":${m.metallic},\"roughnessFactor\":${m.roughness}}"
+        let name = std.json.encode(m.name)
+        materials.push("{\"name\":$name,\"doubleSided\":${m.double_sided},\"pbrMetallicRoughness\":$pbr}")
+    }
+    let info = f.skeleton(node,s,c)
+    let json: Vec<u8> = []
+    json.push_str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Blood Engine | Blood 0.0.23\"},\"scene\":0,$info,")
+    json.push_str("\"meshes\":[{\"name\":${std.json.encode(mesh)},\"primitives\":[${std.text.join(primitives,",")}]}],")
+    json.push_str("\"materials\":[${std.text.join(materials,",")}],\"accessors\":[${std.text.join(f.accessors,",")}],")
+    json.push_str("\"bufferViews\":[${std.text.join(f.views,",")}],\"buffers\":[{\"byteLength\":${f.bin.len()}}]}")
+    while json.len()%4 != 0 { json.push(32) }
+    let size = json.len()+f.bin.len()+28
+    if size > 4294967295 { fail issue("size","glb","split the asset to fit the 32-bit GLB length") }
+    let out: Vec<u8> = Vec.with_capacity(size)
+    out.push_u32_le(0x46546c67)
+    out.push_u32_le(2)
+    out.push_u32_le(size.to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_u32_le(0x4e4f534a)
+    out.push_bytes(json)
+    out.push_u32_le(f.bin.len().to_u32())
+    out.push_u32_le(0x004e4942)
+    out.push_bytes(f.bin)
+    out
+}

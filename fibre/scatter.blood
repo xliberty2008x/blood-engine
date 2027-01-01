@@ -1,0 +1,103 @@
+namespace fibre
+
+@derive(Show, std.Json)
+pub struct FibreProblem {
+    pub code: i32
+    pub at: str
+    pub index: u64
+    pub message: str
+}
+
+/// Longitudinal profile of a cylinder. Unit tangents point from root to tip.
+/// Inputs [T.L, T.V, width in radians, signed tilt in radians].
+/// Returns [projected incidence, primary and secondary peak weights].
+/// Use disjoint slices. Complete validation precedes any output.
+pub fn scatter(rows: [f32], mut out: [f32]) fails { FibreProblem } {
+    if rows.len()%4!=0 || out.len()!=rows.len()/4*3 {
+        fail FibreProblem {code: -1, at: "shape", index: rows.len(), message: "Provide four inputs and three outputs per sample."}
+    }
+    for j in 0u64..rows.len() {
+        if !std.f32.is_finite(rows[j]) {
+            fail FibreProblem {code: -2, at: "rows", index: j, message: "Use finite inputs."}
+        }
+        if j%4<2 && std.f32.abs(rows[j])>1.0 {
+            fail FibreProblem {code: -3, at: "rows", index: j, message: "Supply signed unit-vector dot products in [-1,1]."}
+        }
+        if j%4==2 && rows[j]<=0.0 {
+            fail FibreProblem {code: -4, at: "rows", index: j, message: "Give the primary lobe a positive width in radians."}
+        }
+        if j%4==3 && std.f32.abs(rows[j])>1.5707963267948966f32 {
+            fail FibreProblem {code: -5, at: "rows", index: j, message: "Use a tilt in [-pi/2,pi/2] radians."}
+        }
+    }
+    for i in 0u64..rows.len()/4 {
+        let tl=rows[4*i].to_f64()
+        let tv=rows[4*i+1].to_f64()
+        let width=rows[4*i+2].to_f64()
+        let tilt=rows[4*i+3].to_f64()
+        // Half-angle relative to the plane normal to the axis. The
+        // internal lobe is twice as wide and shifted the other way.
+        let h=0.5*(std.f64.asin(tl)+std.f64.asin(tv))
+        let a=(h-tilt)/width
+        let b=(0.5*h+tilt)/width
+        out[3*i]=std.f64.sqrt(1.0-tl*tl).to_f32()
+        out[3*i+1]=std.f64.exp(-0.5*a*a).to_f32()
+        out[3*i+2]=std.f64.exp(-0.5*b*b).to_f32()
+    }
+}
+
+@export("fibre_scatter")
+pub fn ffi_fibre_scatter(rows: [f32], mut out: [f32]) -> i32 {
+    try { scatter(rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "fibre incidence vanishes along the axis and peaks across it" {
+    let x=[1.0f32,-1.0,0.02,0.0, 0.0,0.0,0.2,0.0, -0.6,0.6,0.1,0.0]
+    let y=[0.0f32;9]
+    assert ffi_fibre_scatter(x,mut y)==1
+    assert y[0]==0.0 && y[3]==1.0 && std.f32.abs(y[6]-0.8)<0.000001
+    for i in 0u64..3 { assert y[3*i+1]==1.0 && y[3*i+2]==1.0 }
+}
+test "fibre uses radians and distinct primary and secondary peaks" {
+    // h is pi/6, width is pi/12. With zero tilt the offsets
+    // are two and one standard deviations respectively.
+    let x=[0.5f32,0.5,0.261799388,0.0, 0.5,0.5,0.261799388,0.523598776,
+          -0.5,-0.5,0.261799388,0.261799388]
+    let y=[0.0f32;9]
+    assert ffi_fibre_scatter(x,mut y)==1
+    assert std.f32.abs(y[1]-0.135335283)<0.000001
+    assert std.f32.abs(y[2]-0.606530660)<0.000001
+    assert y[4]==1.0 && y[5]<0.012
+    assert y[7]<0.012 && y[8]==1.0
+}
+test "fibre swapping light and eye preserves both lobes but not projected incidence" {
+    let x=[0.3f32,-0.72,0.28,0.095, -0.72,0.3,0.28,0.095, -0.3,0.72,0.28,-0.095]
+    let y=[0.0f32;9]
+    assert ffi_fibre_scatter(x,mut y)==1
+    assert y[0]>y[3] && y[6]==y[0]
+    assert y[1]==y[4] && y[4]==y[7]
+    assert y[2]==y[5] && y[5]==y[8]
+}
+test "fibre narrow and wide lobes stay bounded" {
+    let x=[1.0f32,1.0,1.0e-30,0.0, 0.0,0.0,1.0e-30,0.0, 0.0,1.0,1.0e30,1.0]
+    let y=[0.0f32;9]
+    assert ffi_fibre_scatter(x,mut y)==1
+    assert y[1]==0.0 && y[2]==0.0
+    for i in 3u64..9 { assert y[i]==1.0 }
+}
+test "fibre rejects malformed samples before writing" {
+    let x=[1.0f32,0.0,0.1,0.0, 0.0,0.0,0.2,0.0]
+    let y=[7.0f32;6]
+    assert ffi_fibre_scatter(x[0..0],mut y[0..0])==1
+    assert ffi_fibre_scatter(x[0..7],mut y)== -1
+    assert ffi_fibre_scatter(x,mut y[0..5])== -1
+    x[7]=2.0
+    assert ffi_fibre_scatter(x,mut y)== -5
+    x[6]=0.0
+    assert ffi_fibre_scatter(x,mut y)== -4
+    x[5]= -1.01
+    assert ffi_fibre_scatter(x,mut y)== -3
+    x[4]=std.f32.sqrt(-1.0f32)
+    assert ffi_fibre_scatter(x,mut y)== -2
+    for j in 0u64..6 { assert y[j]==7.0 }
+}

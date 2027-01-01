@@ -1,0 +1,133 @@
+namespace sand
+
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+priv fn problem(code: str, at: str, message: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
+}
+
+priv fn validate(h: [f32], width: u64, pitch: f32) fails { Problem } {
+    if width == 0 || h.len() == 0 || h.len()%width != 0 {
+        fail problem("grid", "width", "передай прямокутну непорожню сітку повними рядками")
+    }
+    if !std.f32.is_finite(pitch) || pitch <= 0.0 {
+        fail problem("pitch", "pitch", "вкажи додатний скінченний крок у метрах")
+    }
+    for i in 0u64..h.len() {
+        if !std.f32.is_finite(h[i]) || h[i] < 0.0 {
+            fail problem("depth", "h[$i]", "заміни товщину шару скінченним невід’ємним числом")
+        }
+    }
+}
+
+/// Рівні площі двох клітин. Половина надлишку з однієї переходить в іншу.
+priv fn pair(mut h: [f32], i: u64, j: u64, limit: f64) {
+    let a = h[i].to_f64()
+    let b = h[j].to_f64()
+    let d = a-b
+    if std.f64.abs(d) <= limit { return }
+    let change = if d > 0.0 { 0.5*(d-limit) } else { 0.5*(d+limit) }
+    h[i] = (a-change).to_f32()
+    h[j] = (b+change).to_f32()
+}
+
+/// Один прохід відвідує кожну пару восьми сусідів один раз, у фіксованому порядку.
+/// За краями сітки потоку немає. Кількість проходів задає викликач.
+pub fn settle(width: u64, pitch: f32, degrees: f32, passes: u32, mut h: [f32]) fails { Problem } {
+    validate(h, width, pitch)?
+    if !(degrees >= 0.0 && degrees < 90.0) {
+        fail problem("angle", "degrees", "вкажи кут укосу від 0 до 90 градусів без правої межі")
+    }
+    let a = degrees.to_f64()*std.f64.PI/180.0
+    let edge = pitch.to_f64()*std.f64.sin(a)/std.f64.cos(a)
+    let diag = edge*std.f64.sqrt(2.0)
+    for _ in 0u32..passes {
+        for i in 0u64..h.len() {
+            let x = i%width
+            if x+1 < width { pair(mut h, i, i+1, edge) }
+            if i < h.len()-width {
+                pair(mut h, i, i+width, edge)
+                if x > 0 { pair(mut h, i, i+width-1, diag) }
+                if x+1 < width { pair(mut h, i, i+width+1, diag) }
+            }
+        }
+    }
+}
+
+/// Відстань та радіус у метрах. Початок координат у центрі першої клітини.
+/// Слід має параболічний профіль, а витіснений об’єм переходить на прилеглий обідок.
+pub fn stamp(width: u64, pitch: f32, x: f32, z: f32, radius: f32, depth: f32, mut h: [f32]) fails { Problem } {
+    validate(h, width, pitch)?
+    if !std.f32.is_finite(x) || !std.f32.is_finite(z) {
+        fail problem("center", "x,z", "заміни координати центра скінченними числами")
+    }
+    if !std.f32.is_finite(radius) || radius <= 0.0 {
+        fail problem("radius", "radius", "вкажи скінченний додатний радіус")
+    }
+    if !std.f32.is_finite(depth) || depth < 0.0 {
+        fail problem("cut", "depth", "вкажи скінченне невід’ємне заглиблення")
+    }
+    let step = pitch.to_f64()
+    let r = radius.to_f64()
+    let outer = r + std.num.max(0.6*r, 1.5*step)
+    let r2 = r*r
+    let span = outer*outer-r2
+    let moved = 0.0f64
+    let weight = 0.0f64
+    // Спочатку вимір, потім перевірка обідка, тоді запис. Пам’ять стала.
+    for pass in 0u64..3u64 {
+        for i in 0u64..h.len() {
+            let dx = (i%width).to_f64()*step-x.to_f64()
+            let dz = (i/width).to_f64()*step-z.to_f64()
+            let d = dx*dx+dz*dz
+            if d < r2 {
+                let y = h[i].to_f64()
+                let next = std.num.max(0.0, y-depth.to_f64()*(1.0-d/r2)).to_f32()
+                if pass == 0 { moved += y-next.to_f64() }
+                if pass == 2 { h[i] = next }
+            } else if d < outer*outer {
+                let w = 1.0-(d-r2)/span
+                if pass == 0 { weight += w }
+                else {
+                    let layer = h[i].to_f64()
+                    let share = moved*(w/weight)
+                    // Навіть у f64 різниця між MAX+1 та MAX зникає.
+                    // Віднімаємо більший доданок, поки менший ще не округлено.
+                    let room = std.f32.MAX.to_f64()-std.num.max(layer, share)
+                    if pass == 1 && std.num.min(layer, share) > room {
+                        fail problem("overflow", "h[$i]", "зменш товщину або заглиблення сліду")
+                    }
+                    if pass == 2 { h[i] = (layer+share).to_f32() }
+                }
+            }
+        }
+        if pass == 0 {
+            if moved == 0.0 { return }
+            if weight == 0.0 { fail problem("rim", "radius", "розшир сітку навколо сліду для витісненого матеріалу") }
+        }
+    }
+}
+
+priv fn status(code: str) -> i32 {
+    if code == "grid" { -1 }
+    else if code == "pitch" { -2 }
+    else if code == "depth" { -3 }
+    else if code == "angle" { -4 }
+    else if code == "center" { -5 }
+    else if code == "radius" { -6 }
+    else if code == "cut" { -7 }
+    else if code == "rim" { -8 }
+    else { -9 }
+}
+
+@export("sand_settle")
+pub fn ffi_settle(width: u64, pitch: f32, degrees: f32, passes: u32, mut h: [f32]) -> i32 {
+    try { settle(width, pitch, degrees, passes, mut h)? } catch { e => return status(e.code) }
+    1
+}
+
+@export("sand_stamp")
+pub fn ffi_stamp(width: u64, pitch: f32, x: f32, z: f32, radius: f32, depth: f32, mut h: [f32]) -> i32 {
+    try { stamp(width, pitch, x, z, radius, depth, mut h)? } catch { e => return status(e.code) }
+    1
+}

@@ -1,0 +1,120 @@
+namespace meshframe
+
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+priv fn problem(code: str, at: str, message: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone() }
+}
+
+/// Трикутники проти годинникової стрілки у правій системі, Y догори, метри.
+/// На вершину припадають xyz позиції, xyz нормалі, за потреби RGB і UV.
+pub struct Part {
+    pub name: str
+    pub positions: Vec<f32>
+    pub normals: Vec<f32>
+    pub colors: Vec<f32> = []
+    pub uv: Vec<f32> = []
+    pub indices: Vec<u32>
+}
+
+priv fn check(parts: [Part]) -> u64 fails { Problem } {
+    if parts.len() == 0 { fail problem("empty", "parts", "додай хоча б одну сітку") }
+    let total = 0u64
+    for i in 0u64..parts.len() {
+        let p = parts[i]
+        if p.name == "" { fail problem("name", "parts[$i].name", "назви сітку для прив’язки матеріалу") }
+        for j in 0u64..i {
+            if p.name == parts[j].name {
+                fail problem("name", "parts[$i].name", "вкажи унікальну назву вузла")
+            }
+        }
+        let n = p.positions.len()/3
+        if n == 0 || p.positions.len()%3 != 0 || p.normals.len() != n*3 ||
+            (p.colors.len() != 0 && p.colors.len() != n*3) || (p.uv.len() != 0 && p.uv.len() != n*2) {
+            fail problem("layout", "parts[$i]", "узгодь довжини масивів позицій, нормалей, RGB та UV")
+        }
+        if p.indices.len() == 0 || p.indices.len()%3 != 0 {
+            fail problem("triangles", "parts[$i].indices", "додай повні трійки індексів")
+        }
+        for j in 0u64..p.indices.len() {
+            if p.indices[j].to_u64() >= n || p.indices[j] == 0xffffffffu32 {
+                fail problem("index", "parts[$i].indices[$j]", "вкажи індекс наявної вершини цієї сітки")
+            }
+        }
+        for j in 0u64..p.positions.len() {
+            if !std.f32.is_finite(p.positions[j]) {
+                fail problem("position", "parts[$i].positions[$j]", "заміни координату скінченним числом")
+            }
+        }
+        for j in 0u64..p.colors.len() {
+            let v = p.colors[j]
+            if !std.f32.is_finite(v) || v < 0.0 || v > 1.0 {
+                fail problem("color", "parts[$i].colors[$j]", "передай лінійний RGB від нуля до одиниці")
+            }
+        }
+        for j in 0u64..p.uv.len() {
+            if !std.f32.is_finite(p.uv[j]) {
+                fail problem("uv", "parts[$i].uv[$j]", "заміни координату UV скінченним числом")
+            }
+        }
+        total += 4*(6*n+p.colors.len()+p.uv.len()+p.indices.len())
+        if total > 4294967295u64 { fail problem("size", "parts[$i]", "розділи сітки на менші моделі") }
+    }
+    total
+}
+
+priv fn floats(mut out: Vec<u8>, values: [f32]) {
+    for v in values { out.push_u32_le(v.to_bits()) }
+}
+
+/// Повертає один GLB у пам’яті, без читання або запису файлів.
+pub fn encode(parts: [Part]) -> Vec<u8> fails { Problem } {
+    let size = check(parts)?
+    let payload: Vec<u8> = Vec.with_capacity(size)
+    let doc = Header {}
+    let roots = Roots {}
+    for i in 0u64..parts.len() {
+        let p = parts[i]
+        let n = p.positions.len()/3
+        roots.nodes.push(i)
+        doc.nodes.push(Node { name: p.name.clone(), mesh: i })
+        let pos = channel(mut doc, payload.len(), n, 3)
+        let lo = Vec.filled(3, std.f32.MAX)
+        let hi = Vec.filled(3, -std.f32.MAX)
+        for j in 0u64..p.positions.len() {
+            lo[j%3] = std.num.min(lo[j%3], p.positions[j])
+            hi[j%3] = std.num.max(hi[j%3], p.positions[j])
+        }
+        doc.accessors[pos].min = lo
+        doc.accessors[pos].max = hi
+        floats(mut payload, p.positions)
+        let normal = channel(mut doc, payload.len(), n, 3)
+        for j in 0u64..n {
+            let length = 0.0f64
+            for k in 0u64..3u64 {
+                let v = p.normals[3*j+k].to_f64()
+                length += v*v
+            }
+            if !(length > 0.0 && std.f64.is_finite(length)) {
+                fail problem("normal", "parts[$i].normals", "передай ненульову скінченну нормаль у вершині $j")
+            }
+            for k in 0u64..3u64 {
+                let v = (p.normals[3*j+k].to_f64()/std.f64.sqrt(length)).to_f32()
+                payload.push_u32_le(v.to_bits())
+            }
+        }
+        let attrs = Attributes { position: pos, normal: normal, color: .None, uv: .None }
+        if p.colors.len() != 0 {
+            attrs.color = .Some(channel(mut doc, payload.len(), n, 3))
+            floats(mut payload, p.colors)
+        }
+        if p.uv.len() != 0 {
+            attrs.uv = .Some(channel(mut doc, payload.len(), n, 2))
+            floats(mut payload, p.uv)
+        }
+        let idx = channel(mut doc, payload.len(), p.indices.len(), 1)
+        for v in p.indices { payload.push_u32_le(v) }
+        doc.meshes.push(Shape { primitives: [Primitive { attributes: attrs, indices: idx }] })
+    }
+    doc.scenes.push(roots)
+    container(mut doc, payload)?
+}

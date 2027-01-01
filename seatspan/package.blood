@@ -1,0 +1,5 @@
+Package {
+    name: "seatspan"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["seatspan_*"] }
+}

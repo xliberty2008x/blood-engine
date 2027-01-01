@@ -1,0 +1,107 @@
+namespace rimarc
+
+@derive(Show, std.Json)
+pub struct RimarcProblem {
+    pub code:i32
+    pub index:u64
+    pub message:str
+}
+
+// Validated inputs. The ray from the circle centre through a point on
+// the tangent intersects the arc at angle atan(s/r). Rationalise the
+// drop r*(1-r/d) near contact. Products of finite f32 inputs fit f64.
+pub fn rimarc_point(x:f32,half:f32,radius:f32) -> [f32;2] {
+    let a=std.f32.abs(x)
+    if a<=half { return [x,0.0f32] }
+    let h=half.to_f64()
+    let r=radius.to_f64()
+    let s=a.to_f64()-h
+    let d=std.f64.sqrt(r*r+s*s)
+    let side=(h+r*s/d).to_f32()
+    let drop=(r*s*s/(d*(d+r))).to_f32()
+    if x<0.0 { return [-side,drop] }
+    return [side,drop]
+}
+
+pub fn rimarc_rows(rows:[f32],mut out:[f32]) fails { RimarcProblem } {
+    if rows.len()%3!=0 || out.len()!=2*(rows.len()/3) {
+        fail RimarcProblem {code:-1,index:out.len(),message:"Supply (x,half,radius) and two output values per point."}
+    }
+    for j in 0u64..rows.len()/3 {
+        let i=3*j
+        for k in 0u64..3 {
+            if !std.f32.is_finite(rows[i+k]) {
+                fail RimarcProblem {code:-2,index:i+k,message:"Supply finite section values."}
+            }
+        }
+        if rows[i+1]<0.0 {
+            fail RimarcProblem {code:-3,index:i+1,message:"Supply a nonnegative half-width."}
+        }
+        if rows[i+2]<=0.0 {
+            fail RimarcProblem {code:-4,index:i+2,message:"Supply a positive radius."}
+        }
+    }
+    for j in 0u64..rows.len()/3 {
+        let i=3*j
+        let p=rimarc_point(rows[i],rows[i+1],rows[i+2])
+        out[2*j]=p[0]
+        out[2*j+1]=p[1]
+    }
+}
+
+@export("rimarc_sample")
+pub fn rimarc_sample(rows:[f32],mut out:[f32]) -> i32 {
+    try { rimarc_rows(rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "rimarc: fixed centre and a 3-4-5 triangle on each side" {
+    let rows=[2.0f32,2.0,4.0,5.0,2.0,4.0,-5.0,2.0,4.0]
+    let out=[0.0f32;6]
+    assert rimarc_sample(rows,mut out)==1
+    assert out[0]==2.0 && out[1]==0.0
+    assert std.f32.abs(out[2]-4.4)<1e-6 && std.f32.abs(out[3]-0.8)<1e-6
+    assert out[4]==-out[2] && out[5]==out[3]
+}
+
+test "rimarc: monotone circle and tangent at the join" {
+    let q=rimarc_point(-0.25f32,0.5f32,1.0f32)
+    assert q[0]==-0.25 && q[1]==0.0
+    let step=1.0f32/1024.0f32
+    let p=rimarc_point(0.5f32+step,0.5f32,1.0f32)
+    assert std.f32.abs((p[0]-0.5)/step-1.0)<1e-4
+    assert p[1]>0.0 && p[1]/step<0.0005
+    for i in 1u64..129u64 {
+        let x=0.5f32+i.to_f32()/16.0f32
+        let a=rimarc_point(x,0.5f32,1.0f32)
+        assert a[0]>p[0] && a[0]<1.5 && a[1]>p[1] && a[1]<1.0
+        let u=a[0]-0.5f32
+        let v=1.0f32-a[1]
+        assert std.f32.abs(u*u+v*v-1.0)<1e-6
+        p=a
+    }
+}
+
+test "rimarc: tiny deflections survive cancellation and ratios beyond f32" {
+    let p=rimarc_point(1.0f32,0.0f32,1.0e12f32)
+    assert p[0]==1.0 && std.f32.abs(p[1]-5e-13)<1e-18
+    let a=rimarc_point(3.0e38f32,0.0f32,1.0e-30f32)
+    assert a[0]==1.0e-30f32 && a[1]==1.0e-30f32
+    let b=rimarc_point(-3.0e38f32,0.0f32,3.0e38f32)
+    assert b[0]< -2.12e38 && b[0]> -2.13e38 && b[1]>8.78e37 && b[1]<8.79e37
+}
+
+test "rimarc: validate entire batch before writing" {
+    let rows=[2.0f32,1.0,3.0,4.0,-1.0,2.0]
+    let out=[-1.0f32;4]
+    let bad=[0.0f32;1]
+    assert rimarc_sample(rows,mut bad)==-1
+    assert rimarc_sample(bad,mut out)==-1
+    assert rimarc_sample(rows,mut out)==-3
+    rows[4]=0.0f32
+    rows[5]=0.0f32
+    assert rimarc_sample(rows,mut out)==-4
+    rows[5]=1.0e38f32
+    rows[3]=rows[5]*rows[5]
+    try { rimarc_rows(rows,mut out)?; assert false } catch { e => assert e.code==-2 && e.index==3 }
+    for i in 0u64..4 { assert out[i]==-1.0 }
+}
