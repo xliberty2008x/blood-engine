@@ -15,8 +15,9 @@ pub struct Grove {
     pub id: str
     /// Grown plants, each one metre of scale away from nothing: they stand on the origin.
     pub sorts: Vec<Plant> = []
-    /// How far a sort reaches from the origin.
+    /// How far a sort reaches from the origin, and from the upright line through it.
     reach: Vec<f32> = []
+    wide: Vec<f32> = []
     pub stands: Vec<Growth> = []
     bark: u64
     needles: u64
@@ -168,9 +169,10 @@ fn World.plant(mut w: World, d: SceneDoc, mut r: Report) {
             p.wood.dye(w.looks[g.bark].tint)
             p.needles.dye(w.looks[g.needles].tint)
             p.snow.dye(w.looks[g.snow].tint)
-            let far = 0.0f32
-            for s in 0u64..3 { for q in p.surface(s).mesh.positions { far = std.num.max(far, q.length()) } }
+            let (far, aside) = (0.0f32, 0.0f32)
+            for s in 0u64..3 { for q in p.surface(s).mesh.positions { far = std.num.max(far, q.length()); aside = std.num.max(aside, std.f32.hypot(q.x, q.z)) } }
             g.reach.push(far)
+            g.wide.push(aside)
             g.sorts.push(p)
         }
         r.note("${g.id}.plants", g.stands.len().to_f64())

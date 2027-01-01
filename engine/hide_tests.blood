@@ -313,6 +313,8 @@ test "engine: hair lies on the floor and makes way for what comes by" {
         let path = std.path.join(dir, "one.png")
         for t in [0.0f64, 1.0, 2.0] {
             w.pose(t)
+            // With the noise of the first moment.
+            w.time = 0.0
             let (now, _) = w.hides[0].whole(w)?
             for i in 0..now.positions.len() {
                 let p = now.positions[i]

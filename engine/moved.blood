@@ -98,6 +98,7 @@ fn unwrap(mut mesh: bloodshot.Mesh3D) -> Vec<u32> {
 
 /// Put everything that moves where it is at `t`, in seconds of the scene.
 pub fn World.pose(mut w: World, t: f64) {
+    w.time = t
     let skins: Vec<Vec<f32>> = []
     for i in 0..w.motion.actors.len() { skins.push(w.motion.skin(i, t)) }
     for i in 0..w.parts.len() {

@@ -94,11 +94,16 @@ fn mean_paint(color: [bloodshot.V3]) -> bloodshot.V3 {
 }
 
 /// What a command line may change without editing the scene.
-@derive(Copy)
 pub struct FrameOptions {
     pub samples: u64
     pub seed: u64 = 1
+    /// So many frames before and after each frame of a film are averaged with it.
+    pub around: u64 = 3
+    /// The folder with the pictures of a film, when they are drawn already.
+    pub drawn: str = ""
 }
+
+fn SceneDoc.canvas(d: SceneDoc) -> bloodshot.CanvasSpec { bloodshot.CanvasSpec.hd1080p60().with_size_px(bloodshot.EvenPx(d.render.width.to_u32()), bloodshot.EvenPx(d.render.height.to_u32())) }
 
 /// A world handed to the renderer. What stands still goes over once, however many moments follow.
 pub struct Stage {
@@ -127,6 +132,7 @@ pub struct Stage {
     /// The most hairs that a picture had, and how many pixels wide they had to be drawn to be no more than that.
     hairs: u64
     forced: f64
+    seed: u64
 }
 
 /// Hair on a part that stands still. It lies as it did until something that moves comes to it, and once more
@@ -156,16 +162,14 @@ pub fn Stage.new(w: World, d: SceneDoc, opt: FrameOptions) -> Stage fails { bloo
     }
     let seq = bloodshot.Seq.new()
     let _ = seq.beat("frame")
-    let wide = bloodshot.EvenPx(d.render.width.to_u32())
-    let high = bloodshot.EvenPx(d.render.height.to_u32())
-    let canvas = bloodshot.CanvasSpec.hd1080p60().with_size_px(wide, high)
+    let canvas = d.canvas()
     let twice = canvas.with_size_px(bloodshot.EvenPx(2 * d.render.width.to_u32()), bloodshot.EvenPx(2 * d.render.height.to_u32()))
     let scene = bloodshot.Scene<Shot> {
         title: d.name.clone(), duration_ns: bloodshot.ms(100), rig: move shot, geometry: bloodshot.Geometry3D {}
         spec: if fine { twice } else { canvas }, tl: seq.compile_timeline()?, audio: []
     }
     let nobody = fur.View { eye: solid(zero), ahead: solid(zero), up: solid(zero), wide: 0.0, high: 0.0, pixel: 0.0 }
-    let s = Stage { scene, canvas, looks: [], turned: Vec.filled(w.looks.len(), .None), press: Press {}, printed: [], still: bloodshot.Geometry3DMark {}, draws: 0, dyes: [], combed: [], view: nobody, least: 0.0, cover: Cover.new(nobody, 0, 0), blurred: false, hairs: 0, forced: 0.0 }
+    let s = Stage { scene, canvas, looks: [], turned: Vec.filled(w.looks.len(), .None), press: Press {}, printed: [], still: bloodshot.Geometry3DMark {}, draws: 0, dyes: [], combed: [], view: nobody, least: 0.0, cover: Cover.new(nobody, 0, 0), blurred: false, hairs: 0, forced: 0.0, seed: opt.seed }
     for l in w.looks { s.looks.push(l.trace(mut s.scene.geometry, w.metric_uv)?) }
     for i in 0..w.parts.len() {
         let p = w.parts[i]
@@ -348,6 +352,8 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
     s.forced = std.f64.max(s.forced, std.f64.max(s.least, least))
     s.scene.rig.lights = d.lights.clone()
     s.scene.rig.camera = c.lens()
+    // Each moment has noise of its own, so that neighbours in a film can tell it from what is there.
+    s.scene.rig.trace.sample_key = .Some(s.seed + std.f64.floor(1000.0 * w.time + 0.5).to_u64())
     bloodshot.render_still(s.scene, s.scene.spec, 0, path)?
     if s.scene.spec.width_px != s.canvas.width_px { bloodshot.save_rgb_png(path, halved(bloodshot.load_rgb_image(path)?))? }
 }

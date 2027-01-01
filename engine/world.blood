@@ -40,6 +40,8 @@ pub struct World {
     snows: Vec<Snow> = []
     flurries: Vec<Flurry> = []
     pub motion: Motion = Motion {}
+    /// The moment at which everything is where it is now, in seconds.
+    pub time: f64 = 0.0
     /// Hair, after `grow`.
     hides: Vec<Hide> = []
     ids: Set<str> = Set.new()

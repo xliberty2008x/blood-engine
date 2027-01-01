@@ -58,7 +58,7 @@ fn Cover.add(mut c: Cover, m: bloodshot.Mesh3D) {
 }
 
 /// The pixels whose middles lie between two places, in a row of so many.
-priv fn pixels(from: f64, to: f64, count: u64) -> (u64, u64) {
+fn pixels(from: f64, to: f64, count: u64) -> (u64, u64) {
     let (lo, hi, most) = (std.f64.ceil(from - 0.5), std.f64.floor(to - 0.5) + 1.0, count.to_f64())
     if !(hi > 0.0 && lo < most) { return (0, 0) }
     (std.f64.max(0.0, lo).to_u64(), std.f64.min(most, hi).to_u64())
