@@ -1,0 +1,131 @@
+/// How a sheet lies on things that stand still.
+namespace cloth
+
+/// Between the cloth and what it lies on stays this much air, in metres.
+const AIRY: f64 = 0.0005
+/// Walls are found again when a point has moved by this share of its distance to them.
+const STALE: f64 = 0.15
+/// What is too deep comes out by this share of its depth in a step, and no faster than this, in m/s. Faster
+/// ones would jump off and let go of what they hold.
+const HEAL: f64 = 0.1
+const OUT: f64 = 0.1
+
+/// How deep something may still be after a step that began `high` metres above its place, or below 0 under it.
+@inline fn sunk(high: f64, dt: f64) -> f64 { if high < 0.0 { std.f64.min(high * (1.0 - HEAL), high + OUT * dt) } else { 0.0 } }
+
+fn Fabric.gap(f: Fabric) -> f64 { f.thickness * 0.5 + AIRY }
+fn Sheet.gap(s: Sheet) -> f64 { s.fabric.gap() }
+
+/// Keep every point in front of the walls around it and let it stick there or slide.
+fn Sheet.lie(mut s: Sheet, ground: contact.Shape, dt: f64) {
+    let (gap, square) = (s.gap(), dt * dt)
+    let hits: Vec<collide.Hit> = []
+    let around = std.f64.max(s.across(), s.along())
+    for i in 0..s.light.len() {
+        if s.light[i] == 0.0 { continue }
+        let (was, now) = (at(s.x, i), at(s.next, i))
+        let way = now.sub(was)
+        let reach = gap * 2.0 + way.long()
+        if !s.near[i].holds(was, reach) {
+            s.near[i] = ground.look(was, reach + around, mut hits)
+            s.walls[i] = ground.walls(s.near[i], was, reach)
+            s.seen[i] = was
+        }
+        if s.near[i].count == 0 && !s.held[i] { continue }
+        let gone = was.sub(s.seen[i])
+        if gone.dot(gone) > gap * gap * STALE * STALE {
+            s.walls[i] = ground.walls(s.near[i], was, reach)
+            s.seen[i] = was
+        }
+        let w = s.walls[i]
+        if w.count == 0 && !s.held[i] { continue }
+        // The force of the step before has already moved the point. It is shared out among the walls,
+        // and every wall may push more or less, but never pull.
+        let light = s.light[i] * square
+        let rest = at(s.hold, i).mul(light)
+        now = now.sub(rest)
+        let pushed: [f64; 3] = [0.0; 3]
+        let rubbed = [contact.vec(0.0, 0.0, 0.0); 3]
+        for k in 0..w.count {
+            let out = w.of[k].out
+            pushed[k] = std.f64.max(0.0, rest.dot(out))
+            rest = rest.sub(out.mul(pushed[k]))
+            now = now.add(out.mul(pushed[k]))
+        }
+        if w.count > 0 {
+            let out = w.of[0].out
+            rubbed[0] = rest.sub(out.mul(rest.dot(out)))
+            now = now.add(rubbed[0])
+        }
+        let turns = if w.count == 1 { 1u64 } else { 4u64 }
+        for _ in 0..turns {
+            for k in 0..w.count {
+                let wall = w.of[k]
+                let push = std.f64.max(0.0, pushed[k] + std.f64.min(gap, was.sub(wall.at).dot(wall.out)) - now.sub(wall.at).dot(wall.out))
+                now = now.add(wall.out.mul(push - pushed[k]))
+                pushed[k] = push
+                // Rubbing holds the point where it was, up to a share of what the wall pushes.
+                let slid = now.sub(was)
+                let rub = rubbed[k].sub(slid.sub(wall.out.mul(slid.dot(wall.out))))
+                let (far, most) = (rub.long(), s.fabric.grip * push)
+                if far > most { rub = rub.mul(most / far) }
+                now = now.add(rub.sub(rubbed[k]))
+                rubbed[k] = rub
+            }
+        }
+        let all = contact.vec(0.0, 0.0, 0.0)
+        for k in 0..w.count {
+            all = all.add(w.of[k].out.mul(pushed[k])).add(rubbed[k])
+            // What is too deep already comes out without speed.
+            let high = was.sub(w.of[k].at).dot(w.of[k].out) - gap
+            if high < 0.0 { plus(mut s.lift, i, w.of[k].out.mul(sunk(high, dt) - high)); s.lifts = true }
+        }
+        put(mut s.hold, i, all.mul(1.0 / light))
+        s.held[i] = w.count > 0
+        put(mut s.next, i, now)
+    }
+}
+
+/// How far a point is lifted: as far as asked, but never into its walls.
+fn Sheet.clear(s: Sheet, i: u64) -> contact.V {
+    let up = at(s.lift, i)
+    if up.dot(up) == 0.0 { return up }
+    let (w, now) = (s.walls[i], at(s.next, i))
+    let turns = if w.count < 2 { 1u64 } else { 4u64 }
+    for _ in 0..turns {
+        for k in 0..w.count {
+            let room = std.f64.max(0.0, now.sub(w.of[k].at).dot(w.of[k].out) - s.gap())
+            up = up.sub(w.of[k].out.mul(std.f64.min(0.0, up.dot(w.of[k].out) + room)))
+        }
+    }
+    up
+}
+
+/// How much of its way a point gets in a step before it meets a face that is none of its walls. No point
+/// goes through anything, however long its way is.
+fn Sheet.free(s: Sheet, ground: contact.Shape, i: u64, way: simd<f64, 4>) -> f64 {
+    let (w, was) = (s.walls[i], at(s.x, i))
+    // Nothing is nearer than this.
+    let far = if w.count > 0 { s.seen[i].sub(w.of[0].at).long() } else { 2.0 * s.gap() }
+    far -= was.sub(s.seen[i]).long()
+    let long = std.f64.sqrt(dot(way, way))
+    if long <= far { return 1.0 }
+    let d = std.simd.f64x4.to_array(way)
+    let to = was.add(contact.vec(d[0], d[1], d[2]))
+    if ground.between(was, to) { ground.reach(was, to, s.gap()).sub(was).long() / long } else { 1.0 }
+}
+
+/// How deep the deepest point is in what the sheet lies on, in metres, and where. Only points count.
+fn Sheet.deepest(s: Sheet, ground: contact.Shape) -> (f64, contact.V) {
+    let (deep, place) = (0.0f64, at(s.x, 0))
+    let hits: Vec<collide.Hit> = []
+    for i in 0..s.mass.len() {
+        let p = at(s.x, i)
+        let w = ground.walls(ground.look(p, s.gap() * 2.0, mut hits), p, s.gap() * 2.0)
+        for k in 0..w.count {
+            let far = s.gap() - p.sub(w.of[k].at).dot(w.of[k].out)
+            if far > deep { deep = far; place = p }
+        }
+    }
+    (deep, place)
+}

@@ -1,0 +1,115 @@
+/// Cloth at rest, against what a ruler or another calculation says.
+namespace cloth
+
+/// Things to lie on, one after the other in the same mesh.
+struct Things { points: Vec<f32> = [], faces: Vec<u32> = [] }
+
+fn Things.quad(mut t: Things, a: contact.V, b: contact.V, c: contact.V, d: contact.V) {
+    let n = (t.points.len() / 3).to_u32()
+    for p in [a, b, c, d] { t.points.push(p.x.to_f32()); t.points.push(p.y.to_f32()); t.points.push(p.z.to_f32()) }
+    for k in [0u32, 1, 2, 0, 2, 3] { t.faces.push(n + k) }
+}
+priv fn corner(lo: contact.V, hi: contact.V, i: u64) -> contact.V { contact.vec(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }) }
+fn Things.block(mut t: Things, lo: contact.V, hi: contact.V) {
+    for q in [[0u64, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] {
+        t.quad(corner(lo, hi, q[0]), corner(lo, hi, q[1]), corner(lo, hi, q[2]), corner(lo, hi, q[3]))
+    }
+}
+/// A way from the middle: `i` 32nds of a turn around Y, and `j` 16ths of a half turn down from the top.
+priv fn ray(i: u64, j: u64) -> contact.V {
+    let (a, b) = (2.0 * std.f64.PI * (i % 32).to_f64() / 32.0, std.f64.PI * j.to_f64() / 16.0)
+    contact.vec(std.f64.sin(b) * std.f64.sin(a), std.f64.cos(b), std.f64.sin(b) * std.f64.cos(a))
+}
+/// A round bar along X, open at its ends.
+fn Things.bar(mut t: Things, middle: contact.V, half: f64, radius: f64) {
+    let end = contact.vec(half, 0.0, 0.0)
+    for i in 0u64..32 {
+        // Turned from the level plane into the upright one.
+        let (p, q) = (ray(i, 8), ray(i + 1, 8))
+        let (a, b) = (middle.add(contact.vec(0.0, p.x, p.z).mul(radius)), middle.add(contact.vec(0.0, q.x, q.z).mul(radius)))
+        t.quad(a.sub(end), b.sub(end), b.add(end), a.add(end))
+    }
+}
+fn Things.ball(mut t: Things, middle: contact.V, radius: f64) {
+    for j in 0u64..16 {
+        for i in 0u64..32 { t.quad(middle.add(ray(i, j).mul(radius)), middle.add(ray(i, j + 1).mul(radius)), middle.add(ray(i + 1, j + 1).mul(radius)), middle.add(ray(i + 1, j).mul(radius))) }
+    }
+}
+fn Things.shape(t: Things) -> contact.Shape fails { collide.Problem } { contact.Shape.build(t.points, t.faces)? }
+
+fn Draped.at(d: Draped, i: u64, j: u64) -> contact.V { at(d.points, j * d.cols + i) }
+/// Is it at rest, within its length and outside of what it lies on?
+fn Draped.calm(d: Draped) -> bool { d.drift < 0.005 && d.stretch < 0.03 && d.deep < 0.001 }
+
+/// A line of threads that is held straight, from X = 0 to `width`.
+fn bar(width: f64, on: f64, z: f64) -> Hold { Hold { on: [(0.0, on), (width, on)], at: [contact.vec(0.0, 0.0, z), contact.vec(width, 0.0, z)] } }
+
+test "cloth: a strip bends over an edge as far as its stiffness says" {
+    // Two rows of threads are held level. The strip begins to bend half a cell before the second one,
+    // and 3.38 cm of cotton stand out from there.
+    let cell = 0.0338 / 10.5
+    let plan = Plan { fabric: COTTON, width: 0.02, length: 11.0 * cell, cell, holds: [bar(0.02, 0.0, 0.0), bar(0.02, cell, cell)] }
+    let d = drape(plan, contact.Shape {})?
+    let last = d.at(d.cols / 2, d.rows - 1)
+    let angle = std.f64.atan2(-last.y, last.z - 0.5 * cell) * 180.0 / std.f64.PI
+    let same = cantilever(0.0338, 0.081, 0.000003825, 128)?
+    let right = std.f64.atan2(-same[385].to_f64(), same[386].to_f64()) * 180.0 / std.f64.PI
+    assert std.f64.abs(angle - right) < 0.5
+    assert d.calm()
+}
+
+test "cloth: a limp strip hangs between two bars like a chain" {
+    // 1 m of cloth over a gap of 0.8 m. A chain of this length sags by 0.2655 m.
+    let plan = Plan { fabric: Fabric { bend: 0.0000001, ..COTTON }, width: 0.2, length: 1.0, cell: 0.025, holds: [bar(0.2, 0.0, 0.0), bar(0.2, 1.0, 0.8)] }
+    let d = drape(plan, contact.Shape {})?
+    assert std.f64.abs(-d.at(d.cols / 2, d.rows / 2).y - chain(0.8, 1.0)) < 0.002
+    assert d.calm()
+    // Steps half as long lead to the same place.
+    let slow = drape(Plan { pace: 0.5, ..plan }, contact.Shape {})?
+    assert std.f64.abs(slow.at(d.cols / 2, d.rows / 2).y / d.at(d.cols / 2, d.rows / 2).y - 1.0) < 0.01
+}
+
+/// Sag of a chain of `long` metres over a gap of `wide` metres: 2a·sinh(w/2a) is its length.
+priv fn chain(wide: f64, long: f64) -> f64 {
+    let (lo, hi) = (0.01f64, 100.0f64)
+    for _ in 0u64..80 {
+        let a = 0.5 * (lo + hi)
+        let u = wide / (2.0 * a)
+        if a * (std.f64.exp(u) - std.f64.exp(-u)) > long { lo = a } else { hi = a }
+    }
+    let u = wide / (2.0 * lo)
+    lo * (0.5 * (std.f64.exp(u) + std.f64.exp(-u)) - 1.0)
+}
+
+fn slope(x: f64, down: f64) -> contact.V { contact.vec(x, -0.34202014 * down, 0.93969262 * down) }
+
+test "cloth: on a slope it holds or slides, as its friction says" {
+    // The slope goes down towards +Z by 20 degrees. Friction holds above 0.364; below that the sheet
+    // slides like any other thing, half of g·(sin 20° - friction·cos 20°)·t² within t seconds.
+    let t = Things {}
+    t.quad(slope(-2.0, -2.0), slope(-2.0, 6.0), slope(2.0, 6.0), slope(2.0, -2.0))
+    let ground = t.shape()?
+    for grip in [0.38f64, 0.3] {
+        let s = Sheet.flat(Fabric { grip, ..COTTON }, (0.3, 0.3), (7, 7), (contact.vec(0.0, 0.0006 + 0.5 * COTTON.thickness, 0.0), contact.vec(1.0, 0.0, 0.0), slope(0.0, 1.0)))
+        for _ in 0u64..2000 { s.step(ground, 0.0005, 5.0, 0.0) }
+        let right = std.f64.max(0.0, 0.5 * GRAVITY * (0.34202014 - grip * 0.93969262))
+        assert std.f64.abs(at(s.x, 24).dot(slope(0.0, 1.0)) - right) < 0.004
+    }
+}
+
+test "cloth: a sheet over two round bars sags between them and hangs down outside" {
+    let t = Things {}
+    for z in [-0.45f64, 0.45] { t.bar(contact.vec(0.0, 0.0, z), 0.2, 0.015) }
+    let d = drape(Plan { fabric: Fabric { grip: 0.4, ..COTTON }, width: 0.18, length: 1.9, cell: 0.03, at: contact.vec(0.0, 0.135, 0.0) }, t.shape()?)?
+    let sag = 0.015 - d.at(d.cols / 2, d.rows / 2).y
+    // The same fall of a chain in 2.5 mm pieces, with exact friction, ends at 0.240 m.
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("rails $sag drift ${d.drift} stretch ${d.stretch} deep ${d.deep} ${d.cols} x ${d.rows} steps ${d.steps}") }
+    assert std.f64.abs(sag - 0.24) < 0.02
+    assert d.at(d.cols / 2, 0).y < -0.35 && d.at(d.cols / 2, d.rows - 1).y < -0.35
+    assert d.calm()
+}
+
+test "cloth: a sheet with nothing under it is not at rest" {
+    let d = drape(Plan { fabric: COTTON, width: 0.3, length: 0.3 }, contact.Shape {})?
+    assert d.drift > 0.5
+}

@@ -1,0 +1,57 @@
+/// Which parts of a cloth can touch another part at all. Most of a sheet is far from the rest of itself,
+/// and to ask that of every point would take longer than all the rest of a step.
+namespace cloth
+
+/// The cloth is looked at in squares of this many cells.
+const BLOCK: u64 = 8
+
+/// One square: the box around its points, the way that it faces, and how far its points turn from that
+/// at the most, in radians.
+@derive(Copy)
+priv struct Block { lo: contact.V, hi: contact.V, way: contact.V, turn: f64 }
+
+/// For each point: is its square folded, or near a square that is not next to it? `reach` is how near.
+fn Sheet.crowded(s: Sheet, reach: f64) -> Vec<bool> {
+    let (wide, tall) = ((s.cols - 2) / BLOCK + 1, (s.rows - 2) / BLOCK + 1)
+    let ways: Vec<contact.V> = Vec.with_capacity(s.cols * s.rows)
+    for j in 0..s.rows { for i in 0..s.cols { ways.push(s.facing(i, j)) } }
+    let blocks: Vec<Block> = Vec.with_capacity(wide * tall)
+    for v in 0..tall {
+        for u in 0..wide {
+            let (i1, j1) = (std.num.min(u * BLOCK + BLOCK, s.cols - 1), std.num.min(v * BLOCK + BLOCK, s.rows - 1))
+            let (lo, hi, sum) = (contact.vec(1.0e30, 1.0e30, 1.0e30), contact.vec(-1.0e30, -1.0e30, -1.0e30), contact.vec(0.0, 0.0, 0.0))
+            for j in v * BLOCK..=j1 {
+                for i in u * BLOCK..=i1 {
+                    let p = at(s.x, j * s.cols + i)
+                    lo = contact.vec(std.f64.min(lo.x, p.x), std.f64.min(lo.y, p.y), std.f64.min(lo.z, p.z))
+                    hi = contact.vec(std.f64.max(hi.x, p.x), std.f64.max(hi.y, p.y), std.f64.max(hi.z, p.z))
+                    sum = sum.add(ways[j * s.cols + i])
+                }
+            }
+            let (way, least) = (sum.unit(), 1.0f64)
+            for j in v * BLOCK..=j1 { for i in u * BLOCK..=i1 { least = std.f64.min(least, ways[j * s.cols + i].dot(way)) } }
+            let half = contact.vec(0.5 * reach, 0.5 * reach, 0.5 * reach)
+            blocks.push(Block { lo: lo.sub(half), hi: hi.add(half), way, turn: std.f64.acos(std.num.clamp(least, -1.0, 1.0)) })
+        }
+    }
+    let folded: Vec<bool> = Vec.filled(blocks.len(), false)
+    for a in 0..blocks.len() {
+        for b in a..blocks.len() {
+            let (p, q) = (blocks[a], blocks[b])
+            let (across, down) = ((a % wide).to_i64() - (b % wide).to_i64(), b / wide - a / wide)
+            let meets = if down < 2 && across > -2 && across < 2 {
+                // Two squares side by side are like one. While nothing in it turns by more than this from
+                // the middle, it is a hill at most, and no hill touches itself.
+                0.5 * std.f64.acos(std.num.clamp(p.way.dot(q.way), -1.0, 1.0)) + std.f64.max(p.turn, q.turn) > 0.25 * std.f64.PI
+            } else { p.lo.x <= q.hi.x && q.lo.x <= p.hi.x && p.lo.y <= q.hi.y && q.lo.y <= p.hi.y && p.lo.z <= q.hi.z && q.lo.z <= p.hi.z }
+            if meets { folded[a] = true; folded[b] = true }
+        }
+    }
+    let out: Vec<bool> = Vec.filled(s.cols * s.rows, false)
+    for b in 0..blocks.len() {
+        if !folded[b] { continue }
+        let (u, v) = (b % wide * BLOCK, b / wide * BLOCK)
+        for j in v..=std.num.min(v + BLOCK, s.rows - 1) { for i in u..=std.num.min(u + BLOCK, s.cols - 1) { out[j * s.cols + i] = true } }
+    }
+    out
+}

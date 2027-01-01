@@ -1,0 +1,303 @@
+/// How a cloth comes to rest: first in large cells, which fall and swing within moments, then in ever
+/// smaller ones, which only add the folds that the larger ones cannot have.
+namespace cloth
+
+/// Another number when the same plan comes to rest in another shape than before. Who keeps shapes
+/// knows by it which of them are out of date.
+pub const VERSION: u64 = 3
+
+/// One cloth, from the pattern to where it begins.
+pub struct Plan {
+    pub fabric: Fabric
+    /// Size of the pattern in metres.
+    pub width: f64
+    pub length: f64
+    /// Middle of the flat cloth before it falls, and the ways of its width and length, one metre long.
+    /// What hangs on a line begins below it instead.
+    pub at: contact.V = contact.V { x: 0.0, y: 0.0, z: 0.0 }
+    pub across: contact.V = contact.V { x: 1.0, y: 0.0, z: 0.0 }
+    pub along: contact.V = contact.V { x: 0.0, y: 0.0, z: 1.0 }
+    pub holds: Vec<Hold> = []
+    pub ties: Vec<Tie> = []
+    /// How the cloth hangs from the line that holds it as it begins. Without it, it begins as near to hanging
+    /// straight down as the ground lets it.
+    pub begin: Option<Begin> = .None
+    /// Size of the smallest cells in metres. 0 takes it from the fabric.
+    pub cell: f64 = 0.0
+    /// Time steps as a share of the longest ones that are safe. Shorter ones take longer.
+    pub pace: f64 = 1.0
+}
+
+/// A cloth at rest.
+pub struct Draped {
+    /// Points across the width and along the length, and x, y, z of each, row by row.
+    pub cols: u64
+    pub rows: u64
+    pub points: Vec<f64>
+    /// How fast the fastest point still went at the end, in metres a second.
+    pub drift: f64
+    /// How much longer the tightest strip of 25 mm is than it should be: 0.01 is 1 %.
+    pub stretch: f64
+    /// How deep the deepest point is in what it lies on, in metres.
+    pub deep: f64
+    /// Where the fastest point, the longest piece of thread and the deepest point are.
+    pub fast_at: contact.V
+    pub tight_at: contact.V
+    pub deep_at: contact.V
+    /// How it hung as it began.
+    pub begin: Begin
+    /// The steps that it took, all sizes of cells together.
+    pub steps: u64
+}
+
+/// A cloth is at rest when nothing in it goes faster than this, in m/s.
+const REST: f64 = 0.004
+/// How far the drift is looked at, in seconds, and how often in a row it has to be small: what swings
+/// stands still for a moment at both ends of its way.
+const SPAN: f64 = 0.05
+const QUIET: u64 = 4
+/// The time in which the layers of the finest cloth come close to each other, in seconds.
+const CLOSES: f64 = 0.3
+/// Steps without speed after the cells were halved.
+const HEALS: u64 = 40
+/// Cells of the first sheet are about this large.
+const FIRST: f64 = 0.08
+/// Points of the finest sheet at most, unless the plan asks for smaller cells.
+const MOST: f64 = 30000.0
+/// Seconds that a sheet gets to come to rest: the first one, which falls, every finer one, and the last.
+const FALLS: f64 = 20.0
+const SETTLES: f64 = 6.0
+const ENDS: f64 = 10.0
+/// Seconds after which its threads rub on each other. Until then nothing but its stiffness forms it.
+const FREE: f64 = 4.0
+const SOON: f64 = 0.5
+/// The weight that a cloth seems to have while its held points go to their places: a fifth of its own, upwards.
+const FLOATS: f64 = -0.2
+/// While a band draws together, and so many seconds longer, nothing in the cloth rubs on anything else in it.
+/// It slips through as if somebody eased it, and no thread stays tight.
+const EASES: f64 = 0.5
+/// The share of every change of speed that is lost while a cloth comes to rest.
+const BRAKE: f64 = 0.3
+/// A cloth that is still faster than this after its first fall slides away, in m/s. Finer cells would not
+/// stop it.
+const AWAY: f64 = 0.1
+/// Threads that stay this much too long are caught in something or held too far apart. More time and finer
+/// cells would not make them shorter.
+const TORN: f64 = 0.1
+/// What hangs swings to one side in a certain time. If its fastest points become no slower than this share of
+/// what they were, twice in a row, it won't come to rest.
+const GAINS: f64 = 0.9
+
+/// Let a cloth fall, hang and come to rest on `ground`.
+pub fn drape(plan: Plan, ground: contact.Shape) -> Draped fails { Problem } {
+    plan.check()?
+    let begin = plan.begin ?? plan.find_begin(ground)
+    let (s, drift, steps) = drapes(plan, ground, begin)
+    let ((stretch, tight_at), (deep, deep_at)) = (s.tightest(), s.deepest(ground))
+    let points = s.x.clone()
+    points.truncate(3 * s.cols * s.rows)
+    Draped { cols: s.cols, rows: s.rows, points, drift, stretch, deep, fast_at: s.liveliest(), tight_at, deep_at, begin, steps }
+}
+
+/// The first and the last cells of a plan.
+struct Grid {
+    /// Points across and along of the first sheet, and how often its cells are halved each way.
+    points: (u64, u64)
+    across: u64
+    along: u64
+    /// Half the width of a fold along a line that is held.
+    ripple: f64
+}
+
+fn Plan.grid(plan: Plan) -> Grid {
+    let wanted = if plan.cell > 0.0 { plan.cell } else { std.f64.max(0.5 * plan.fabric.bending_length(), std.f64.sqrt(plan.width * plan.length / MOST)) }
+    wanted = std.f64.min(wanted, std.f64.min(plan.width, plan.length) / 4.0)
+    let ripple = 0.5 * std.f64.max(RIPPLE * plan.fabric.bending_length(), 6.0 * wanted)
+    // Pressed into a band, layers would slip through each other between the points of large cells.
+    // There the cloth needs small ones across its width.
+    let tight = wanted
+    for t in plan.ties { tight = std.f64.min(tight, std.f64.max(filled(t.radius) / plan.width / PRESSED, 0.4 * wanted)) }
+    // The first cells have to be small enough for the folds that the cloth begins with.
+    let largest = std.f64.min(FIRST * 1.4, std.f64.min(plan.width, plan.length) / 4.0)
+    let parts = (1u64, 1u64)
+    for h in plan.holds {
+        if h.on.len() < 2 { continue }
+        let r = h.rail(ripple)
+        if r.folds() { largest = std.f64.min(largest, 0.5 * r.half) }
+        // Rings sit on threads, when their distance divides the cloth evenly.
+        if std.f64.abs(r.way.1) < 0.001 { parts.0 = evenly(plan.width, r.half) }
+        if std.f64.abs(r.way.0) < 0.001 { parts.1 = evenly(plan.length, r.half) }
+    }
+    let (across, first) = halved(tight, largest)
+    let (along, long) = halved(wanted, largest)
+    Grid { points: (cells(plan.width, first, parts.0) + 1, cells(plan.length, long, parts.1) + 1), across, along, ripple }
+}
+
+fn drapes(plan: Plan, ground: contact.Shape, begin: Begin) -> (Sheet, f64, u64) {
+    let g = plan.grid()
+    let (across, along, ripple) = (g.across, g.along, g.ripple)
+    let halves = std.num.max(across, along)
+    let s = plan.start(g.points, ripple, begin, ground)
+    let steps = 0u64
+    let drift = 0.0f64
+    for level in 0..=halves {
+        // Cells stay about as wide as they are long, up to the last ones.
+        if level > 0 { s = s.finer(ground, level <= across, level <= along) }
+        s.pins = s.pins(plan.holds, ripple, ground)
+        for p in s.pins { s.mass[p.i] = std.f64.INFINITY }
+        s.folds = true
+        if level == 0 && begin.straight() { for t in plan.ties { s.bands.push(s.band(t)) } }
+        s.string(ground)
+        let last = level == halves
+        if level == 0 && !begin.straight() { steps += s.arrive(ground, plan.pace) }
+        let (gone, still) = s.relax(ground, plan.pace, level == 0, last)
+        steps += gone
+        drift = still
+        if level == 0 && !begin.straight() && plan.ties.len() > 0 {
+            // Bands need a cloth that hangs already.
+            for t in plan.ties { s.bands.push(s.band(t)) }
+            let (more, calmed) = s.relax(ground, plan.pace, true, last)
+            steps += more
+            drift = calmed
+        }
+        if (level == 0 && drift > AWAY) || s.tightest().0 > TORN { break }
+    }
+    (s, drift, steps)
+}
+
+/// How often cells of `size` can be doubled up to `largest`, and what they are then.
+fn halved(size: f64, largest: f64) -> (u64, f64) {
+    let (n, first) = (0u64, size)
+    while first * 2.0 <= largest { n += 1; first *= 2.0 }
+    (n, first)
+}
+/// How many cells of about `size` make up `long`, as a multiple of `parts`.
+fn cells(long: f64, size: f64, parts: u64) -> u64 { parts * std.f64.ceil(long / size / parts.to_f64() - 0.001).to_u64() }
+/// How many times `part` goes into `long`, or 1 if it doesn't go evenly.
+fn evenly(long: f64, part: f64) -> u64 {
+    let n = std.f64.round(long / part)
+    if n >= 1.0 && std.f64.abs(n * part - long) < 0.001 * long { n.to_u64() } else { 1 }
+}
+
+/// Bring the held points to their places while the rest of the cloth floats up, so that it comes down on
+/// the things from above. Returns the steps.
+priv fn Sheet.arrive(mut s: Sheet, ground: contact.Shape, pace: f64) -> u64 {
+    let dt = pace * s.quickest()
+    let far = 0.0f64
+    for p in s.pins { far = std.f64.max(far, p.to.sub(at(s.x, p.i)).long()) }
+    let steps = std.f64.ceil(1.1 * far / PULL / dt).to_u64()
+    s.heavy = FLOATS
+    for _ in 0..steps { s.step(ground, dt, 3.0, BRAKE) }
+    s.heavy = 1.0
+    steps
+}
+
+/// Let the sheet move until it rests. The first one falls, and in the last one the layers come close.
+/// Returns the steps and the last drift.
+fn Sheet.relax(mut s: Sheet, ground: contact.Shape, pace: f64, drops: bool, closes: bool) -> (u64, f64) {
+    let (rest, most) = (if closes { REST } else { REST * 3.0 }, if drops { FALLS } else if closes { ENDS } else { SETTLES })
+    let falls = drops
+    let close = if s.bands.len() > 0 { PRESSED } else { CLOSE }
+    let dt = pace * s.quickest()
+    let span = std.f64.ceil(SPAN / dt).to_u64()
+    // What hangs swings like a pendulum of this length. Six times as much calm would stop that the soonest,
+    // but hold up the folds, which creep.
+    let calm = 0.3 * std.f64.sqrt(1.5 * GRAVITY / std.f64.max(s.width, s.length))
+    let was = s.x.clone()
+    let (steps, time, caught, drift, quiet, eased) = (0u64, 0.0f64, 0.0f64, 1.0e30f64, 0u64, 0.0f64)
+    s.slick = s.bands.len() > 0
+    let top = 0.0f64
+    let swing = std.f64.max(1.0, std.f64.PI * std.f64.sqrt(std.f64.max(s.width, s.length) / (1.5 * GRAVITY)))
+    let (ends, high, before, idle, torn) = (swing, 0.0f64, 1.0e30f64, 0u64, 0u64)
+    if !drops {
+        // Halved cells are a little too long or too short. Setting that right is no motion.
+        for _ in 0..HEALS { s.step(ground, dt, 0.0, 0.0); for i in 0..s.v.len() { s.v[i] = 0.0 } }
+        steps = HEALS
+        time = HEALS.to_f64() * dt
+        was = s.x.clone()
+    }
+    while time < most {
+        for _ in 0..span {
+            if closes { s.loose = std.f64.max(close, s.loose - (LOOSE - CLOSE) * dt / CLOSES) }
+            if falls { s.step(ground, dt, 0.2, 0.0) } else { s.step(ground, dt, calm, BRAKE) }
+        }
+        steps += span
+        time += span.to_f64() * dt
+        drift = 0.0
+        for i in 0..s.x.len() / 3 { drift = std.f64.max(drift, at(s.x, i).sub(at(was, i)).long()) }
+        drift /= span.to_f64() * dt
+        was = s.x.clone()
+        if !s.rubs() && !falls && time - caught >= (if drops { FREE } else { SOON }) {
+            s.set()
+            dt = pace * s.quickest()
+            span = std.f64.ceil(SPAN / dt).to_u64()
+        }
+        // It falls freely until it is caught.
+        top = std.f64.max(top, drift)
+        if falls && drift < 0.8 * top { falls = false; caught = time }
+        for b in s.bands { if !b.done(s.narrow(b.tie)) { eased = time } }
+        s.slick = s.bands.len() > 0 && time - eased < EASES
+        let there = !s.slick
+        for p in s.pins { if p.to.sub(at(s.x, p.i)).long() > 1.0e-9 { there = false } }
+        quiet = if !falls && there && drift < rest && (!closes || s.loose <= close) { quiet + 1 } else { 0 }
+        if quiet == QUIET && s.rescue(ground) > 0 { quiet = 0 }
+        if quiet == QUIET { break }
+        if falls || !there { ends = time + swing; high = 0.0; before = 1.0e30; continue }
+        high = std.f64.max(high, drift)
+        if time < ends { continue }
+        idle = if s.rubs() && high > GAINS * before { idle + 1 } else { 0 }
+        torn = if s.tightest().0 > TORN { torn + 1 } else { 0 }
+        if idle == 2 || torn == 2 { break }
+        ends = time + swing
+        before = high
+        high = 0.0
+    }
+    (steps, drift)
+}
+
+/// The same sheet with cells of half the width, half the length or both. New points lie on a smooth
+/// curve through the old ones, as far as nothing is in the way.
+priv fn Sheet.finer(s: Sheet, ground: contact.Shape, across: bool, along: bool) -> Sheet {
+    let (p, q) = (if across { 2u64 } else { 1 }, if along { 2u64 } else { 1 })
+    let (cols, rows) = (p * (s.cols - 1) + 1, q * (s.rows - 1) + 1)
+    let half = if across { halfway(s.x, s.cols, s.rows, false) } else { s.x.clone() }
+    let out = Sheet { fabric: s.fabric, width: s.width, length: s.length, cols, rows }
+    for b in s.bands { out.bands.push(Band { tie: b.tie, at: b.at, radius: b.radius }) }
+    out.x = if along { halfway(half, cols, s.rows, true) } else { half }
+    out.weigh()
+    // Something flat has no way to begin to fold, so it is not quite flat.
+    let seed = 0x9E3779B97F4A7C15u64
+    for j in 0..rows {
+        for i in 0..cols {
+            if i % p == 0 && j % q == 0 { continue }
+            let k = j * cols + i
+            let much = (chance(mut seed) - 0.5) * 0.002 * out.across()
+            let to = at(out.x, k).add(out.facing(i, j).mul(much))
+            put(mut out.next, k, ground.reach(at(s.x, (j / q) * s.cols + i / p), to, s.gap()))
+        }
+    }
+    for j in 0..rows { for i in 0..cols { if i % p == 1 || j % q == 1 { put(mut out.x, j * cols + i, at(out.next, j * cols + i)) } } }
+    out
+}
+
+/// Points between the points of each row, or of each column.
+priv fn halfway(x: [f64], cols: u64, rows: u64, down: bool) -> Vec<f64> {
+    let (n, lines, step, over) = if down { (rows, cols, cols, 1u64) } else { (cols, rows, 1u64, cols) }
+    let wide = if down { cols } else { 2 * cols - 1 }
+    let tall = if down { 2 * rows - 1 } else { rows }
+    let out: Vec<f64> = Vec.filled(3 * wide * tall, 0.0)
+    for l in 0..lines {
+        let from = l * over
+        for k in 0..n {
+            let to = if down { 2 * k * wide + l } else { l * wide + 2 * k }
+            put(mut out, to, at(x, from + k * step))
+            if k + 1 == n { continue }
+            let (b, c) = (at(x, from + k * step), at(x, from + (k + 1) * step))
+            // At the ends the curve goes on as it came.
+            let a = if k > 0 { at(x, from + (k - 1) * step) } else { b.mul(2.0).sub(c) }
+            let d = if k + 2 < n { at(x, from + (k + 2) * step) } else { c.mul(2.0).sub(b) }
+            put(mut out, if down { to + wide } else { to + 1 }, b.add(c).mul(0.5625).sub(a.add(d).mul(0.0625)))
+        }
+    }
+    out
+}

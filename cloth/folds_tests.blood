@@ -1,0 +1,149 @@
+/// Cloth that folds: nothing of it goes through the things that it lies on, nor through the cloth itself.
+namespace cloth
+
+/// How deep a point is in a solid thing without hollows: as far as to the nearest plane of its faces.
+priv fn Things.deep(t: Things, p: contact.V) -> f64 {
+    let least = 1.0e30f64
+    for f in 0..t.faces.len() / 3 {
+        let c = [contact.vec(0.0, 0.0, 0.0); 3]
+        for k in 0u64..3 { let i = 3 * t.faces[3 * f + k].to_u64(); c[k] = contact.vec(t.points[i].to_f64(), t.points[i + 1].to_f64(), t.points[i + 2].to_f64()) }
+        let n = c[1].sub(c[0]).cross(c[2].sub(c[0])).unit()
+        if n.long() > 0.0 { least = std.f64.min(least, c[0].sub(p).dot(n)) }
+        if least < 0.0 { return least }
+    }
+    least
+}
+
+/// How deep the sheet is in such a thing, between its points too: 25 places in every cell.
+priv fn Draped.inside(d: Draped, t: Things) -> f64 {
+    let deep = 0.0f64
+    for j in 0..5 * (d.rows - 1) {
+        for i in 0..5 * (d.cols - 1) {
+            let (a, b, u, v) = (i / 5, j / 5, (i % 5).to_f64() / 5.0, (j % 5).to_f64() / 5.0)
+            let (p, q) = (d.at(a, b).mul(1.0 - u).add(d.at(a + 1, b).mul(u)), d.at(a, b + 1).mul(1.0 - u).add(d.at(a + 1, b + 1).mul(u)))
+            deep = std.f64.max(deep, t.deep(p.mul(1.0 - v).add(q.mul(v))))
+        }
+    }
+    deep
+}
+
+/// How many pieces of thread go through the cloth somewhere else.
+priv fn Draped.tangled(d: Draped) -> u64 {
+    let n = 0u64
+    for k in 0..d.cols * d.rows {
+        for step in [1u64, d.cols] {
+            if (if step == 1 { k % d.cols + 1 == d.cols } else { k + step >= d.cols * d.rows }) { continue }
+            let (p, q) = (at(d.points, k), at(d.points, k + step))
+            let (lo, hi) = (std.f64.min(p.y, q.y), std.f64.max(p.y, q.y))
+            for j in 0..d.rows - 1 {
+                for i in 0..d.cols - 1 {
+                    let c = j * d.cols + i
+                    let four = [c, c + 1, c + d.cols, c + d.cols + 1]
+                    let y = [d.points[3 * four[0] + 1], d.points[3 * four[1] + 1], d.points[3 * four[2] + 1], d.points[3 * four[3] + 1]]
+                    if (y[0] < lo && y[1] < lo && y[2] < lo && y[3] < lo) || (y[0] > hi && y[1] > hi && y[2] > hi && y[3] > hi) { continue }
+                    for f in [[four[0], four[2], four[1]], [four[1], four[2], four[3]]] {
+                        if f[0] == k || f[1] == k || f[2] == k || f[0] == k + step || f[1] == k + step || f[2] == k + step { continue }
+                        let (a, b, e) = (at(d.points, f[0]), at(d.points, f[1]), at(d.points, f[2]))
+                        let face = b.sub(a).cross(e.sub(a))
+                        let (from, to) = (p.sub(a).dot(face), q.sub(a).dot(face))
+                        if from * to >= 0.0 { continue }
+                        let x = p.add(q.sub(p).mul(from / (from - to)))
+                        if b.sub(a).cross(x.sub(a)).dot(face) > 0.0 && e.sub(b).cross(x.sub(b)).dot(face) > 0.0 && a.sub(e).cross(x.sub(e)).dot(face) > 0.0 { n += 1 }
+                    }
+                }
+            }
+        }
+    }
+    n
+}
+
+test "cloth: neither a sharp edge nor a ball goes into the sheet, between its points either" {
+    let (box, ball) = (Things {}, Things {})
+    box.block(contact.vec(-0.26, 0.0, -0.1), contact.vec(-0.06, 0.3, 0.1))
+    ball.ball(contact.vec(0.12, 0.22, 0.0), 0.08)
+    let all = Things { points: box.points.clone(), faces: box.faces.clone() }
+    let n = (box.points.len() / 3).to_u32()
+    all.points.append_copy(ball.points)
+    for i in ball.faces { all.faces.push(n + i) }
+    let d = drape(Plan { fabric: COTTON, width: 0.64, length: 0.36, cell: 0.02, at: contact.vec(-0.04, 0.31, 0.0) }, all.shape()?)?
+    let (deep, high) = (std.f64.max(d.inside(box), d.inside(ball)), -1.0f64)
+    for i in 0..d.cols * d.rows { high = std.f64.max(high, d.points[3 * i + 1]) }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("table deep $deep high $high drift ${d.drift} stretch ${d.stretch} ${d.cols} x ${d.rows} steps ${d.steps} tangled ${d.tangled()}") }
+    assert deep < 0.001 && high > 0.3 && high < 0.32
+    assert d.at(0, 0).y < 0.25 && d.at(d.cols - 1, 0).y < 0.25
+    assert d.calm() && d.tangled() == 0
+}
+
+test "cloth: on sharp rails that are thinner than a cell it lies still, and so it does on a corner" {
+    // Bars with a square section of 1.5 cm under cells of 2 cm: no point has to be near an edge.
+    let (one, two) = (Things {}, Things {})
+    one.block(contact.vec(-0.2, -0.015, -0.4575), contact.vec(0.2, 0.0, -0.4425))
+    two.block(contact.vec(-0.2, -0.015, 0.4425), contact.vec(0.2, 0.0, 0.4575))
+    let all = Things { points: one.points.clone(), faces: one.faces.clone() }
+    let n = (one.points.len() / 3).to_u32()
+    all.points.append_copy(two.points)
+    for i in two.faces { all.faces.push(n + i) }
+    let d = drape(Plan { fabric: COTTON, width: 0.16, length: 1.92, cell: 0.02, at: contact.vec(0.0, 0.12, 0.0) }, all.shape()?)?
+    let deep = std.f64.max(d.inside(one), d.inside(two))
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("rails deep $deep sag ${-d.at(d.cols / 2, d.rows / 2).y} drift ${d.drift} stretch ${d.stretch} ${d.cols} x ${d.rows} steps ${d.steps}") }
+    assert d.calm() && deep < 0.001
+    // One corner of a table under the middle of a napkin, a little off its threads.
+    let table = Things {}
+    table.block(contact.vec(-0.3, 0.0, -0.3), contact.vec(0.0, 0.5, 0.0))
+    let d = drape(Plan { fabric: COTTON, width: 0.2, length: 0.2, cell: 0.0125, at: contact.vec(0.001, 0.51, 0.003) }, table.shape()?)?
+    let deep = d.inside(table)
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("corner deep $deep drift ${d.drift} stretch ${d.stretch} ${d.cols} x ${d.rows} steps ${d.steps}") }
+    assert d.calm() && deep < 0.001
+}
+
+test "cloth: a curtain twice as wide as its rod hangs in folds and keeps its size" {
+    let plan = Plan { fabric: Fabric.named("tulle") ?? COTTON, width: 1.2, length: 0.5, cell: 0.025, holds: [Hold { on: [(0.0, 0.0), (1.2, 0.0)], at: [contact.vec(-0.3, 0.8, 0.0), contact.vec(0.3, 0.8, 0.0)], rings: 13, uneven: 0.4 }] }
+    let d = drape(plan, contact.Shape {})?
+    let j = d.rows / 2
+    let (long, folds, low) = (0.0f64, 0u64, 0.0f64)
+    for i in 0..d.cols {
+        low += d.at(i, d.rows - 1).y / d.cols.to_f64()
+        if i + 1 < d.cols { long += d.at(i + 1, j).sub(d.at(i, j)).long() }
+        if i > 0 && i + 1 < d.cols && d.at(i, j).z > 0.0 && d.at(i, j).z >= d.at(i - 1, j).z && d.at(i, j).z > d.at(i + 1, j).z { folds += 1 }
+    }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("curtain long $long folds $folds low $low drift ${d.drift} stretch ${d.stretch} ${d.cols} x ${d.rows} steps ${d.steps} tangled ${d.tangled()}") }
+    assert std.f64.abs(long / 1.2 - 1.0) < 0.03
+    assert std.f64.abs((0.8 - low) / 0.5 - 1.0) < 0.02
+    assert folds >= 5
+    assert d.calm() && d.tangled() == 0
+}
+
+test "cloth: a band gathers a curtain, and its layers don't go through each other" {
+    let plan = Plan {
+        fabric: Fabric.named("tulle") ?? COTTON, width: 0.6, length: 0.6, cell: 0.02
+        holds: [Hold { on: [(0.0, 0.0), (0.6, 0.0)], at: [contact.vec(-0.15, 0.7, 0.0), contact.vec(0.15, 0.7, 0.0)], rings: 7 }]
+        ties: [Tie { at: contact.vec(0.1, 0.4, 0.0), radius: 0.04 }]
+    }
+    let d = drape(plan, contact.Shape {})?
+    let far = 0.0f64
+    for i in 0..d.cols * (d.rows - 1) {
+        let (a, b) = (at(d.points, i), at(d.points, i + d.cols))
+        if (a.y - 0.4) * (b.y - 0.4) > 0.0 || a.y == b.y { continue }
+        let p = a.add(b.sub(a).mul((0.4 - a.y) / (b.y - a.y)))
+        far = std.f64.max(far, contact.vec(p.x - 0.1, 0.0, p.z).long())
+    }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("band far $far drift ${d.drift} stretch ${d.stretch} ${d.cols} x ${d.rows} steps ${d.steps} tangled ${d.tangled()}") }
+    assert far > 0.02 && far < 0.04 + plan.fabric.thickness + 0.005
+    assert d.calm() && d.tangled() == 0
+}
+
+test "cloth: a sheet that falls in a heap doesn't go through itself, and falls the same every time" {
+    let t = Things {}
+    t.block(contact.vec(-1.0, -0.1, -1.0), contact.vec(1.0, 0.0, 1.0))
+    // It falls on its edge, a little aslant.
+    let plan = Plan { fabric: COTTON, width: 0.2, length: 0.4, cell: 0.0125, at: contact.vec(0.0, 0.25, 0.0), along: contact.vec(0.0, -0.98, 0.19899748742) }
+    let d = drape(plan, t.shape()?)?
+    let high = 0.0f64
+    for i in 0..d.cols * d.rows { high = std.f64.max(high, d.points[3 * i + 1]) }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("heap high $high drift ${d.drift} stretch ${d.stretch} deep ${d.deep} ${d.cols} x ${d.rows} steps ${d.steps} tangled ${d.tangled()}") }
+    assert high > 0.005 && high < 0.15
+    assert d.calm() && d.tangled() == 0
+    let again = drape(plan, t.shape()?)?
+    assert again.points.len() == d.points.len()
+    for i in 0..d.points.len() { assert again.points[i].to_bits() == d.points[i].to_bits() }
+}

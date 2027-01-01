@@ -1,0 +1,200 @@
+/// A thread that is tight over an edge. Its pull and the push of the edge depend on each other: found
+/// one after the other, each would answer to what the other was a step ago, and the sheet would swing
+/// up. So both are found at once.
+namespace cloth
+
+/// What a bead does to the thread that it holds.
+@derive(Copy)
+struct Hand {
+    bead: u32
+    /// The next one on the same piece of thread, counted from 1.
+    next: u32
+    /// Which piece that is, in the order of `weft` or `warp`, and how a newton of the bead pushes its two points.
+    slot: u64
+    a: contact.V
+    b: contact.V
+    /// How far the thread has to go, how hard the bead pushes already, in newtons, and how much more it takes.
+    want: f64
+    had: f64
+    more: f64 = 0.0
+}
+
+/// Beads this near, as a share of the gap, may begin to push within the step.
+const NEARLY: f64 = 0.5
+
+/// Gather the beads on the threads of one direction, just before they are solved. What holds a spot
+/// between the threads comes after them: it carries little, because the threads around it lie on edges.
+fn Sheet.prop(mut s: Sheet, down: bool) {
+    s.hands.clear()
+    for n in s.busy {
+        let b = s.beads[n.to_u64()]
+        if !b.on || !b.holds || b.part != (if down { Part.Warp } else { Part.Weft }) { continue }
+        let had = b.push.dot(b.out)
+        let p = s.spot(b.u, b.v)
+        let gap = s.away(p)
+        let high = p.of(s.next).sub(b.at).dot(b.out) - gap - std.f64.min(0.0, b.high)
+        if !(had > 0.0) && high >= NEARLY * gap { continue }
+        let k = std.num.min((if down { b.v } else { b.u }).to_u64(), (if down { s.rows } else { s.cols }) - 2)
+        let along = (if down { b.v } else { b.u }) - k.to_f64()
+        let slot = if down { b.u.to_u64() * (s.rows - 1) + k } else { b.v.to_u64() * (s.cols - 1) + k }
+        let next = if down { s.under_warp[slot] } else { s.under_weft[slot] }
+        s.hands.push(Hand { bead: n, next, slot, a: b.out.mul(1.0 - along), b: b.out.mul(along), want: -high, had })
+        if down { s.under_warp[slot] = s.hands.len().to_u32() } else { s.under_weft[slot] = s.hands.len().to_u32() }
+    }
+}
+
+/// Hand out to the beads what the threads asked of them.
+fn Sheet.unprop(mut s: Sheet, down: bool) {
+    for h in s.hands {
+        let n = h.bead.to_u64()
+        s.beads[n].push = s.beads[n].push.add(s.beads[n].out.mul(h.more))
+        if down { s.under_warp[h.slot] = 0 } else { s.under_weft[h.slot] = 0 }
+    }
+    s.hands.clear()
+}
+
+/// One unknown force of a thread: the pull of a piece, or the push of a bead on it.
+@derive(Copy)
+struct Row {
+    /// The piece, the bead's hand counted from 1 or 0, and how a newton pushes the two points of the piece.
+    piece: u64
+    hand: u32
+    a: contact.V
+    b: contact.V
+    /// How far a newton brings it while no other force changes, how much of that is no motion, how far it
+    /// has to go, and where the force ends: threads don't push and edges don't pull.
+    own: f64
+    soft: f64
+    want: f64
+    end: f64
+    /// The first row that it depends on, and where its part of the triangle begins.
+    low: u64
+    slot: u64
+    pivot: f64 = 1.0
+    left: f64 = 0.0
+    got: f64 = 0.0
+    /// Is the force at its end? And is that wrong?
+    set: bool
+    wrong: bool = false
+}
+
+/// Room for one thread: its rows, how they depend on those before them, the same triangle solved, and
+/// how far each point goes.
+struct Loom {
+    rows: Vec<Row> = []
+    links: Vec<f64> = []
+    solved: Vec<f64> = []
+    ways: Vec<contact.V> = []
+}
+
+/// Something this heavy doesn't move.
+const FIRM: f64 = 1.0e100
+/// Two beads that do the same share the load only if they give way a little.
+const EVEN: f64 = 0.001
+/// How often all wrong forces change at once without getting fewer, and how often anything changes at all.
+const TRIES: u64 = 4
+const TURNS: u64 = 60
+
+/// `Thread.solve` for a thread that beads hold: `under` leads from its pieces to their hands, counted from 1.
+fn Thread.solve_held(t: Thread, first: u64, slot: u64, mut x: Vec<f64>, light: [f64], mut push: Vec<f64>, mut hands: Vec<Hand>, under: [u32], mut m: Loom) {
+    let last = t.n - 1
+    m.rows.clear()
+    m.links.clear()
+    let (before, here) = (0u64, 0u64)
+    let p = at(x, first)
+    for k in 0..last {
+        let i = first + k * t.step
+        let q = at(x, i + t.step)
+        let (ra, rb) = (t.square * light[i], t.square * light[i + t.step])
+        before = here
+        here = m.rows.len()
+        let h = under[slot + k]
+        while h > 0 {
+            let n = hands[(h - 1).to_u64()]
+            let own = ra * n.a.dot(n.a) + rb * n.b.dot(n.b)
+            m.rows.push(Row { piece: k, hand: h, a: n.a, b: n.b, own: own * (1.0 + EVEN), soft: own * EVEN, want: n.want, end: -n.had, low: before, slot: 0, set: !(n.had > 0.0) && n.want <= 0.0 })
+            h = n.next
+        }
+        let d = q.sub(p)
+        let long = d.long()
+        let u = if long > 0.0 { d.mul(1.0 / long) } else { d }
+        let had = push[slot + k]
+        m.rows.push(Row { piece: k, hand: 0, a: u.mul(-1.0), b: u, own: ra + rb + t.soft, soft: t.soft, want: -(long - t.rest + t.soft * had), end: t.most - had, low: before, slot: 0, set: had >= t.most })
+        for n in here..m.rows.len() {
+            m.rows[n].slot = m.links.len()
+            let c = m.rows[n]
+            for e in before..n {
+                let o = m.rows[e]
+                m.links.push(if o.piece == k { ra * o.a.dot(c.a) + rb * o.b.dot(c.b) } else { ra * o.b.dot(c.a) })
+            }
+        }
+        p = q
+    }
+    let n = m.rows.len()
+    while m.solved.len() < m.links.len() { m.solved.push(0.0) }
+    while m.ways.len() < t.n { m.ways.push(contact.vec(0.0, 0.0, 0.0)) }
+    let (best, tries, from) = (n + 1, TRIES, 0u64)
+    for _ in 0..TURNS {
+        m.reduce(from)
+        for i in 0..n { m.rows[i].got = m.rows[i].left / m.rows[i].pivot }
+        for k in 0..n {
+            let c = m.rows[n - 1 - k]
+            for j in c.low..n - 1 - k { m.rows[j].got -= m.solved[c.slot + j - c.low] * c.got }
+        }
+        m.travel(t, first, light)
+        // Folded pieces that would have to pull are let go, and so is what a bead would have to pull down.
+        let (wrong, high) = (0u64, 0u64)
+        from = n
+        for i in 0..n {
+            let c = m.rows[i]
+            let left = if c.set { c.a.dot(m.ways[c.piece]) + c.b.dot(m.ways[c.piece + 1]) + c.soft * c.got - c.want } else { c.end - c.got }
+            let bad = if c.hand > 0 { if c.set { left < -1.0e-10 } else { left > 1.0e-9 } } else { if c.set { left > 1.0e-10 } else { left < -1.0e-9 } }
+            m.rows[i].wrong = bad
+            if bad { wrong += 1; high = i; from = std.num.min(from, i) }
+        }
+        if wrong == 0 { break }
+        // All at once is quick, but may go around in circles. One at a time gets there for sure.
+        if wrong < best { best = wrong; tries = TRIES } else if tries > 0 { tries -= 1 }
+        if tries > 0 { for i in from..n { if m.rows[i].wrong { m.rows[i].set = !m.rows[i].set } } } else { m.rows[high].set = !m.rows[high].set; from = high }
+    }
+    for i in 0..n {
+        let c = m.rows[i]
+        m.rows[i].got = if c.hand > 0 { std.f64.max(c.got, c.end) } else { std.f64.min(c.got, c.end) }
+        if c.hand > 0 { hands[(c.hand - 1).to_u64()].more = m.rows[i].got } else { push[slot + c.piece] += m.rows[i].got }
+    }
+    m.travel(t, first, light)
+    for k in 0..t.n { plus(mut x, first + k * t.step, m.ways[k]) }
+}
+
+/// Take from each row what those before it do to it, beginning at row `from`.
+priv fn Loom.reduce(mut m: Loom, from: u64) {
+    for i in from..m.rows.len() {
+        let c = m.rows[i]
+        let (own, left) = if c.set { (FIRM, FIRM * c.end) } else { (c.own, c.want) }
+        for j in c.low..i {
+            let e = m.rows[j]
+            let g = m.links[c.slot + j - c.low]
+            for k in std.num.max(c.low, e.low)..j { g -= m.solved[c.slot + k - c.low] * m.solved[e.slot + k - e.low] }
+            m.solved[c.slot + j - c.low] = g
+        }
+        for j in c.low..i {
+            let g = m.solved[c.slot + j - c.low]
+            let e = m.rows[j]
+            m.solved[c.slot + j - c.low] = g / e.pivot
+            own -= g * g / e.pivot
+            left -= g / e.pivot * e.left
+        }
+        m.rows[i].pivot = own
+        m.rows[i].left = left
+    }
+}
+
+/// How far the points of the thread go by all its forces.
+priv fn Loom.travel(mut m: Loom, t: Thread, first: u64, light: [f64]) {
+    for k in 0..t.n { m.ways[k] = contact.vec(0.0, 0.0, 0.0) }
+    for c in m.rows {
+        m.ways[c.piece] = m.ways[c.piece].add(c.a.mul(c.got))
+        m.ways[c.piece + 1] = m.ways[c.piece + 1].add(c.b.mul(c.got))
+    }
+    for k in 0..t.n { m.ways[k] = m.ways[k].mul(t.square * light[first + k * t.step]) }
+}
