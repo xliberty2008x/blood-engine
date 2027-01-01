@@ -1,0 +1,259 @@
+/// Pieces: a character, a room or a park that is described once, in a file of its own, and only named by a
+/// scene. Before anything is checked or loaded the scene takes in all that its pieces hold, under names that
+/// begin with the name of the piece. From there on nothing knows that they came from elsewhere, so a character
+/// has the same shape, hair and materials in every scene.
+namespace engine
+
+pub const PIECE_FORMAT: str = "blood.piece/1"
+/// The model of a piece that is the character itself.
+const BODY: str = "body"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct PieceFile {
+    pub format: str
+    pub name: str = ""
+    /// Paths to `.glb` files are relative to this file. The model with the id `body` is the character.
+    pub models: Vec<ModelDoc> = []
+    pub moves: Vec<MoveDoc> = []
+    pub materials: Vec<MaterialDoc> = []
+    pub bind: Vec<BindDoc> = []
+    pub objects: Vec<ObjectDoc> = []
+    pub woods: Vec<WoodsDoc> = []
+    pub lights: Vec<LightDoc> = []
+    pub air: Option<AirDoc> = .None
+}
+
+/// The sky of a place and the exposure that suits it. A scene that has its own sky or haze keeps that.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct AirDoc {
+    pub ambient: str = "#000000"
+    pub ambient_power: f64 = 0.0
+    /// Times the exposure of the scene.
+    pub exposure: f64 = 1.0
+    pub haze: Option<HazeDoc> = .None
+}
+
+/// Where a row of the whole scene was written: `materials[5]` is `use[0].file: materials[2]`.
+pub struct Origin { row: str, from: str }
+
+/// Findings name the rows of the scene with its pieces in it, which nobody ever wrote down. Name the file.
+pub fn Report.trace(mut r: Report, origins: [Origin]) {
+    for f in mut r.findings {
+        for o in origins {
+            if !f.at.starts_with(o.row) { continue }
+            f.at = "${o.from}${f.at[o.row.len()..f.at.len()]}"
+            break
+        }
+    }
+}
+
+/// Three axes and a place, in 64 bits, so that whole numbers stay whole.
+struct Frame { axes: [[f64; 3]; 3], at: [f64; 3], size: f64 }
+
+/// Row by row, the turn around X, then Y, then Z.
+priv fn axes_of(turn: [f64]) -> [[f64; 3]; 3] {
+    let t = three(turn)
+    let k = std.f64.PI / 180.0
+    let (a, b, c) = (t[0] * k, t[1] * k, t[2] * k)
+    let (sa, ca, sb, cb, sc, cc) = (std.f64.sin(a), std.f64.cos(a), std.f64.sin(b), std.f64.cos(b), std.f64.sin(c), std.f64.cos(c))
+    [[cc * cb, cc * sb * sa - sc * ca, cc * sb * ca + sc * sa], [sc * cb, sc * sb * sa + cc * ca, sc * sb * ca - cc * sa], [-sb, cb * sa, cb * ca]]
+}
+
+priv fn degrees_of(m: [[f64; 3]; 3]) -> Vec<f64> {
+    let k = 180.0 / std.f64.PI
+    let flat = std.f64.sqrt(m[0][0] * m[0][0] + m[1][0] * m[1][0])
+    let y = std.f64.atan2(-m[2][0], flat) * k
+    // Looking straight up or down the turns around X and Z are one, and X takes it all.
+    if flat < 0.000000001 { return [std.f64.atan2(-m[1][2], m[1][1]) * k, y, 0.0] }
+    [std.f64.atan2(m[2][1], m[2][2]) * k, y, std.f64.atan2(m[1][0], m[0][0]) * k]
+}
+
+priv fn UseDoc.frame(u: UseDoc) -> Frame { Frame { axes: axes_of(u.turn), at: three(u.at), size: u.scale } }
+
+priv fn Frame.point(f: Frame, v: [f64]) -> Vec<f64> {
+    let p = three(v)
+    Vec.from_fn(3, |i| f.at[i] + f.size * (f.axes[i][0] * p[0] + f.axes[i][1] * p[1] + f.axes[i][2] * p[2]))
+}
+
+fn UseDoc.turned(u: UseDoc, own: [f64]) -> Vec<f64> {
+    if own.len() != 3 { return u.turn.clone() }
+    if u.turn.len() != 3 { return Vec.from_fn(3, |i| own[i]) }
+    let (a, b) = (axes_of(u.turn), axes_of(own))
+    let m: [[f64; 3]; 3] = [[0.0; 3]; 3]
+    for i in 0u64..3 { for j in 0u64..3 { for k in 0u64..3 { m[i][j] += a[i][k] * b[k][j] } } }
+    degrees_of(m)
+}
+
+/// The name in the scene of something that the piece calls `name`.
+priv fn PieceFile.named(p: PieceFile, id: str, name: str) -> str {
+    for m in p.models { if m.id == name { return if name == BODY { id.clone() } else { "$id.$name" } } }
+    "$id/$name"
+}
+
+priv fn ShapeDoc.sized(s: ShapeDoc, k: f64) -> ShapeDoc {
+    match s {
+        .Box { size, round } => .Box { size: Vec.from_fn(size.len(), |i| size[i] * k), round: round * k }
+        .Cylinder { radius, height, round } => .Cylinder { radius: radius * k, height: height * k, round: round * k }
+        .Sphere { radius } => .Sphere { radius: radius * k }
+        .Lathe { profile } => .Lathe { profile: Vec.from_fn(profile.len(), |i| Vec.from_fn(profile[i].len(), |j| profile[i][j] * k)) }
+    }
+}
+
+/// Take in every piece that the scene uses. Returns where the new rows were written.
+pub fn SceneDoc.gather(mut d: SceneDoc, dir: str, mut r: Report) -> Vec<Origin> needs { std.sys.Fs } {
+    let origins: Vec<Origin> = []
+    let ids: Set<str> = Set.new()
+    for m in d.models { ids.insert(m.id.clone()) }
+    for o in d.objects { ids.insert(o.id.clone()) }
+    // The rows of a piece come first, so no row of the scene can give a character another coat.
+    let binds: Vec<BindDoc> = []
+    let air: Option<u64> = .None
+    let uses = std.mem.take(mut d.r#use)
+    for i in 0..uses.len() {
+        let u = uses[i]
+        let at = "use[$i]"
+        if u.id.len() == 0 || u.id.contains("/") || u.id.contains("*") { r.error("bad_value", "$at.id", "a piece needs a name without / and *, found '${u.id}'") }
+        if !ids.insert(u.id.clone()) { r.error("duplicate_id", "$at.id", "${u.id} is already used") }
+        if u.at.len() > 0 { check_vec(mut r, "$at.at", u.at) }
+        if u.turn.len() > 0 { check_vec(mut r, "$at.turn", u.turn) }
+        check_range(mut r, "$at.scale", u.scale, 0.001, 1000.0)
+        let .Some(p) = u.open(dir, at, mut r) else { continue }
+        u.check(p, at, mut r)
+        if p.air.is_some() {
+            if air is .Some(j) { r.error("two_airs", "$at.file", "${uses[j].id} already brings its own air, and there is one sky") }
+            air = .Some(i)
+        }
+        if r.ok { d.take_in(u, p, at, mut origins, mut binds) }
+    }
+    for b in d.bind { binds.push(b.clone()) }
+    for i in 0..d.bind.len() { origins.push(Origin { row: "bind[${binds.len() - d.bind.len() + i}]", from: "bind[$i]" }) }
+    d.bind = binds
+    origins
+}
+
+/// Read a piece, and note a number that tells its files from any others.
+priv fn UseDoc.open(u: UseDoc, dir: str, at: str, mut r: Report) -> Option<PieceFile> needs { std.sys.Fs } {
+    let path = beside(dir, u.file)
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => { r.error("io", "$at.file", "$path: $kind"); return .None } }
+    let text = try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => { r.error("json", "$at.file", "$path is not UTF-8"); return .None } }
+    let p = try { std.json.decode<PieceFile>(text)? } catch {
+        bad => { r.error("json", "$at.file: ${bad.path() ?? ""}", bad.format_in(text)); return .None }
+    }
+    if p.format != PIECE_FORMAT { r.error("format", "$at.file: format", "expected $PIECE_FORMAT, found ${p.format}") }
+    // A file that is not there is named when the models are read.
+    for m in p.models {
+        let glb: Vec<u8> = try { std.sys.Fs.read(beside(std.path.parent(path) ?? ".", m.glb))? } catch { std.sys.IoError { .. } => [] }
+        bytes.push_u64_le(glb.len())
+        for b in digest_of(glb) { bytes.push(b) }
+    }
+    let mark = 0u64
+    for b in digest_of(bytes)[0..6] { mark = mark * 256 + b.to_u64() }
+    r.note("${u.id}.fingerprint", mark.to_f64())
+    .Some(p)
+}
+
+/// A material of the piece, or none.
+priv fn UseDoc.look(u: UseDoc, name: str) -> str { if name.len() > 0 { "${u.id}/$name" } else { "" } }
+
+priv fn digest_of(data: [u8]) -> Vec<u8> {
+    let hash = std.crypto.Sha256.new()
+    hash.update(data)
+    hash.finish().to_vec()
+}
+
+priv fn beside(dir: str, path: str) -> str { if path.starts_with("/") { path.clone() } else { std.path.join(dir, path) } }
+
+/// What a scene asks of a piece and the piece cannot do.
+priv fn UseDoc.check(u: UseDoc, p: PieceFile, at: str, mut r: Report) {
+    let whole = false
+    for m in p.models { if m.id == BODY { whole = true } }
+    if u.play.len() > 0 && !whole { r.error("no_body", "$at.play", "${u.file} has no model with the id $BODY, so nothing in it can play a clip") }
+    for i in 0..p.bind.len() {
+        if !p.bind[i].nodes.contains("/") { r.error("bad_value", "$at.file: bind[$i].nodes", "expected the id of a model of this file, / and its nodes, such as $BODY/${p.bind[i].nodes}") }
+    }
+    let moved = u.turn.len() > 0 || u.scale != 1.0
+    if moved && p.woods.len() > 0 { r.error("stays_put", at, "a wood can be moved with at, but neither turned nor sized") }
+    if u.turn.len() == 0 { return }
+    for m in p.moves { for k in m.keys {
+        if k.on.len() > 0 || k.turn.len() + k.at.len() == 0 { continue }
+        r.error("stays_put", "$at.turn", "${m.id} of ${u.file} goes a way of its own, which cannot be turned; turn the camera instead")
+        return
+    } }
+}
+
+/// Put the rows of a piece behind those of the scene.
+priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut origins: Vec<Origin>, mut binds: Vec<BindDoc>) {
+    let f = u.frame()
+    let file = "$at.file"
+    for i in 0..p.materials.len() {
+        origins.push(Origin { row: "materials[${d.materials.len()}]", from: "$file: materials[$i]" })
+        d.materials.push(MaterialDoc { id: "${u.id}/${p.materials[i].id}", ..p.materials[i].clone() })
+    }
+    for i in 0..p.models.len() {
+        let m = p.models[i]
+        origins.push(Origin { row: "models[${d.models.len()}]", from: "$file: models[$i]" })
+        d.models.push(ModelDoc {
+            id: p.named(u.id, m.id), glb: beside(std.path.parent(u.file) ?? ".", m.glb), at: f.point(m.at), turn: u.turned(m.turn), scale: m.scale * u.scale
+            play: if m.id == BODY && u.play.len() > 0 { u.play.clone() } else { m.play.clone() }, ..m.clone()
+        })
+    }
+    for i in 0..p.bind.len() {
+        let b = p.bind[i]
+        // `*` stands for any model of the piece and never for one of the scene.
+        let (model, node) = joint_of(b.nodes)
+        let found = false
+        for m in p.models {
+            if !glob(model, m.id) { continue }
+            found = true
+            origins.push(Origin { row: "bind[${binds.len()}]", from: "$file: bind[$i]" })
+            binds.push(BindDoc { nodes: "${p.named(u.id, m.id)}/$node", material: "${u.id}/${b.material}" })
+        }
+        if !found {
+            origins.push(Origin { row: "bind[${binds.len()}]", from: "$file: bind[$i]" })
+            binds.push(BindDoc { nodes: "${u.id}/${b.nodes}", material: "${u.id}/${b.material}" })
+        }
+    }
+    for i in 0..p.objects.len() {
+        let o = p.objects[i]
+        origins.push(Origin { row: "objects[${d.objects.len()}]", from: "$file: objects[$i]" })
+        d.objects.push(ObjectDoc { id: p.named(u.id, o.id), shape: o.shape.sized(u.scale), at: f.point(o.at), turn: u.turned(o.turn), material: "${u.id}/${o.material}", color: o.color.clone() })
+    }
+    for i in 0..p.moves.len() {
+        let m = p.moves[i]
+        origins.push(Origin { row: "moves[${d.moves.len()}]", from: "$file: moves[$i]" })
+        let keys: Vec<KeyDoc> = []
+        for k in m.keys {
+            if k.on.len() == 0 {
+                keys.push(KeyDoc { t: k.t, at: if k.at.len() > 0 { f.point(k.at) } else { [] }, turn: k.turn.clone(), target: if k.target.len() > 0 { f.point(k.target) } else { [] } })
+                continue
+            }
+            let (model, joint) = joint_of(k.on)
+            keys.push(KeyDoc { t: k.t, at: Vec.from_fn(k.at.len(), |i| k.at[i] * u.scale), turn: k.turn.clone(), target: Vec.from_fn(k.target.len(), |i| k.target[i] * u.scale), on: "${p.named(u.id, model)}/$joint" })
+        }
+        d.moves.push(MoveDoc { id: p.named(u.id, m.id), path: m.path.clone(), along: m.along, keys })
+    }
+    for i in 0..p.woods.len() {
+        let w = p.woods[i]
+        origins.push(Origin { row: "woods[${d.woods.len()}]", from: "$file: woods[$i]" })
+        let area: Vec<Vec<f64>> = []
+        for c in w.area { area.push(if c.len() == 2 { [c[0] + f.at[0], c[1] + f.at[2]] } else { c.clone() }) }
+        d.woods.push(WoodsDoc { id: p.named(u.id, w.id), area, y: w.y + f.at[1], bark: u.look(w.bark), needles: u.look(w.needles), snow: u.look(w.snow), ..w.clone() })
+    }
+    for i in 0..p.lights.len() {
+        let l = p.lights[i]
+        origins.push(Origin { row: "lights[${d.lights.len()}]", from: "$file: lights[$i]" })
+        let kind = match l.kind {
+            .Area { size, target } => LightKind.Area { size: Vec.from_fn(size.len(), |i| size[i] * u.scale), target: f.point(target) }
+            .Point { radius } => LightKind.Point { radius: radius * u.scale }
+        }
+        d.lights.push(LightDoc { id: p.named(u.id, l.id), at: f.point(l.at), color: l.color.clone(), power: l.power, kind })
+    }
+    if p.air is .Some(a) && d.render.ambient_power == 0.0 && d.render.haze.is_none() {
+        d.render.ambient = a.ambient.clone()
+        d.render.ambient_power = a.ambient_power
+        d.render.haze = a.haze.clone()
+        d.render.exposure *= a.exposure
+    }
+}

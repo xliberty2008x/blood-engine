@@ -27,6 +27,43 @@ pub struct Surface {
     pub indices: Vec<u32>
     pub colors: Vec<f32> = []
     pub uvs: Vec<f32> = []
+    pub hair: Hair = Hair {}
+}
+
+/// What each vertex says about the hair that grows there, written as the `_HAIR_*` attributes that
+/// `rigglb.Hair` reads. Metres and linear RGB. An empty column stays out of the file.
+pub struct Hair {
+    /// Metres. 0 is bare skin.
+    pub length: Vec<f32> = []
+    /// Hairs on a square metre.
+    pub density: Vec<f32> = []
+    /// The sine of the angle to the surface: 0 lies on it and 1 stands.
+    pub lift: Vec<f32> = []
+    /// How far a hair swings to the side, metres.
+    pub curl: Vec<f32> = []
+    /// Where the tips look: x, y, z of length 1.
+    pub lie: Vec<f32> = []
+    pub root: Vec<f32> = []
+    pub tip: Vec<f32> = []
+}
+
+/// The name in the file, the numbers and how many of them a vertex has.
+fn Hair.columns(h: Hair) -> Vec<(str, Vec<f32>, u64)> {
+    [("_HAIR_LENGTH",h.length.clone(),1), ("_HAIR_DENSITY",h.density.clone(),1), ("_HAIR_LIFT",h.lift.clone(),1),
+     ("_HAIR_CURL",h.curl.clone(),1), ("_HAIR_LIE",h.lie.clone(),3), ("_HAIR_ROOT",h.root.clone(),3), ("_HAIR_TIP",h.tip.clone(),3)]
+}
+
+fn Hair.check(h: Hair, at: str, n: u64) fails { Problem } {
+    for c in h.columns() {
+        if c.1.len() != 0 && c.1.len() != n*c.2 { fail issue("hair","$at.hair","give ${c.0} ${c.2} numbers per vertex or none") }
+        for x in c.1 {
+            if !std.f32.is_finite(x) || (x < 0.0f32 && c.0 != "_HAIR_LIE") { fail issue("hair","$at.hair","use finite numbers of zero or more in ${c.0}") }
+        }
+    }
+    for x in h.lift { if x > 1.0f32 { fail issue("hair","$at.hair","lift is a sine: use numbers in [0,1]") } }
+    for i in 0u64..h.lie.len()/3 {
+        if !unit(h.lie[3*i..3*i+3]) { fail issue("hair","$at.hair","normalize each direction of lie") }
+    }
 }
 
 /// Common clock, then one local TRS per joint per time as in rig.pose.
@@ -104,6 +141,7 @@ fn Surface.check(m: Surface, id: u64, joints: u64) fails { Problem } {
     for x in m.uvs {
         if !std.f32.is_finite(x) { fail issue("uv","$at.uvs","use finite UV coordinates") }
     }
+    m.hair.check(at,n)?
     if m.indices.len() == 0 || m.indices.len()%3 != 0 {
         fail issue("triangles","$at.indices","supply complete indexed triangles")
     }
