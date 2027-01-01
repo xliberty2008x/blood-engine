@@ -1,0 +1,148 @@
+namespace sweep
+
+test "sweep: entering chord from outside with both endpoints outside" {
+    let out = [9.0f32; 5]
+    // The first point has y=3, x=-4 in a cross section of radius 5.
+    assert ffi_sweep_hit(-8.0,3.0,0.0,16.0,0.0,0.0,5.0,mut out) == 1
+    assert out[0] == 1.0 && out[1] == 0.25 && out[2] == -0.8 && out[3] == 0.6 && out[4] == 0.0
+    assert ffi_sweep_hit(-8.0,3.0,0.0,4.0,0.0,0.0,5.0,mut out) == 1
+    assert out[0] == 1.0 && out[1] == 1.0 && out[2] == -0.8
+    assert ffi_sweep_hit(-8.0,3.0,0.0,3.999,0.0,0.0,5.0,mut out) == 1
+    for value in out { assert value == 0.0 }
+}
+
+test "sweep: true tangent, close miss and a line pointing away" {
+    let out = [0.0f32; 5]
+    assert ffi_sweep_hit(4.0,-2.0,-3.0,0.0,5.0,0.0,5.0,mut out) == 1
+    assert out[0] == 1.0 && out[1] == 0.4 && out[2] == 0.8 && out[3] == 0.0 && out[4] == -0.6
+    assert ffi_sweep_hit(4.0,-2.0,-3.000001,0.0,5.0,0.0,5.0,mut out) == 1
+    assert out[0] == 0.0
+    assert ffi_sweep_hit(4.0,-2.0,-3.0,0.0,-5.0,0.0,5.0,mut out) == 1
+    assert out[0] == 0.0
+}
+
+test "sweep: on the boundary only inward initial motion counts" {
+    let out = [0.0f32; 5]
+    for speed in [0.0f32, 1.0, -1.0] {
+        assert ffi_sweep_hit(0.0,0.0,1.0,0.0,speed,0.0,1.0,mut out) == 1
+        assert out[0] == 0.0
+    }
+    assert ffi_sweep_hit(0.0,0.0,1.0,0.0,0.0,0.01,1.0,mut out) == 1
+    assert out[0] == 0.0
+    assert ffi_sweep_hit(0.0,0.0,1.0,0.0,0.0,-0.01,1.0,mut out) == 1
+    assert out[0] == 1.0 && out[1] == 0.0 && out[4] == 1.0
+}
+
+test "sweep: overlap at rest, separating and concentric" {
+    let out = [0.0f32; 5]
+    for speed in [0.0f32, 1.0] {
+        assert ffi_sweep_hit(0.2,0.0,0.0,speed,0.0,0.0,1.0,mut out) == 1
+        assert out[0] == 1.0 && out[1] == 0.0 && out[2] == 1.0
+    }
+    assert ffi_sweep_hit(0.0,0.0,0.0,0.0,3.0,4.0,1.0,mut out) == 1
+    assert out[0] == 1.0 && out[1] == 0.0 && out[3] == -0.6 && out[4] == -0.8
+    assert ffi_sweep_hit(0.0,0.0,0.0,0.0,0.0,0.0,1.0,mut out) == 1
+    assert out[0] == 1.0 && out[1] == 0.0 && out[2] == 0.0 && out[3] == 1.0 && out[4] == 0.0
+}
+
+test "sweep: impact normal survives indistinguishable entry and exit fractions" {
+    let out = [0.0f32; 5]
+    for s in [1e-30f32, 1.0, 1e30] {
+        assert ffi_sweep_hit(-s,0.0,0.0,2.0*s,0.0,0.0,0.5*s,mut out) == 1
+        assert out[0] == 1.0 && out[1] == 0.25 && out[2] == -1.0
+    }
+    assert ffi_sweep_hit(-1e30,3.0,0.0,2e30,0.0,0.0,5.0,mut out) == 1
+    assert out[0] == 1.0 && out[1] == 0.5 && out[2] == -0.8 && out[3] == 0.6
+    assert ffi_sweep_hit(-1e30,4.0,4.0,2e30,0.0,0.0,5.0,mut out) == 1
+    assert out[0] == 0.0
+}
+
+test "sweep: oblique segments agree with independent bisection on distance" {
+    let out = [0.0f32; 5]
+    // All begin outside and cross the sphere before the known interior endpoint.
+    for i in 0u64..31 {
+        let x = i.to_f64()-15.0
+        let y = 2.0-x
+        let z = x*0.5+3.0
+        let dx = 0.5-x
+        let dy = -0.25-y
+        let dz = 0.25-z
+        let lo = 0.0
+        let hi = 1.0
+        for _ in 0u64..48 {
+            let t = (lo+hi)*0.5
+            let a = x+t*dx
+            let b = y+t*dy
+            let c = z+t*dz
+            if a*a+b*b+c*c > 1.0 { lo = t } else { hi = t }
+        }
+        assert ffi_sweep_hit(x.to_f32(),y.to_f32(),z.to_f32(),dx.to_f32(),dy.to_f32(),dz.to_f32(),1.0,mut out) == 1
+        assert out[0] == 1.0 && std.f64.abs(out[1].to_f64()-hi) < 1e-7
+        assert std.f64.abs(out[2].to_f64()-(x+hi*dx)) < 1e-7
+        assert std.f64.abs(out[3].to_f64()-(y+hi*dy)) < 1e-7
+        assert std.f64.abs(out[4].to_f64()-(z+hi*dz)) < 1e-7
+    }
+}
+
+test "sweep: batch uses relative displacements, both radii and the earliest body" {
+    let p = [0.0f32,5.0,0.0, 0.0,-5.0,0.0, 0.5,
+             1.0,2.0,3.0, 0.0,0.0,0.0, 0.0,
+             0.0,5.0,0.0, 0.0,1.0,0.0, 0.5]
+    let s = [0.0f32,0.0,0.0, 0.0,0.0,0.0, 1.0,
+             0.0,2.0,0.0, 0.0,1.0,0.0, 1.0,
+             0.0,2.0,0.0, 0.0,1.0,0.0, 1.0,
+             1.0,2.0,6.0, 0.0,0.0,-4.0, 1.0]
+    let out = [9.0f32; 18]
+    assert ffi_sweep_batch(p,s,mut out) == 1
+    let expected = [1.0f32,0.25,0.0,1.0,0.0,1.0,
+                    1.0,0.5,0.0,0.0,-1.0,3.0,
+                    0.0,0.0,0.0,0.0,0.0,-1.0]
+    for j in 0u64..18 { assert out[j] == expected[j] }
+    assert ffi_sweep_batch(p,s[0..0],mut out) == 1
+    for j in 0u64..3 { assert out[6*j] == 0.0 && out[6*j+5] == -1.0 }
+}
+
+test "sweep: earliest fraction wins before rounding to f32" {
+    let p = [-1e8f32,0.0,0.0, 2e8,0.0,0.0, 0.0]
+    let s = [1.0f32,0.0,0.0, 0.0,0.0,0.0, 1.0,
+             0.0,0.0,0.0, 0.0,0.0,0.0, 1.0]
+    let out = [0.0f32; 6]
+    assert ffi_sweep_batch(p,s,mut out) == 1
+    assert out[0] == 1.0 && out[1] == 0.5 && out[5] == 1.0
+}
+
+test "sweep: errors locate the bad field and preserve output" {
+    let p = [1.0f32; 14]
+    let s = [1.0f32; 14]
+    let out = [9.0f32; 12]
+    assert ffi_sweep_batch(p[0..6],s,mut out) == -1
+    assert ffi_sweep_batch(p,s[0..13],mut out) == -1
+    assert ffi_sweep_batch(p,s,mut out[0..11]) == -1
+    p[13] = -0.01
+    assert ffi_sweep_batch(p,s,mut out) == -2
+    p[13] = 0.0
+    s[13] = 0.0
+    try { sweep_batch(p,s,mut out)?; assert false } catch {
+        e => assert e.code == -2 && e.at == "spheres" && e.index == 13 && e.message != ""
+    }
+    s[13] = 1.0
+    for invalid in [std.f32.NAN, std.f32.INFINITY] {
+        s[10] = invalid
+        assert ffi_sweep_batch(p,s,mut out) == -2
+        assert ffi_sweep_hit(0.0,0.0,0.0,invalid,0.0,0.0,1.0,mut out[0..5]) == -2
+    }
+    assert ffi_sweep_hit(0.0,0.0,0.0,0.0,0.0,0.0,1.0,mut out) == -1
+    assert ffi_sweep_hit(0.0,0.0,0.0,0.0,0.0,0.0,0.0,mut out[0..5]) == -2
+    for value in out { assert value == 9.0 }
+}
+
+test "sweep: oblique tangent survives cancellation in two squared lengths" {
+    let out = [0.0f32; 5]
+    let x = -2.357356f32
+    let y = -0.24059346f32
+    let r = 7.1267967f32
+    assert ffi_sweep_hit(x,y,r,-2.0*x,-2.0*y,0.0,r,mut out) == 1
+    assert out[0] == 1.0 && out[1] == 0.5 && out[4] == 1.0
+    assert ffi_sweep_hit(-1.0,1.0,1e-12,2.0,0.0,0.0,1.0,mut out) == 1
+    assert out[0] == 0.0
+}
