@@ -381,6 +381,13 @@ def verify_shadow(folder):
         print(f"rod: shade up to {100*deepest:.0f}%, worst difference {100*worst:.2f}% of the open table")
         assert deepest > 0.05 and worst < 0.03, (rod, worst)
 
+    # Eight specks right over the point, out of the way of a lamp that stands aside, and a ball in that way, listed last.
+    aside = dict(table, lamp=[1, 1, 0, 0.2, 0.2, 1])
+    specks = [x for i in range(8) for x in (0, 0.1+0.05*i, 0, 0.005)]
+    open_, specked, hidden = (look(dict(aside, spheres=s), 0, 0)(0, 0) for s in ([], specks, specks+[0.5, 0.5, 0, 0.1]))
+    print(f"lamp aside: {open_:.5f}, past specks {specked:.5f}, behind a ball {hidden:.5f}")
+    assert open_ > 0.001 and specked == open_ and hidden < 0.001*open_
+
     # Four rods at one place, more than keep their outline. Their shadows lie apart, and two of them cross.
     rods = [(-0.6, 0.05+0.03*i, 0.04*i, 0.006, 0.7, 0.08+0.02*i, 0.04*i+0.03, 0.01) for i in range(3)] + [(0.1, 0.2, -0.3, 0.008, 0.12, 0.25, 0.5, 0.008)]
     pixel = look(dict(table, rods=sum(map(list, rods), [])), 0.05, 0.05, 1.05)
