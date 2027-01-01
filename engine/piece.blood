@@ -184,6 +184,7 @@ priv fn UseDoc.check(u: UseDoc, p: PieceFile, at: str, mut r: Report) {
     for i in 0..p.bind.len() {
         if !p.bind[i].nodes.contains("/") { r.error("bad_value", "$at.file: bind[$i].nodes", "expected the id of a model of this file, / and its nodes, such as $BODY/${p.bind[i].nodes}") }
     }
+    u.check_places(p, at, mut r)
     let moved = u.turn.len() > 0 || u.scale != 1.0
     if moved && p.woods.len() > 0 { r.error("stays_put", at, "a wood can be moved with at, but neither turned nor sized") }
     if u.turn.len() == 0 { return }
@@ -192,6 +193,23 @@ priv fn UseDoc.check(u: UseDoc, p: PieceFile, at: str, mut r: Report) {
         r.error("stays_put", "$at.turn", "${m.id} of ${u.file} goes a way of its own, which cannot be turned; turn the camera instead")
         return
     } }
+}
+
+/// A place of the file is looked at before it is moved: moving would turn a wrong one into a good one.
+priv fn UseDoc.check_places(u: UseDoc, p: PieceFile, at: str, mut r: Report) {
+    let all: Vec<(str, Vec<f64>)> = []
+    for i in 0..p.models.len() { all.push(("models[$i].at", p.models[i].at.clone())); all.push(("models[$i].turn", p.models[i].turn.clone())) }
+    for i in 0..p.objects.len() { all.push(("objects[$i].at", p.objects[i].at.clone())); all.push(("objects[$i].turn", p.objects[i].turn.clone())) }
+    for i in 0..p.moves.len() { for k in 0..p.moves[i].keys.len() {
+        let key = p.moves[i].keys[k]
+        for v in [("at", key.at.clone()), ("turn", key.turn.clone()), ("target", key.target.clone())] { all.push(("moves[$i].keys[$k].${v.0}", v.1.clone())) }
+    } }
+    for v in all { if v.1.len() > 0 { check_vec(mut r, "$at.file: ${v.0}", v.1) } }
+    // A lamp has to say where it is.
+    for i in 0..p.lights.len() {
+        check_vec(mut r, "$at.file: lights[$i].at", p.lights[i].at)
+        if p.lights[i].kind is .Area { target, .. } { check_vec(mut r, "$at.file: lights[$i].kind.target", target) }
+    }
 }
 
 /// Put the rows of a piece behind those of the scene.

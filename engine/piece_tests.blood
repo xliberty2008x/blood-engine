@@ -157,12 +157,18 @@ test "piece: each mistake has its own code and names the file" {
             (r##"{"id":"a","file":"pieces/next.json"}"##, "format", "use[0].file: format")
             (r##"{"id":"a","file":"pieces/loose.json"}"##, "bad_value", "use[0].file: bind[0].nodes")
             (r##"{"id":"a","file":"pieces/pup.json"},{"id":"b","file":"pieces/dim.json"}"##, "out_of_range", "use[1].file: materials[1].roughness")
+            (r##"{"id":"a","file":"pieces/short.json"}"##, "bad_vector", "use[0].file: models[0].at")
+            (r##"{"id":"a","file":"pieces/short.json"}"##, "bad_vector", "use[0].file: objects[0].turn")
+            (r##"{"id":"a","file":"pieces/short.json"}"##, "bad_vector", "use[0].file: moves[0].keys[1].target")
+            (r##"{"id":"a","file":"pieces/short.json"}"##, "bad_vector", "use[0].file: lights[0].at")
         ]
         std.sys.Fs.make_dir_all(std.path.join(dir.path(), "pieces"))?
         std.sys.write_text(std.path.join(dir.path(), "pieces/scene.json"), scene_with(""))?
         std.sys.write_text(std.path.join(dir.path(), "pieces/next.json"), r##"{"format":"blood.piece/2"}"##)?
         std.sys.write_text(std.path.join(dir.path(), "pieces/loose.json"), r##"{"format":"blood.piece/1","bind":[{"nodes":"fur*","material":"x"}]}"##)?
         std.sys.write_text(std.path.join(dir.path(), "pieces/dim.json"), r##"{"format":"blood.piece/1","materials":[{"id":"x"},{"id":"y","roughness":7}]}"##)?
+        std.sys.write_text(std.path.join(dir.path(), "pieces/short.json"), r##"{"format":"blood.piece/1","models":[{"id":"body","glb":"puppet.glb","at":[1,2]}],
+"objects":[{"id":"o","shape":{"kind":"sphere","radius":1},"turn":[90],"material":"x"}],"moves":[{"id":"o","keys":[{"t":0},{"t":1,"target":[1]}]}],"lights":[{"id":"l","at":[],"power":1,"kind":{"kind":"point","radius":0.1}}]}"##)?
         for c in cases {
             let (_, _, r) = staged(dir.path(), scene_with(",\"use\":[${c.0}]"))?
             assert !r.ok

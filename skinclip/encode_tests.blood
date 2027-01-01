@@ -152,9 +152,10 @@ test "hair of each vertex goes into the file under its own name, and only what i
 }
 
 test "hair with a missing, negative or crooked number is refused" {
-    for bad in [Hair { length:[0.01] }, Hair { length:[0.01,-0.01,0.0] }, Hair { lift:[0.5,1.5,0.0] }, Hair { lie:[0.0,2.0,0.0, 0.0,1.0,0.0, 0.0,1.0,0.0] }] {
+    for bad in [Hair { length:[0.01] }, Hair { length:[0.01,-0.01,0.0] }, Hair { lift:[0.5,1.5,0.0] }, Hair { length:[2.0e6,0.0,0.0] },
+                Hair { root:[1.5,0.0,0.0, 0.0,0.0,0.0, 0.0,0.0,0.0] }, Hair { lie:[0.0,2.0,0.0, 0.0,1.0,0.0, 0.0,1.0,0.0] }] {
         let s = triangle()
-        s.hair = Hair { length:bad.length.clone(), lift:bad.lift.clone(), lie:bad.lie.clone() }
+        s.hair = Hair { length:bad.length.clone(), lift:bad.lift.clone(), lie:bad.lie.clone(), root:bad.root.clone() }
         let code = try { let _ = encode("node","mesh",hinge(),[s],turn())?; "" } catch { Problem { code, .. } => code }
         assert code == "hair"
     }
