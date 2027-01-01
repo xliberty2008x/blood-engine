@@ -189,11 +189,13 @@ pub fn Pelt.uncovered(mut p: Pelt, g: Ground, points: [f32], normals: [f32]) -> 
     let before = p.roots.len()
     let cell = 0.0f64
     for r in p.roots { cell = std.f64.max(cell, r.long.to_f64()) }
-    // One hair speaks for all in a cube as wide as the longest hair is long, so it looks as much farther.
+    // Farther around one hair speaks for all in a cube as wide as the longest hair is long, so it looks as much farther.
     let known: Map<u64, bool> = Map.new()
     let kept: Vec<Root> = []
     for r in p.roots {
         let (at, out) = p.place(r, points, normals)
+        // Whether the ground lies on the skin right here, each root answers for itself: a cube may hold several heights.
+        if !g.on(at, out) { kept.push(r); continue }
         let (x, y, z) = (std.f64.abs(out.x), std.f64.abs(out.y), std.f64.abs(out.z))
         let side = if x >= y && x >= z { 0u64 } else if y >= z { 1u64 } else { 2u64 }
         let ahead = if side == 0 { out.x } else if side == 1 { out.y } else { out.z }
@@ -201,7 +203,7 @@ pub fn Pelt.uncovered(mut p: Pelt, g: Ground, points: [f32], normals: [f32]) -> 
         for q in [at.x, at.y, at.z] { key = key << 20u64 | count(std.f64.floor(q / cell)) & 1048575 }
         let hidden = false
         if known.get_cloned(key) is .Some(h) { hidden = h } else {
-            hidden = g.covers(at, out, 2.75 * cell)
+            hidden = g.spreads(at, out, 2.75 * cell)
             known.insert(key, hidden)
         }
         if !hidden { kept.push(r) }
@@ -210,9 +212,8 @@ pub fn Pelt.uncovered(mut p: Pelt, g: Ground, points: [f32], normals: [f32]) -> 
     before - p.roots.len()
 }
 
-/// Does the ground lie on a skin at `at`, which looks there along `out`, and so far around?
-priv fn Ground.covers(g: Ground, at: contact.V, out: contact.V, far: f64) -> bool {
-    if !g.on(at, out) { return false }
+/// Does the ground that lies on a skin at `at`, which looks there along `out`, lie on it `far` metres around too?
+priv fn Ground.spreads(g: Ground, at: contact.V, out: contact.V, far: f64) -> bool {
     let side = out.cross(if std.f64.abs(out.x) < 0.6 { contact.vec(1.0, 0.0, 0.0) } else { contact.vec(0.0, 1.0, 0.0) }).unit()
     let over = out.cross(side)
     for k in 0u64..8 {
