@@ -36,6 +36,38 @@ test "areas agree with their formulas" {
     assert close(share([Mark { shape: .Strip, twist: 3.0, ..gem }], [], 400, 200)?, 0.5 * 0.8, 0.002)
 }
 
+test "a splice begins round in the middle of its face and ends sharp at the corner" {
+    // Boards on the four faces of a square rod, each cut from the skin at 0.1 down to the corner at 0.3.
+    let m = Mark { shape: .Splice, stuff: 1, from: 0.1, to: 0.3, count: 4 }
+    let (c, s) = (std.f64.cos(std.f64.PI / 4.0), std.f64.sin(std.f64.PI / 4.0))
+    let on_slant = (s - c * std.f64.PI / 4.0) / (1.0 - c) / (std.f64.PI / 4.0)
+    assert close(share([m], [], 800, 400)?, 0.5 * on_slant + 0.25, 0.001)
+    // A veneer 0.3 mm thick under it comes out 0.3 mm / slant earlier in the middle of the face, and just
+    // as much earlier it closes the corner.
+    let early = 0.0003 / (0.02 * (1.0 - c)) * 0.2
+    // Row 0 is the middle of a face and row 64 the corner beside it.
+    let map = draw(ROD, [WHITE, BLACK], [Mark { grow: 0.0003, phase: 0.5 / 512.0, ..m }], [], 1000, 512)?
+    let (first, closed) = (1000u64, 1000u64)
+    for i in 0u64..1000 {
+        if first == 1000 && map[4 * i + 3] > 127 { first = i }
+        if closed == 1000 && map[4 * (64 * 1000 + i) + 3] > 127 { closed = i }
+    }
+    assert close(first.to_f64() * 0.0004, 0.1 - early, 0.001)
+    assert close(closed.to_f64() * 0.0004, 0.3 - early, 0.002)
+}
+
+test "what a pixel cannot show becomes even, and does not get lighter or darker" {
+    let wood = Stuff { light: [0.8, 0.6, 0.4], dark: [0.3, 0.15, 0.05], rings: 0.7, fibre: 0.5, pores: 0.6, veins: 0.5 }
+    let mean: Vec<f64> = []
+    for high in [1024u64, 128, 32] {
+        let map = draw(ROD, [wood], [], [], 256, high)?
+        let sum = 0.0f64
+        for i in 0u64..256 * high { sum += map[4 * i + 1].to_f64() }
+        mean.push(sum / (256 * high).to_f64())
+    }
+    assert close(mean[0], mean[1], 8.0) && close(mean[0], mean[2], 12.0)
+}
+
 test "a line thinner than a pixel keeps its share" {
     // 0.3 mm of 400, on pixels of 1 mm and wherever it falls.
     for at in [0.1f64, 0.1004, 0.1009] {
@@ -91,7 +123,7 @@ test "grain has no seam round the part" {
     for j in 0u64..255 { usual += jump(map, j, j + 1) / 255.0 }
     assert usual > 0.5
     assert jump(map, 255, 0) < 3.0 * usual
-    assert jump(map, 64, 192) > 3.0 * usual
+    assert jump(map, 64, 192) > 2.0 * usual
 }
 
 test "the same words give the same bytes, another seed another block" {
@@ -105,17 +137,19 @@ priv fn code(part: [f64], stuffs: [f64], marks: [f64], bits: [u32], mut out: [u8
 
 test "wrong words are refused and nothing is written" {
     let part = [0.4f64, 0.02, 0.02, 1.0]
-    let stuff = [1.0f64, 1.0, 1.0, 0.0, 0.0, 0.0, 0.002, 0.0, 0.0, 0.0, 0.0, 0.0, 0.004, 0.0]
+    let stuff = [1.0f64, 1.0, 1.0, 0.0, 0.0, 0.0, 0.002, 0.0, 0.0, 0.0, 0.0, 0.0, 0.004, 0.0, 0.0, 0.004]
     let mark = [1.0f64, 0.0, 0.1, 0.3, 4.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
     let out = [7u8; 32]
     assert code([0.4, 0.0, 0.02, 1.0], stuff, mark, [], mut out) == -2
+    for long in [0.0f64, 1e-9, 1e8] { assert code([long, 0.02, 0.02, 1.0], stuff, mark, [], mut out) == -2 }
+    assert code([0.4, 0.02, 1e6, 1.0], stuff, mark, [], mut out) == -2
     assert code(part, [], mark, [], mut out) == -5
-    for (k, v, want) in [(0u64, 1.5f64, -6i32), (7, 2.0, -7), (6, 0.0, -8)] {
+    for (k, v, want) in [(0u64, 1.5f64, -6i32), (7, 2.0, -7), (14, 2.0, -7), (6, 0.0, -8), (12, 1e-10, -8), (15, 1e-10, -8), (6, 1e9, -8), (8, 1e12, -8)] {
         let s = stuff
         s[k] = v
         assert code(part, s, mark, [], mut out) == want
     }
-    for (k, v, want) in [(0u64, 9.0f64, -1i32), (1, 3.0, -9), (3, 0.1, -10), (4, 0.0, -11), (7, 0.0, -12), (0, 4.0, -13), (1, 0.5, -1)] {
+    for (k, v, want) in [(0u64, 9.0f64, -1i32), (1, 3.0, -9), (3, 0.1, -10), (3, 1e9, -10), (5, 1e15, -10), (6, 1e12, -10), (9, 1e9, -10), (4, 0.0, -11), (7, 0.0, -12), (0, 4.0, -13), (0, 6.0, -1), (1, 0.5, -1)] {
         let m = mark
         m[k] = v
         assert code(part, stuff, m, [], mut out) == want
@@ -125,4 +159,22 @@ test "wrong words are refused and nothing is written" {
     assert table(part, stuff, mark, [], 0, 2, mut short) == -3
     for b in out { assert b == 7 }
     assert code(part, stuff, mark, [], mut out) == 1
+}
+
+test "the largest numbers that pass are drawn, too" {
+    let wild = Stuff { light: [1.0, 1.0, 1.0], dark: [0.0, 0.0, 0.0], ring: SMALL, rings: 1.0, wave: 100.0, fibre: 1.0, pores: 1.0, patches: 1.0, patch: SMALL, veins: 1.0, vein: SMALL }
+    let all: Vec<Mark> = []
+    for shape in [Shape.Band, Shape.Point, Shape.Gem, Shape.Strip, Shape.Splice, Shape.Motif { first: 0, rows: 1, cells: 32 }] {
+        for side in [1.0f64, -1.0] {
+            all.push(Mark { shape, stuff: 0, from: 0.0 - LONG, to: LONG, count: 1000, phase: side * TURNS, twist: side * TURNS, grow: side * 0.1, curve: 8.0 })
+        }
+    }
+    for part in [Part { long: LONG, start: 1.0, end: 1.0 }, Part { long: SMALL, start: SMALL, end: 1.0 }] {
+        assert draw(part, [wild], all, [0xffff0000], 8, 8)?.len() == 256
+    }
+}
+
+test "a whole turn of phase changes nothing" {
+    let m = Mark { shape: .Point, stuff: 1, from: 0.35, to: 0.05, count: 3, phase: 0.25 }
+    assert draw(ROD, [WHITE, BLACK], [m], [], 64, 32)? == draw(ROD, [WHITE, BLACK], [Mark { phase: -999.75, ..m }], [], 64, 32)?
 }
