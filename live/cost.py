@@ -1,6 +1,7 @@
 """What each part of the light costs: one table with sixteen balls, drawn with parts left out.
 
-python3 cost.py [frames] after ./run.sh. Times are of this machine, only their ratios travel."""
+python3 cost.py [frames] [passes] after ./run.sh. Times are of this machine, only their ratios travel.
+A graphics card needs more passes, say 16: a wait for it takes longer than one light frame."""
 import json
 import math
 from pathlib import Path
@@ -14,10 +15,11 @@ from verify import EXE, ball, looking
 R = 0.034
 CLOTH, LACQUER, MATTE = [0, 1, 1], [0, 1.5, 0.03], [0, 1, 1]
 # Eye, target, and how many times everything is larger: the near plane stands 1 m from the eye.
-VIEWS = {"table": ((0.2, 1.4, 1.2), (0.1, 0, 0.05), 1), "balls": ((0.42, 0.2, 0.3), (0.58, 0.02, 0), 5)}
+VIEWS = {"table": ((0.2, 1.4, 1.2), (0.1, 0, 0.05), 1), "balls": ((0.42, 0.2, 0.3), (0.58, 0.02, 0), 5),
+         "above": ((0, 1.9, 0.01), (0, 0, 0), 1)}
 
 
-def table(view="table", lamp=True, shadow=True, coat=True):
+def table(view="table", lamp=True, shadow=True, coat=True, cue=True):
     points, indices = ball(24)
     spheres = [(-0.7, R, 0.05)] + [(0.5+1.7322*R*i, R, (2*j-i)*R) for i in range(5) for j in range(i+1)]
     cushions = [(0, 0.02, z, 1.3, 0.02, 0.03) for z in (-0.68, 0.68)] + [(x, 0.02, 0, 0.03, 0.02, 0.65) for x in (-1.27, 1.27)]
@@ -47,7 +49,7 @@ def table(view="table", lamp=True, shadow=True, coat=True):
     if shadow:
         scene["spheres"] = [x for s in spheres for x in (*s, R)]
         scene["boxes"] = [x for b in cushions for x in b]
-        scene["rods"] = [-0.8, 0.05, 0.06, 0.006, -1.9, 0.25, 0.14, 0.014]
+        scene["rods"] = [] if not cue else [-0.8, 0.05, 0.06, 0.006, -1.9, 0.25, 0.14, 0.014]
         scene["paints"] = sum((c + gloss for c in colors[5:] + colors[1:5]), [])
     grow = VIEWS[view][2]
     for name in ("transforms", "camera", "lamp", "spheres", "boxes", "rods"):
@@ -57,23 +59,24 @@ def table(view="table", lamp=True, shadow=True, coat=True):
     return scene
 
 
-def measure(scene, frames, folder, *more, exe=EXE):
+def measure(scene, frames, folder, percent=100, passes=1, exe=EXE):
     path = Path(folder) / "cost.json"
     path.write_text(json.dumps(scene))
-    out = subprocess.run([exe, "--scene", path, str(frames), "hd", *more], cwd=folder, check=True, capture_output=True, text=True).stdout
+    out = subprocess.run([exe, "--scene", path, str(frames), "hd", str(percent), str(passes)], cwd=folder, check=True, capture_output=True, text=True).stdout
     return float(re.search(r"median_ms=([\d.]+)", out)[1])
 
 
 def main():
     frames = int(sys.argv[1]) if len(sys.argv) > 1 else 15
+    passes = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     with tempfile.TemporaryDirectory(dir=EXE.parent) as folder:
         for view in VIEWS:
             steps = [("no lamp", dict(lamp=False, shadow=False, coat=False)), ("+ lamp", dict(shadow=False, coat=False)),
-                     ("+ lacquer", dict(shadow=False)), ("+ shadows, no lacquer", dict(coat=False)), ("everything", {})]
+                     ("+ lacquer", dict(shadow=False)), ("+ shadows, no lacquer", dict(coat=False)), ("everything but the cue", dict(cue=False)), ("everything", {})]
             for name, parts in steps:
-                print(f"{view}: {name}: {measure(table(view, **parts), frames, folder):.1f} ms", flush=True)
+                print(f"{view}: {name}: {measure(table(view, **parts), frames, folder, passes=passes):.2f} ms", flush=True)
             for percent in (70, 50):
-                print(f"{view}: everything at {percent}% of the side: {measure(table(view), frames, folder, str(percent)):.1f} ms", flush=True)
+                print(f"{view}: everything at {percent}% of the side: {measure(table(view), frames, folder, percent, passes):.2f} ms", flush=True)
 
 
 if __name__ == "__main__":

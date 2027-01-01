@@ -1,0 +1,84 @@
+namespace flurry
+
+priv fn room() -> Fall { Fall { low: [-2.0, 0.0, -1.0], high: [2.0, 2.0, 1.0], wind: [0.1, -0.05], speed: 0.5, spread: 0.4, sway: 0.03, period: 3.0, seed: 7 } }
+
+test "flurry: flakes fall at their own speed and stay in the box" {
+    let f = room()
+    f.check(0.0)?
+    for i in 0u32..400 {
+        let (a, b) = (f.flake(i, 10.0), f.flake(i, 10.01))
+        let speed = 0.5 * (1.0 + 0.4 * (2.0 * a.size - 1.0))
+        if b.at[1] < a.at[1] { assert std.f64.abs((a.at[1] - b.at[1]) / 0.01 - speed) < 0.000001 }
+        assert a.at[1] >= 0.0 && a.at[1] <= 2.0
+        // Half a trip of wind and a full swing are the most it can go beyond the walls.
+        let reach = 0.1 * 1.0 / speed + 0.03
+        assert std.f64.abs(a.at[0]) <= 2.0 + reach && std.f64.abs(a.at[2]) <= 1.0 + reach
+    }
+}
+
+test "flurry: no flake is ever seen to jump" {
+    let f = room()
+    let most = 0.0f64
+    let trips = 0u64
+    for i in 0u32..60 {
+        let was = f.flake(i, 0.0)
+        for k in 1u64..3000 {
+            let now = f.flake(i, k.to_f64() * 0.01)
+            if now.at[1] > was.at[1] { trips += 1 }
+            for c in 0u64..3 {
+                let step = std.f64.abs(now.at[c] - was.at[c]) * if now.seen < was.seen { now.seen } else { was.seen }
+                if step > most { most = step }
+            }
+            assert std.f64.abs(now.seen - was.seen) < 0.1
+            was = now
+        }
+    }
+    assert trips > 300
+    assert most < 0.011
+}
+
+test "flurry: the box is filled evenly at any moment" {
+    let f = room()
+    for t in [0.0f64, 3600.0, -50.0] {
+        let count: [u64; 8] = [0; 8]
+        for i in 0u32..8000 {
+            let a = f.flake(i, t)
+            let k = (if a.at[0] > 0.0 { 1u64 } else { 0 }) + (if a.at[1] > 1.0 { 2u64 } else { 0 }) + (if a.at[2] > 0.0 { 4u64 } else { 0 })
+            count[k] += 1
+        }
+        for n in count { assert n > 860 && n < 1140 }
+    }
+}
+
+test "flurry: a new trip begins at another place" {
+    let f = room()
+    f.wind = [0.0, 0.0]
+    f.sway = 0.0
+    let same = 0u64
+    for i in 0u32..200 {
+        let a = f.flake(i, 0.0)
+        let b = f.flake(i, 2.0 / (0.5 * (1.0 + 0.4 * (2.0 * a.size - 1.0))))
+        assert std.f64.abs(a.at[1] - b.at[1]) < 0.000001 || std.f64.abs(a.at[1] - b.at[1]) > 1.999
+        if std.f64.abs(a.at[0] - b.at[0]) < 0.01 { same += 1 }
+    }
+    assert same < 8
+}
+
+test "flurry: the browser gets the same flakes, and a refused call leaves them alone" {
+    let row = [-2.0f64, 0.0, -1.0, 2.0, 2.0, 1.0, 0.1, -0.05, 0.5, 0.4, 0.03, 3.0, 7.0]
+    let out = [9.0f32; 15]
+    assert ffi_flurry_sample(row, 4.5, mut out) == 1
+    let s = room().flake(2, 4.5)
+    assert out[10] == s.at[0].to_f32() && out[11] == s.at[1].to_f32() && out[12] == s.at[2].to_f32() && out[13] == s.size.to_f32() && out[14] == s.seen.to_f32()
+    let kept = out
+    for (k, bad) in [(4u64, 0.0f64), (8, 0.0), (9, 1.0), (10, -0.1), (11, 0.0), (12, -1.0), (0, std.f64.NAN), (6, std.f64.INFINITY)] {
+        let broken = row
+        broken[k] = bad
+        assert ffi_flurry_sample(broken, 4.5, mut out) == -2
+    }
+    assert ffi_flurry_sample(row, std.f64.NAN, mut out) == -2
+    assert ffi_flurry_sample(row, 1.0e15, mut out) == -2
+    let odd = [1.0f32; 7]
+    assert ffi_flurry_sample(row, 1.0, mut odd) == -1
+    for k in 0u64..15 { assert out[k] == kept[k] }
+}

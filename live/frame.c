@@ -228,7 +228,7 @@ static Scene upload(WGPUDevice device, WGPUBindGroupLayout layout, WGPUBuffer ca
 }
 
 static void draw(WGPUDevice device, WGPUQueue queue, Scene scene, WGPURenderPipeline pipeline,
-                 WGPUTextureView depth, WGPUTextureView color, WGPUTextureView resolved) {
+                 WGPUTextureView depth, WGPUTextureView color, WGPUTextureView resolved, long passes) {
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device, NULL);
     WGPURenderPassColorAttachment rgba = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     rgba.view = color;
@@ -241,20 +241,22 @@ static void draw(WGPUDevice device, WGPUQueue queue, Scene scene, WGPURenderPipe
     z.depthLoadOp = WGPULoadOp_Clear;
     z.depthClearValue = 1;
     z.depthStoreOp = color ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
-    WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &(WGPURenderPassDescriptor){
-        .colorAttachmentCount = color ? 1 : 0, .colorAttachments = color ? &rgba : NULL,
-        .depthStencilAttachment = &z});
-    wgpuRenderPassEncoderSetPipeline(pass, pipeline);
-    wgpuRenderPassEncoderSetBindGroup(pass, 0, scene.view, 0, NULL);
-    for (int i = 0; i < 5; i++)
-        wgpuRenderPassEncoderSetVertexBuffer(pass, i, scene.buffers[i], 0, WGPU_WHOLE_SIZE);
-    wgpuRenderPassEncoderSetIndexBuffer(pass, scene.buffers[5], WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
-    for (size_t i = 0; i < scene.count; i += 4) {
-        const uint32_t *mesh = scene.meshes + i;
-        wgpuRenderPassEncoderDrawIndexed(pass, mesh[1], mesh[3], mesh[0], 0, mesh[2]);
+    for (; passes > 0; passes--) {
+        WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &(WGPURenderPassDescriptor){
+            .colorAttachmentCount = color ? 1 : 0, .colorAttachments = color ? &rgba : NULL,
+            .depthStencilAttachment = &z});
+        wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+        wgpuRenderPassEncoderSetBindGroup(pass, 0, scene.view, 0, NULL);
+        for (int i = 0; i < 5; i++)
+            wgpuRenderPassEncoderSetVertexBuffer(pass, i, scene.buffers[i], 0, WGPU_WHOLE_SIZE);
+        wgpuRenderPassEncoderSetIndexBuffer(pass, scene.buffers[5], WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+        for (size_t i = 0; i < scene.count; i += 4) {
+            const uint32_t *mesh = scene.meshes + i;
+            wgpuRenderPassEncoderDrawIndexed(pass, mesh[1], mesh[3], mesh[0], 0, mesh[2]);
+        }
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
     }
-    wgpuRenderPassEncoderEnd(pass);
-    wgpuRenderPassEncoderRelease(pass);
     WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, NULL);
     wgpuQueueSubmit(queue, 1, &commands);
     wgpuCommandBufferRelease(commands);
@@ -313,7 +315,7 @@ static int compare(const void *a, const void *b) {
 
 static void headless(WGPUDevice device, WGPUQueue queue, Scene scene, WGPUBuffer camera, WGPUPipelineLayout layout,
                      WGPURenderPipeline render, WGPUTextureFormat format, Target *to, Pace *speed,
-                     WGPUExtent3D full, long frames, bool animate) {
+                     WGPUExtent3D full, long frames, long passes, bool animate) {
     WGPURenderPipeline measure = pipeline(device, layout, WGPUTextureFormat_Undefined);
     WGPURenderPipeline exact = pipeline(device, layout, WGPUTextureFormat_RGBA32Float);
     // The last size stays for the files.
@@ -335,9 +337,9 @@ static void headless(WGPUDevice device, WGPUQueue queue, Scene scene, WGPUBuffer
         else if (!live_camera(i < 0 ? 0 : i/60.0f, view, 12))
             problem("camera", "time", "Передайте скінченний час у секундах і матрицю 3×4.");
         wgpuQueueWriteBuffer(queue, camera, 0, view, sizeof view);
-        draw(device, queue, scene, render, to->z, to->c, r);
+        draw(device, queue, scene, render, to->z, to->c, r, passes);
         if (i < 0) continue;
-        times[i] = ms() - start;
+        times[i] = (ms() - start)/passes;
         pace(speed, times[i]);
     }
     qsort(times, frames, sizeof(double), compare);
@@ -349,8 +351,8 @@ static void headless(WGPUDevice device, WGPUQueue queue, Scene scene, WGPUBuffer
     WGPUTexture light = texture(device, size, WGPUTextureFormat_RGBA32Float, 1);
     WGPUTexture center = texture(device, size, WGPUTextureFormat_Depth32Float, 1);
     WGPUTextureView d = wgpuTextureCreateView(center, NULL), l = wgpuTextureCreateView(light, NULL);
-    draw(device, queue, scene, exact, d, l, NULL);
-    draw(device, queue, scene, measure, d, NULL, NULL);
+    draw(device, queue, scene, exact, d, l, NULL, 1);
+    draw(device, queue, scene, measure, d, NULL, NULL, 1);
     save(device, queue, resolved, size, COLOR);
     save(device, queue, center, size, DEPTH);
     save(device, queue, light, size, LIGHT);
@@ -376,16 +378,20 @@ static int run(int argc, char **argv) {
     char *end;
     long frames = argc > 1 ? strtol(argv[1], &end, 10) : 1;
     if ((argc > 1 && (*end || frames < 1 || frames > UINT32_MAX)) ||
-        argc > 4 || (argc >= 3 && strcmp(argv[2], "hd")))
+        argc > 5 || (argc >= 3 && strcmp(argv[2], "hd")))
         problem("arguments", "frames", "Вкажіть кількість кадрів, наприклад ./run.sh 300 hd.");
     // Percent of the side, or the word that lets the time of the frames choose it, as the window does.
-    Pace speed = {.numbers = {1}, .free = windowed || (argc == 4 && strcmp(argv[3], "auto") == 0)};
-    if (argc == 4 && !speed.free) {
+    Pace speed = {.numbers = {1}, .free = windowed || (argc >= 4 && strcmp(argv[3], "auto") == 0)};
+    if (argc >= 4 && !speed.free) {
         long percent = strtol(argv[3], &end, 10);
         if (*end || percent < 50 || percent > 100 || percent % 5)
             problem("arguments", "scale", "Вкажіть від 50 до 100 відсотків кроком 5 або auto, наприклад ./run.sh 300 hd 70.");
         speed.numbers[0] = percent/100.0f;
     }
+    // The same frame drawn several times in a row and waited for once: the wait itself takes longer than a light frame.
+    long passes = argc == 5 ? strtol(argv[4], &end, 10) : 1;
+    if (passes < 1 || passes > 64 || (argc == 5 && *end))
+        problem("arguments", "passes", "Вкажіть від 1 до 64 проходів, наприклад ./run.sh 60 hd 100 16.");
     WGPUExtent3D size = argc >= 3 ? (WGPUExtent3D){1920,1080,1} : (WGPUExtent3D){384,216,1};
     size_t size_bytes = 0;
     uint8_t *bytes = path ? read_input(path, &size_bytes) : NULL;
@@ -429,7 +435,7 @@ static int run(int argc, char **argv) {
         wgpuSurfaceRelease(surface);
     } else
 #endif
-    headless(device, queue, scene, camera, layout, render, format, &target, &speed, size, frames, path == NULL);
+    headless(device, queue, scene, camera, layout, render, format, &target, &speed, size, frames, passes, path == NULL);
     resize(device, &target, size, 0, format);
     free(scene.meshes);
     wgpuBindGroupRelease(scene.view); wgpuBufferRelease(camera);

@@ -33,6 +33,9 @@ example() {
 # The same shots in Node and in native code, byte for byte.
 balls_web() ( engine_toolchain; PATH="$(dirname "$BLOOD"):$PATH" python3 "$REPO/balls/web_test.py" )
 
+# The queue of frames and their size, in the build for a browser.
+live_web() ( engine_toolchain; export BLOOD; python3 "$REPO/live/web_test.py" )
+
 names=()
 part() { # name command...
   [[ "$1" == *"$only"* ]] || return
@@ -66,6 +69,7 @@ part patches blood_test src/geometry/io/mesh3d_extract_tests.blood src/geometry/
 [[ "$MACHINE" == Linux* ]] && part denoiser denoiser
 [[ "$MACHINE" == Linux* ]] && part live-frame "$REPO/live/ci.sh"
 [[ "$MACHINE" == Linux* ]] && part balls-web balls_web
+[[ "$MACHINE" == Linux* ]] && part live-web live_web
 part example-studio example
 
 ((${#names[@]})) || { echo "no part is called $only" >&2; exit 2; }

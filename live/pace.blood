@@ -22,8 +22,8 @@ pub struct Pace {
 }
 
 pub const LOWEST: f32 = 0.5
-/// Frames that make one decision.
-pub const GROUP: u64 = 10
+/// Frames that make one decision. Two or three that a browser tells of together fit in it without a rest.
+pub const GROUP: u64 = 12
 /// Numbers that the state takes across the ABI.
 pub const PACE: u64 = 11
 priv const TWENTIETHS: f32 = 20.0
@@ -39,14 +39,17 @@ pub fn Pace.new(start: f32) -> Pace {
 
 /// Tell how long the work of one frame took and how long it may take, both in milliseconds.
 /// Give the work, not the time between two frames: a screen that waits for its next refresh hides the room that is left.
+/// With several frames in the queue the work comes from Queue.done, the whole way of a frame through the queue is longer.
 pub fn Pace.frame(mut p: Pace, ms: f32, budget: f32) {
     if !std.f32.is_finite(ms) || ms < 0.0 || !std.f32.is_finite(budget) || budget <= 0.0 { return }
     p.sum += ms
     p.worst = std.num.max(p.worst, ms)
     p.frames += 1.0
     if p.frames < GROUP.to_f32() { return }
-    // One stutter, say a new shader, is not a slow picture.
-    let t = (p.sum - p.worst) / (p.frames - 1.0)
+    // One stutter, say a new shader, is not a slow picture. A browser may tell of three frames at once, and then
+    // all their time is in the first: that one is no more than four times the mean of the rest and stays.
+    let rest = (p.sum - p.worst) / (p.frames - 1.0)
+    let t = if p.worst > 4.0 * rest { rest } else { p.sum / p.frames }
     p.sum = 0.0
     p.worst = 0.0
     p.frames = 0.0
@@ -86,6 +89,72 @@ pub fn Pace.frame(mut p: Pace, ms: f32, budget: f32) {
         p.calm = 0.0
         p.risen = 0.0
     }
+}
+
+/// Frames given to the GPU and not finished. Without a limit a slow device collects them, and the picture
+/// answers a finger later and later, though the count of frames per second stays high.
+pub struct Queue {
+    pub waiting: u32
+    // Start of each waiting frame, the oldest first, and the end of the last finished one.
+    priv starts: [f64; 3]
+    priv last: f64
+}
+
+/// The most frames a queue can be allowed to hold.
+pub const DEEPEST: u32 = 3
+/// Numbers that the queue takes across the ABI.
+pub const QUEUE: u64 = 5
+
+pub fn Queue.new() -> Queue { Queue { waiting: 0, starts: [0.0, 0.0, 0.0], last: 0.0 } }
+
+/// Ask before drawing a frame at now, in milliseconds of any clock that does not go back.
+/// False means that limit frames still wait: draw nothing and ask at the next refresh.
+pub fn Queue.start(mut q: Queue, now: f64, limit: u32) -> bool {
+    if !std.f64.is_finite(now) || limit == 0 || q.waiting >= std.num.min(limit, DEEPEST) { return false }
+    q.starts[q.waiting.to_u64()] = now
+    q.waiting += 1
+    true
+}
+
+/// The oldest frame is finished. Returns the milliseconds of its own work for Pace.frame: the time that it
+/// stood behind another frame does not count. Less than zero when nothing was waiting.
+pub fn Queue.done(mut q: Queue, now: f64) -> f32 {
+    if !std.f64.is_finite(now) || q.waiting == 0 { return -1.0 }
+    let work = now - std.num.max(q.starts[0], q.last)
+    q.starts = [q.starts[1], q.starts[2], 0.0]
+    q.waiting -= 1
+    q.last = now
+    std.num.max(work, 0.0).to_f32()
+}
+
+priv fn queue_of(state: [f64]) -> Queue {
+    Queue { waiting: std.num.clamp(state[0], 0.0, DEEPEST.to_f64()).to_u32(), starts: [state[1], state[2], state[3]], last: state[4] }
+}
+
+priv fn keep(q: Queue, mut state: [f64]) {
+    let all = [q.waiting.to_f64(), q.starts[0], q.starts[1], q.starts[2], q.last]
+    for i in 0..QUEUE { state[i] = all[i] }
+}
+
+// The state is QUEUE numbers that the host keeps, all zeros at first and again after the device was lost.
+// Returns 1 when the frame may be drawn.
+@export("live_start")
+pub fn start(mut state: [f64], now: f64, limit: u32) -> u32 {
+    if state.len() != QUEUE { return 0 }
+    let q = queue_of(state)
+    let free = q.start(now, limit)
+    keep(q, mut state)
+    if free { 1 } else { 0 }
+}
+
+// Call it when the GPU has finished a frame, in a browser after queue.onSubmittedWorkDone().
+@export("live_done")
+pub fn done(mut state: [f64], now: f64) -> f32 {
+    if state.len() != QUEUE { return -1.0 }
+    let q = queue_of(state)
+    let ms = q.done(now)
+    keep(q, mut state)
+    ms
 }
 
 // The state is PACE numbers that the host keeps. All zeros but the first, the scale to start with, begin anew.

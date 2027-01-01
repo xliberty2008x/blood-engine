@@ -58,7 +58,7 @@ fn Cover.add(mut c: Cover, m: bloodshot.Mesh3D) {
 }
 
 /// The pixels whose middles lie between two places, in a row of so many.
-priv fn pixels(from: f64, to: f64, count: u64) -> (u64, u64) {
+fn pixels(from: f64, to: f64, count: u64) -> (u64, u64) {
     let (lo, hi, most) = (std.f64.ceil(from - 0.5), std.f64.floor(to - 0.5) + 1.0, count.to_f64())
     if !(hi > 0.0 && lo < most) { return (0, 0) }
     (std.f64.max(0.0, lo).to_u64(), std.f64.min(most, hi).to_u64())
@@ -77,11 +77,12 @@ fn Cover.hides(c: Cover, at: contact.V) -> bool {
     true
 }
 
-/// Put everything into the picture that lets no light through: what stands still, or what moves.
+/// Put everything into the picture that lets no light through: what stands still, or what moves. Flakes in the air
+/// are left out: what is behind them now is seen a moment later, and its hair would flicker.
 fn World.cover(w: World, mut c: Cover, moving: bool) {
     for p in w.parts {
         let l = w.looks[p.look]
-        if moving == (p.mover is .Nothing) || !w.shows(p) || p.holed() || l.translucency > 0.0 || l.clear() > 0.0 { continue }
+        if moving == (p.mover is .Nothing) || p.mover is .Flurry || !w.shows(p) || p.holed() || l.translucency > 0.0 || l.clear() > 0.0 { continue }
         c.add(p.mesh)
     }
 }

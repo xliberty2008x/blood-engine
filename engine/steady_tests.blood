@@ -1,0 +1,214 @@
+/// Frames that agree with their neighbours. The pictures here are worked out by hand, so what is right is known.
+namespace engine
+
+/// A floor that also lies behind the camera, a wall, and a card that goes by while the camera goes the other way.
+priv const YARD: str = r##"{"format":"blood.scene/1","name":"yard","materials":[{"id":"plain","color":"#808080"}],"objects":[
+{"id":"floor","shape":{"kind":"box","size":[8,0.1,12]},"at":[0,-0.05,0],"material":"plain"},
+{"id":"wall","shape":{"kind":"box","size":[8,4,0.1]},"at":[0,2,-1.05],"material":"plain"},
+{"id":"card","shape":{"kind":"box","size":[0.5,0.6,0.002]},"at":[0,0.5,0],"material":"plain"}],
+"moves":[{"id":"card","keys":[{"t":0,"at":[-0.6,0.5,0.2]},{"t":1,"at":[0.6,0.5,0]}]},{"id":"eye","keys":[{"t":0,"at":[0.3,0.9,2.2]},{"t":1,"at":[-0.3,0.8,2]}]}],
+"lights":[{"id":"lamp","at":[0,3,1],"power":10,"kind":{"kind":"point"}}],
+"cameras":[{"id":"eye","eye":[0.3,0.9,2.2],"target":[0,0.5,0],"fov_deg":50}],"render":{"width":160,"height":90,"samples":4}}"##
+
+/// What a picture shows in one pixel: how light it is, and whether it is the card or where the shadow goes.
+@derive(Copy)
+priv struct Seen { light: f64, card: bool, shade: bool }
+
+priv fn ripple(p: f64, q: f64) -> f64 { 0.2 + 0.06 * std.f64.sin(9.0 * p) * std.f64.sin(7.0 * q + 1.0) }
+
+/// A smooth pattern on everything, and a shadow that slides over the floor although nothing there moves.
+/// `x` and `y` are in pixels.
+priv fn yard_at(v: fur.View, card: contact.V, t: f64, x: f64, y: f64) -> Seen {
+    let way = v.ahead.add(v.ahead.cross(v.up).mul((x - 80.0) * v.pixel)).sub(v.up.mul((y - 45.0) * v.pixel))
+    let on = v.eye.add(way.mul((card.z + 0.001 - v.eye.z) / way.z)).sub(card)
+    if std.f64.abs(on.x) < 0.25 && std.f64.abs(on.y) < 0.3 { return Seen { light: 0.25 + ripple(on.x, on.y), card: true, shade: false } }
+    let back = v.eye.add(way.mul((-1.0 - v.eye.z) / way.z))
+    if back.y > 0.0 { return Seen { light: ripple(back.x, back.y), card: false, shade: false } }
+    let down = v.eye.sub(way.mul(v.eye.y / way.y))
+    let (dx, dz) = (down.x - 1.2 + 2.0 * t, down.z - 0.9)
+    let dark = 1.0 - 0.5 * std.f64.exp(-(dx * dx + dz * dz) / 0.02)
+    Seen { light: ripple(down.x, down.z) * dark, card: false, shade: std.f64.abs(dz) < 0.3 }
+}
+
+/// The mean of four by four places in a pixel.
+priv fn yard_in(v: fur.View, card: contact.V, t: f64, x: u64, y: u64) -> Seen {
+    let all = Seen { light: 0.0, card: false, shade: false }
+    for j in 0u64..4 { for i in 0u64..4 {
+        let s = yard_at(v, card, t, x.to_f64() + 0.125 + 0.25 * i.to_f64(), y.to_f64() + 0.125 + 0.25 * j.to_f64())
+        all.light += s.light / 16.0
+        if s.card { all.card = true }
+        if s.shade { all.shade = true }
+    } }
+    all
+}
+
+/// Spots of noise, four pixels wide as the denoiser leaves them, and others in each frame. From -1 to 1.
+priv fn spot_of(n: u64, x: u64, y: u64) -> f64 {
+    let h = ((n * 7919 + x / 4) * 104729 + y / 4) % 4294967296 * 2654435761 % 4294967296
+    let h = (h / 65536 + h) * 2246822519 % 4294967296
+    (h / 64 % 2048).to_f64() / 1023.5 - 1.0
+}
+
+priv struct Errors { all: f64, card: f64, shade: f64 }
+
+/// How far a picture is from what is right, in 8-bit steps: everywhere, on the card and where the shadow goes.
+priv fn errors(rgb: [u8], right: [Seen]) -> Errors {
+    let (sum, count) = ([0.0f64, 0.0, 0.0], [0.0f64, 0.0, 0.0])
+    for i in 0..right.len() {
+        let d = rgb[3 * i].to_f64() - 255.0 * srgb(right[i].light.to_f32()).to_f64()
+        for (k, here) in [(0u64, true), (1u64, right[i].card), (2u64, right[i].shade)] { if here { sum[k] += d * d; count[k] += 1.0 } }
+    }
+    Errors { all: std.f64.sqrt(sum[0] / count[0]), card: std.f64.sqrt(sum[1] / count[1]), shade: std.f64.sqrt(sum[2] / count[2]) }
+}
+
+test "neighbouring frames are averaged where they show the same, and nothing leaves a trail" {
+    provide { bloodshot.FilmHost } {
+        let r = Report.new("test")
+        let .Some(doc) = SceneDoc.parse(YARD, mut r) else { assert false; return }
+        doc.check(mut r)
+        let w = World.load(doc, ".", 256, mut r)?
+        assert r.ok
+        for around in [3u64, 0] {
+            let steady = Steady.new(w, 160, 90, around)?
+            let (drawn, right): (Vec<Vec<u8>>, Vec<Vec<Seen>>) = ([], [])
+            let given: Vec<Vec<u8>> = []
+            for n in 0u64..12 {
+                let t = n.to_f64() / 20.0
+                w.pose(t)
+                let c = w.motion.freeze(doc, t).cameras[0]
+                let (v, card) = (c.view(160, 90), solid(Bounds.of(w.parts[2].mesh.positions).center()))
+                let (rgb, seen): (Vec<u8>, Vec<Seen>) = ([], [])
+                for y in 0u64..90 { for x in 0u64..160 {
+                    let s = yard_in(v, card, t, x, y)
+                    seen.push(s)
+                    let b = srgb8(linear(srgb(s.light.to_f32()) + (5.0 * spot_of(n, x, y) / 255.0).to_f32()))
+                    for _ in 0u64..3 { rgb.push(b) }
+                } }
+                steady.take(w, c, rgb)?
+                drawn.push(rgb)
+                right.push(seen)
+                loop { let .Some(x) = steady.give(n == 11) else { break }; given.push(x) }
+            }
+            assert given.len() == 12
+            if around == 0 { assert given == drawn; continue }
+            for n in 3u64..9 {
+                let (before, after) = (errors(drawn[n], right[n]), errors(given[n], right[n]))
+                // Seven frames with noise of their own leave a third of it. The card is followed, the shadow is not mixed
+                // with the floor beside it, and no rim of the card stays on the wall.
+                assert after.all < 0.5 * before.all
+                assert after.card < 0.8 * before.card
+                assert after.shade < 0.5 * before.shade
+            }
+            let (a, b) = (steady.drawn.steps(false) ?? 0.0, steady.given.steps(false) ?? 9.0)
+            assert b < 0.5 * a && steady.given.steps(true).is_none()
+        }
+    }
+}
+
+/// A card in the open, and a camera that has gone past it a moment later.
+priv const GONE_BY: str = r##"{"format":"blood.scene/1","name":"past","materials":[{"id":"plain","color":"#808080"}],"objects":[
+{"id":"card","shape":{"kind":"box","size":[0.5,0.5,0.01]},"at":[0,0,-1],"material":"plain"}],
+"moves":[{"id":"eye","keys":[{"t":0,"at":[0,0,0],"target":[0,0,-10]},{"t":1,"at":[0,0,-2],"target":[0,0,-12]}]}],
+"lights":[{"id":"lamp","at":[0,3,1],"power":10,"kind":{"kind":"point"}}],
+"cameras":[{"id":"eye","eye":[0,0,0],"target":[0,0,-10],"fov_deg":50}],"render":{"width":160,"height":90,"samples":4}}"##
+
+test "what the camera has gone past takes nothing from the next frame" {
+    provide { bloodshot.FilmHost } {
+        let r = Report.new("test")
+        let .Some(doc) = SceneDoc.parse(GONE_BY, mut r) else { assert false; return }
+        doc.check(mut r)
+        let w = World.load(doc, ".", 256, mut r)?
+        assert r.ok
+        let steady = Steady.new(w, 160, 90, 1)?
+        for t in [0.0f64, 1.0] { w.pose(t); steady.take(w, w.motion.freeze(doc, t).cameras[0], Vec.filled(3 * 160 * 90, 128u8))? }
+        let laid = steady.lay(0, 1, steady.frames[1].knots)
+        let (card, sky) = (0u64, 0u64)
+        for z in 0u64..160 * 90 {
+            if steady.frames[0].of[z] == NO_PIECE { assert laid[3 * z] >= 0.0; sky += 1 } else { assert laid[3 * z] < 0.0; card += 1 }
+        }
+        assert card > 1000 && sky > 5000
+        // Through the holes of a card one sees what is behind it, which does not go the way of the card.
+        w.parts[0].print = .Some(Print { picture: 0, across: .Repeat, down: .Repeat, cover: .Partly, strength: 1.0 })
+        let steady = Steady.new(w, 160, 90, 1)?
+        w.pose(0.0)
+        for _ in 0u64..2 { steady.take(w, doc.cameras[0], Vec.filled(3 * 160 * 90, 128u8))? }
+        let laid = steady.lay(0, 1, steady.frames[1].knots)
+        for z in 0u64..160 * 90 { assert (laid[3 * z] < 0.0) == (steady.frames[0].of[z] != NO_PIECE) }
+    }
+}
+
+/// Long hair that stands up towards the camera: one end of it is much nearer than the other.
+priv const BRUSH: str = r##"{"format":"blood.scene/1","name":"brush","materials":[{"id":"coat","fur":{"length_mm":120,"per_cm2":4,"lift":1}}],"objects":[
+{"id":"ball","shape":{"kind":"sphere","radius":0.05},"at":[0,0,0],"material":"coat"}],"lights":[{"id":"lamp","at":[0,3,1],"power":10,"kind":{"kind":"point"}}],
+"cameras":[{"id":"eye","eye":[0,0.05,0.25],"target":[0,0,0],"fov_deg":60}],"render":{"width":160,"height":90,"samples":4}}"##
+
+test "a hair that reaches towards the camera stays where it is when nothing moves" {
+    provide { bloodshot.FilmHost } {
+        let r = Report.new("test")
+        let .Some(doc) = SceneDoc.parse(BRUSH, mut r) else { assert false; return }
+        doc.check(mut r)
+        let w = World.load(doc, ".", 256, mut r)?
+        w.grow(doc, 1.0, mut r)
+        assert r.ok
+        let steady = Steady.new(w, 160, 90, 1)?
+        for _ in 0u64..2 { steady.take(w, doc.cameras[0], Vec.filled(3 * 160 * 90, 128u8))? }
+        let m = steady.frames[0]
+        let o = steady.frames[1]
+        let hairy = 0u64
+        for y in 0u64..90 { for x in 0u64..160 {
+            let z = y * 160 + x
+            if m.of[z] < steady.hair[0] || m.of[z] == NO_PIECE { continue }
+            hairy += 1
+            let way = steady.way(m, o, x, y)
+            assert std.f64.abs(way.0) < 0.001 && std.f64.abs(way.1) < 0.001 && std.f64.abs(way.2 / m.near[z].to_f64() - 1.0) < 0.001
+        } }
+        assert hairy > 2000
+    }
+}
+
+/// Two pines, one of them far away, and a camera that goes to the right past them.
+priv const PINES: str = r##"{"format":"blood.scene/1","name":"pines","materials":[{"id":"plain","color":"#808080"}],"woods":[
+{"id":"near","kind":"pine","stem":[-2,-12],"height":[6,6],"bark":"plain","needles":"plain","seed":3},
+{"id":"far","kind":"pine","stem":[9,-60],"height":[16,16],"bark":"plain","needles":"plain","seed":5}],
+"moves":[{"id":"eye","keys":[{"t":0,"at":[0,3,0],"target":[0,3,-10]},{"t":1,"at":[1,3,0],"target":[1,3,-10]}]}],
+"lights":[{"id":"lamp","at":[0,3,1],"power":10,"kind":{"kind":"point"}}],
+"cameras":[{"id":"eye","eye":[0,3,0],"target":[0,3,-10],"fov_deg":40}],"render":{"width":320,"height":180,"samples":4}}"##
+
+test "a plant is followed by how far it is, and a far one is found by a few of its leaves" {
+    provide { bloodshot.FilmHost } {
+        let r = Report.new("test")
+        let .Some(doc) = SceneDoc.parse(PINES, mut r) else { assert false; return }
+        doc.check(mut r)
+        let w = World.load(doc, ".", 256, mut r)?
+        assert r.ok && w.groves.len() == 2
+        let grey: Vec<u8> = Vec.filled(3 * 320 * 180, 128u8)
+        let found: Vec<Vec<f32>> = []
+        for dots in [3.0f64, std.f64.INFINITY] {
+            let steady = Steady.new(w, 320, 180, 1)?
+            steady.dots = dots
+            for t in [0.0f64, 0.05] { w.pose(t); steady.take(w, w.motion.freeze(doc, t).cameras[0], grey)? }
+            let m = steady.frames[0]
+            let o = steady.frames[1]
+            let (one, two) = (0u64, 0u64)
+            for y in 0u64..180 { for x in 0u64..320 {
+                let z = y * 320 + x
+                let way = steady.way(m, o, x, y)
+                if m.of[z] == NO_PIECE { assert std.f64.abs(way.0) < 0.001; continue }
+                assert m.of[z] == PLANT
+                // The camera goes by 5 cm, and what is so many metres away by that much less.
+                let deep = 1.0 / m.near[z].to_f64()
+                assert std.f64.abs(way.0 + 0.05 * m.zoom / deep) < 0.01 && std.f64.abs(way.1) < 0.01
+                if deep < 20.0 { assert std.f64.abs(deep - 12.0) < 3.0; one += 1 } else { assert std.f64.abs(deep - 60.0) < 8.0; two += 1 }
+            } }
+            assert one > 800 && two > 150
+            found.push(m.near.clone())
+        }
+        // The dots of the far plant leave out nothing of what its faces cover, and find what lies between the pixels.
+        let (both, faces, dots) = (0u64, 0u64, 0u64)
+        for z in 0..found[0].len() {
+            if found[0][z] > 0.0 { dots += 1 }
+            if found[1][z] > 0.0 { faces += 1; if found[0][z] > 0.0 { both += 1 } }
+        }
+        assert both * 100 > faces * 99 && dots > faces + 200
+    }
+}

@@ -1,0 +1,97 @@
+/// What falls through a scene.
+namespace engine
+
+priv const FALL: str = r##""flurry":[{"id":"fall","material":"white","at":[1,2,3],"size":[4,3,2],"count":500,"size_mm":6,"wind":[0.2,0]}]"##
+
+priv fn falling(rows: str) -> (World, Report) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let text = r##"{"format":"blood.scene/1","name":"s","cameras":[{"id":"c","eye":[0,0.4,2],"target":[0,0.2,0]}],"render":{"width":64,"height":64,"samples":4},
+"objects":[{"id":"block","shape":{"kind":"box","size":[0.2,0.1,0.2]},"material":"coat"}],
+"materials":[{"id":"white","color":"#ffffff"},{"id":"coat","fur":{"per_cm2":1}}],ROWS}"##.replace("ROWS", rows)
+    let r = Report.new("test")
+    let .Some(d) = SceneDoc.parse(text, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: r.findings[0].message.clone() } }
+    d.check(mut r)
+    let w = if r.ok { World.load(d, ".", 256, mut r)? } else { World {} }
+    if r.ok { w.flurry_in(d, mut r); w.grow(d, 1.0, mut r) }
+    (w, r)
+}
+
+priv fn World.fall_at(mut w: World, t: f64) -> Vec<bloodshot.V3> { w.pose(t); w.parts[w.parts.len() - 1].mesh.positions.clone() }
+
+test "flurry: the flakes of a scene stay in their box, each no wider than it may be" {
+    provide { std.sys.Host } {
+        let (w, r) = falling(FALL)?
+        assert r.ok && w.parts[w.parts.len() - 1].id == "fall"
+        let p = w.fall_at(2.5)
+        assert p.len() == 12 * 500
+        let (gone, shown) = (0u64, 0u64)
+        assert w.parts[w.parts.len() - 1].color.len() == p.len()
+        for i in 0..p.len() / 12 {
+            let b = Bounds.of(p[12 * i..12 * i + 12])
+            assert b.size().x < 0.00601
+            if b.size().x > 0.0 { shown = i } else { gone += 1 }
+            let c = b.center()
+            assert c.y > 2.0 && c.y < 5.0
+            // Half a trip of wind and a swing beyond the walls.
+            assert std.f32.abs(c.x - 1.0) < 2.0 + 0.7 && std.f32.abs(c.z - 3.0) < 1.0 + 0.06
+        }
+        // Few are just now coming in or going out.
+        assert gone < 50
+        // Every triangle faces out.
+        let m = w.parts[w.parts.len() - 1].mesh
+        for t in 20 * shown..20 * shown + 20 {
+            let (a, b, c) = (m.positions[m.indices[3 * t].to_u64()], m.positions[m.indices[3 * t + 1].to_u64()], m.positions[m.indices[3 * t + 2].to_u64()])
+            assert b.sub(a).cross(c.sub(a)).dot(m.normals[m.indices[3 * t].to_u64()]) > 0.0
+        }
+    }
+}
+
+test "flurry: a moment of a scene looks the same whatever was asked before" {
+    provide { std.sys.Host } {
+        let (w, _) = falling(FALL)?
+        let first = w.fall_at(1.0)
+        let later = w.fall_at(7.3)
+        let again = w.fall_at(1.0)
+        // Each corner keeps its number, by which a film follows it.
+        assert first.len() == again.len() && first.len() == later.len()
+        let moved = false
+        for i in 0..first.len() {
+            assert first[i].sub(again[i]).length() == 0.0
+            if i < later.len() && later[i].sub(first[i]).length() > 0.001 { moved = true }
+        }
+        assert moved
+    }
+}
+
+test "flurry: flakes neither stir the hair that they fall on nor hide it" {
+    provide { std.sys.Host } {
+        let (w, _) = falling(r##""flurry":[{"id":"fall","material":"white","at":[0,-1,0],"size":[1,2,1]}]"##)?
+        assert w.hides.len() == 1
+        assert !w.stirs((solid(bloodshot.v3(-0.5, -0.5, -0.5)), solid(bloodshot.v3(0.5, 0.5, 0.5))))
+        // Big enough and so many that they would cover some pixel.
+        let (big, _) = falling(r##""flurry":[{"id":"fall","material":"white","at":[0,-0.5,0],"size":[1,2,1],"count":2000,"size_mm":60}]"##)?
+        let c = CameraDoc { id: "c", eye: [0.0, 0.4, 2.0], target: [0.0, 0.2, 0.0], focus_m: .None }
+        let cover = Cover.new(c.view(64, 64), 64, 64)
+        big.cover(mut cover, true)
+        for x in cover.near { assert x == 0.0 }
+    }
+}
+
+test "flurry: each mistake in a scene has its own code" {
+    provide { std.sys.Host } {
+        let cases = [
+            (r##"{"id":"a","material":"none"}"##, "unknown_material", "flurry[0].material")
+            (r##"{"id":"a","material":"coat"}"##, "flurry_look", "flurry[0].material")
+            (r##"{"id":"block","material":"white"}"##, "duplicate_id", "flurry[0].id")
+            (r##"{"id":"a","material":"white","size":[1,0,1]}"##, "bad_size", "flurry[0].size")
+            (r##"{"id":"a","material":"white","wind":[1]}"##, "bad_vector", "flurry[0].wind")
+            (r##"{"id":"a","material":"white","count":0}"##, "out_of_range", "flurry[0].count")
+            (r##"{"id":"a","material":"white","speed":0}"##, "out_of_range", "flurry[0].speed")
+            (r##"{"id":"a","material":"white","count":30000},{"id":"b","material":"white","count":30000}"##, "too_many", "flurry")
+        ]
+        for c in cases {
+            let (_, r) = falling("\"flurry\":[${c.0}]")?
+            assert !r.ok
+            assert r.findings[0].code == c.1 && r.findings[0].at == c.2
+        }
+    }
+}

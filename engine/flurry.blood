@@ -1,0 +1,95 @@
+/// What falls through the air of a scene: snow, petals, dust in a beam. Where each flake is comes from the
+/// package `flurry` and depends on the time alone, so frame 100 is the same by itself and in a film.
+namespace engine
+
+/// Flakes of one scene at most.
+const MOST_FLAKES: u64 = 50000
+/// A flake that is smaller than this share of itself is not there.
+const GONE: f64 = 0.02
+
+/// A flake: a ball of twenty triangles.
+priv const FLAKE: [u32; 60] = [
+    0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8
+    3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1
+]
+
+pub struct Flurry { part: u64, count: u32, size: f64, fall: flurry.Fall }
+
+priv fn FlurryDoc.fall(f: FlurryDoc) -> flurry.Fall {
+    let (at, size) = (three(f.at), three(f.size))
+    flurry.Fall {
+        low: [at[0] - 0.5 * size[0], at[1], at[2] - 0.5 * size[2]], high: [at[0] + 0.5 * size[0], at[1] + size[1], at[2] + 0.5 * size[2]]
+        wind: if f.wind.len() == 2 { [f.wind[0], f.wind[1]] } else { [0.0, 0.0] }
+        speed: f.speed, spread: f.spread, sway: f.sway, seed: (scramble(f.seed) & 1048575u64).to_u32()
+    }
+}
+
+fn SceneDoc.check_flurry(d: SceneDoc, looks: Set<str>, mut ids: Set<str>, mut r: Report) {
+    let flakes = 0u64
+    for i in 0..d.flurry.len() {
+        let f = d.flurry[i]
+        let at = "flurry[$i]"
+        if !ids.insert(f.id.clone()) { r.error("duplicate_id", "$at.id", "${f.id} is already used") }
+        if !looks.contains(f.material) { r.error("unknown_material", "$at.material", "no material ${f.material}") }
+        for m in d.materials {
+            if m.id == f.material && m.fur.is_some() { r.error("flurry_look", "$at.material", "${m.id} has fur, and flakes grow none; give them a material of their own") }
+        }
+        if f.at.len() > 0 { check_vec(mut r, "$at.at", f.at) }
+        let sized = if vec3(f.size) is .Some(v) { v.x > 0.0 && v.y > 0.0 && v.z > 0.0 && v.x <= 500.0 && v.y <= 500.0 && v.z <= 500.0 } else { false }
+        if !sized { r.error("bad_size", "$at.size", "expected [x, y, z] above 0 and up to 500 m") }
+        check_range(mut r, "$at.count", f.count.to_f64(), 1.0, MOST_FLAKES.to_f64())
+        check_range(mut r, "$at.size_mm", f.size_mm, 0.1, 200.0)
+        check_range(mut r, "$at.speed", f.speed, 0.01, 20.0)
+        check_range(mut r, "$at.spread", f.spread, 0.0, 0.9)
+        check_range(mut r, "$at.sway", f.sway, 0.0, 5.0)
+        if f.wind.len() > 0 && !(f.wind.len() == 2 && std.f64.abs(f.wind[0]) <= 50.0 && std.f64.abs(f.wind[1]) <= 50.0) { r.error("bad_vector", "$at.wind", "expected [x, z] up to 50 m/s") }
+        flakes += std.num.min(f.count, MOST_FLAKES + 1)
+    }
+    if d.flurry.len() > 1 && flakes > MOST_FLAKES { r.error("too_many", "flurry", "the scene has more than $MOST_FLAKES flakes; lower count or make size smaller") }
+}
+
+/// The flakes at `t`. They grow where they come in and shrink where they go out, so none is seen to jump.
+priv fn Flurry.mesh(f: Flurry, t: f64) -> bloodshot.Mesh3D {
+    let (a, b) = (0.5257311f32, 0.8506508f32)
+    let corners = [
+        bloodshot.v3(-a, b, 0.0), bloodshot.v3(a, b, 0.0), bloodshot.v3(-a, -b, 0.0), bloodshot.v3(a, -b, 0.0)
+        bloodshot.v3(0.0, -a, b), bloodshot.v3(0.0, a, b), bloodshot.v3(0.0, -a, -b), bloodshot.v3(0.0, a, -b)
+        bloodshot.v3(b, 0.0, -a), bloodshot.v3(b, 0.0, a), bloodshot.v3(-b, 0.0, -a), bloodshot.v3(-b, 0.0, a)
+    ]
+    let m = bloodshot.Mesh3D {}
+    for i in 0u32..f.count {
+        let x = f.fall.flake(i, t)
+        let mid = bloodshot.v3(x.at[0].to_f32(), x.at[1].to_f32(), x.at[2].to_f32())
+        // One that is gone is only a point. It stays, because a film knows each corner by its number.
+        let radius = if x.seen < GONE { 0.0f32 } else { (0.5 * f.size * (0.4 + 0.6 * x.size) * x.seen).to_f32() }
+        let first = m.positions.len().to_u32()
+        for c in corners {
+            m.positions.push(mid.add(c.mul(radius)))
+            m.normals.push(c)
+            m.uvs.push(bloodshot.UV3D { u: mid.x + c.x * radius, v: mid.z + c.z * radius })
+        }
+        for k in FLAKE { m.indices.push(first + k) }
+    }
+    m
+}
+
+/// Let it fall. Only a picture has it, like the snow on the ground.
+pub fn World.flurry_in(mut w: World, d: SceneDoc, mut r: Report) {
+    for i in 0..d.flurry.len() {
+        let doc = d.flurry[i]
+        let fall = doc.fall()
+        try { fall.check(0.0)? } catch { flurry.Problem { code, at, message } => { r.error(code, "flurry[$i].$at", message); return } }
+        w.flurries.push(Flurry { part: w.parts.len(), count: doc.count.to_u32(), size: doc.size_mm * 0.001, fall })
+        w.add(Part { id: doc.id.clone(), look: look_index(w.looks, doc.material) ?? 0, color: [], metric_uv: true, mover: .Flurry })
+    }
+    w.flurry_at(0.0)
+}
+
+/// Every flake where it is at `t`.
+fn World.flurry_at(mut w: World, t: f64) {
+    for f in w.flurries {
+        let mesh = f.mesh(t)
+        w.parts[f.part].color = Vec.filled(mesh.positions.len(), w.looks[w.parts[f.part].look].tint)
+        w.parts[f.part].mesh = mesh
+    }
+}

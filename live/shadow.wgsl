@@ -104,6 +104,20 @@ fn over(end: vec4f, h: f32, x: vec2f, z: vec2f) -> vec4f {
 
 const ARC = 8; // corners on each round end
 
+// The outline of a rod while its corners come one after another. Keeping them in an array would be shorter, but on a
+// graphics card such an array slows the whole shader down, also where there is no rod (measured on Apple M3 Pro).
+struct Pen { t: Outline, first: vec2f, last: vec2f, begun: bool }
+fn draw_to(pen: ptr<function, Pen>, direction: vec3f, h: f32, x: vec2f, z: vec2f) {
+  let next = direction.xz * (h / direction.y);
+  if ((*pen).begun) { (*pen).t = outline((*pen).t, (*pen).last, next, x, z); } else { (*pen).first = next; (*pen).begun = true; }
+  (*pen).last = next;
+}
+
+fn horizon(a: vec3f, b: vec3f, low: f32) -> vec3f {
+  let edge = mix(a, b, (low - a.y) / (b.y - a.y));
+  return vec3f(edge.x, low, edge.z);
+}
+
 // A thin rod with round ends, each given as its centre from the point and its radius. Its outline is an arc of
 // either end and two straight sides that touch both. Near its prolongation one end hides the other.
 // x holds the two ends of the strip.
@@ -114,9 +128,10 @@ fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, x: vec2f) -> Cut 
   // What is above the lamp gives no shadow.
   let high = 0.999 * h;
   if (min(one.y, two.y) >= high) { return CLEAR; }
-  var ends = array<vec4f, 2>(one, two);
-  if (one.y > high) { ends[0] = mix(two, one, (high - two.y) / (one.y - two.y)); }
-  if (two.y > high) { ends[1] = mix(one, two, (high - one.y) / (two.y - one.y)); }
+  var near_end = one;
+  var far_end = two;
+  if (one.y > high) { near_end = mix(two, one, (high - two.y) / (one.y - two.y)); }
+  if (two.y > high) { far_end = mix(one, two, (high - one.y) / (two.y - one.y)); }
   let axis = normalize(two.xyz - one.xyz);
   let across = cross(one.xyz, axis);
   let far = length(across);
@@ -124,62 +139,53 @@ fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, x: vec2f) -> Cut 
   if (far < 1e-6) { n = normalize(cross(axis, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), abs(axis.x) > 0.7))); }
 
   let low = 1e-3; // of the horizon
-  var t = Outline(0.0, 1e9, -1e9);
-  var begun = false;
-  var first = vec2f(0.0);
-  var last = vec2f(0.0);
+  var pen = Pen(Outline(0.0, 1e9, -1e9), vec2f(0.0), vec2f(0.0), false);
+  var start = vec3f(0.0);
   var before = vec3f(0.0);
-  for (var i = 0; i <= 2 * ARC; i++) {
-    let second = i >= ARC && i < 2 * ARC;
-    let end = ends[i32(second)];
-    let side = select(-1.0, 1.0, second);
+  for (var e = 0; e < 2; e++) {
+    let end = select(near_end, far_end, e == 1);
+    let side = select(-1.0, 1.0, e == 1);
     let away = max(length(end.xyz), 1.0001 * end.w);
     let view = end.xyz / away;
     // The rim of the sphere that the point sees, outwards along the rod and across it.
     let rim = sqrt(1.0 - end.w * end.w / (away * away));
-    let out = side * cross(view, n) * sign(dot(cross(view, n), axis));
+    let middle = view * rim;
+    let out = side * end.w / away * cross(view, n) * sign(dot(cross(view, n), axis));
+    let up = end.w / away * n;
     // Where the straight sides touch the rim, exact for a rod of one thickness.
-    let reach = acos(clamp(side * dot(axis, view) * end.w / (max(far, 1e-9) * rim), -1.0, 1.0));
-    let k = select(i % ARC, ARC - 1 - i % ARC, second);
-    let step = 2.0 * reach / f32(ARC - 1);
-    let angle = -reach + step * f32(k);
+    let edge = clamp(side * dot(axis, view) * end.w / (max(far, 1e-9) * rim), -1.0, 1.0);
+    let step = 2.0 * acos(edge) / f32(ARC - 1);
+    let turned = vec2f(cos(step), -side * sin(step));
     // Inner corners stand out a little, so that the area of the arc is right.
-    let inner = k > 0 && k < ARC - 1 && step > 1e-3;
-    let wide = select(1.0, pow(step / sin(step), f32(ARC - 1) / f32(2 * ARC - 4)), inner);
-    let corner = normalize(view * rim + end.w / away * wide * (out * cos(angle) + n * sin(angle)));
-    // Keep what is above the horizon. The last round only closes the outline.
-    var points = array<vec3f, 2>(corner, corner);
-    var count = select(0, 1, corner.y >= low);
-    if (i > 0 && (corner.y >= low) != (before.y >= low)) {
-      let edge = mix(before, corner, (low - before.y) / (corner.y - before.y));
-      points[0] = vec3f(edge.x, low, edge.z);
-      count++;
+    let wide = select(1.0, pow(step / sin(step), f32(ARC - 1) / f32(2 * ARC - 4)), step > 1e-3);
+    var at = vec2f(edge, side * sqrt(1.0 - edge * edge)); // cosine and sine of the corner
+    for (var i = 0; i < ARC; i++) {
+      let corner = middle + select(1.0, wide, i > 0 && i < ARC - 1) * (out * at.x + up * at.y);
+      // Keep what is above the horizon.
+      if (e + i == 0) { start = corner; } else if ((corner.y >= low) != (before.y >= low)) { draw_to(&pen, horizon(before, corner, low), h, x, strip_z); }
+      if (corner.y >= low) { draw_to(&pen, corner, h, x, strip_z); }
+      before = corner;
+      at = vec2f(at.x * turned.x - at.y * turned.y, at.x * turned.y + at.y * turned.x);
     }
-    for (var j = 0; j < count; j++) {
-      let on = points[select(j, 1, count == 1 && corner.y >= low)];
-      let flat_ = on.xz * (h / on.y);
-      if (begun) { t = outline(t, last, flat_, x, strip_z); } else { first = flat_; begun = true; }
-      last = flat_;
-    }
-    before = corner;
   }
-  if (!begun) { return CLEAR; }
-  t = outline(t, last, first, x, strip_z);
-  let start = max(x.x, t.low);
+  if ((start.y >= low) != (before.y >= low)) { draw_to(&pen, horizon(before, start, low), h, x, strip_z); }
+  if (!pen.begun) { return CLEAR; }
+  let t = outline(pen.t, pen.last, pen.first, x, strip_z);
+  let from_ = max(x.x, t.low);
   let to = min(x.y, t.high);
-  if (to <= start) { return CLEAR; }
-  return Cut(start, to, min(1.0, abs(t.area) / ((to - start) * width)));
+  if (to <= from_) { return CLEAR; }
+  return Cut(from_, to, min(1.0, abs(t.area) / ((to - from_) * width)));
 }
 
-// All rays from the point to the lamp: where they pass the plane of the lamp, and one over its height.
-struct Beam { low: vec2f, high: vec2f, rise: f32 }
+// All rays from the point to the lamp: the middle and the half width of what they cover on the plane
+// of the lamp together with the point itself, and the height of that plane.
+struct Beam { middle: vec2f, reach: vec2f, h: f32 }
 
-// Whether the beam, which widens with height, meets a box somewhere between the lowest and the highest level of it.
+// Whether a box can be in the beam. Up to the top of the box the beam covers no more than there.
 fn meets(beam: Beam, c: vec3f, half: vec3f) -> bool {
-  let down = clamp((c.y - half.y) * beam.rise, 0.0, 1.0);
-  let up = clamp((c.y + half.y) * beam.rise, 0.0, 1.0);
-  return down < 1.0 && c.y + half.y > 1e-5 && all(c.xz - half.xz <= max(down * beam.high, up * beam.high))
-    && all(c.xz + half.xz >= min(down * beam.low, up * beam.low));
+  let top = c.y + half.y;
+  let up = min(top / beam.h, 1.0);
+  return top > 1e-5 && c.y - half.y < beam.h && all(abs(c.xz - up * beam.middle) <= up * beam.reach + half.xz);
 }
 
 struct Near { things: array<u32, NEAR>, gaps: array<f32, NEAR>, count: u32 }
@@ -203,12 +209,14 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
   let h = lamp.at.y - p.y;
   if (h <= 0.0) { return 1.0; }
   let boxes = boxes_after(spheres);
-  let beam = Beam(lamp.at.xz - p.xz - lamp.half, lamp.at.xz - p.xz + lamp.half, 1.0 / h);
+  let low = min(lamp.at.xz - p.xz - lamp.half, vec2f(0.0));
+  let high = max(lamp.at.xz - p.xz + lamp.half, vec2f(0.0));
+  let beam = Beam(0.5 * (low + high), 0.5 * (high - low), h);
   var near = Near();
   for (var i = 0u; i < spheres; i++) {
     let ball = blockers[i];
     let c = ball.xyz - p;
-    if (dot(c, n) + 0.999 * ball.w > 0.0 && meets(beam, c, ball.www)) { keep(&near, i, length(max(abs(c) - ball.w, vec3f(0.0)))); }
+    if (meets(beam, c, ball.www) && dot(c, n) + 0.999 * ball.w > 0.0) { keep(&near, i, length(max(abs(c) - ball.w, vec3f(0.0)))); }
   }
   for (var i = spheres; i < spheres + boxes; i++) {
     let one = blockers[2u * i - spheres];
@@ -220,7 +228,7 @@ fn lamp_seen(lamp: Lamp, p: vec3f, n: vec3f, spheres: u32, strips: u32) -> f32 {
       half = 0.5 * abs(two.xyz - one.xyz) + max(two.w, one.w);
       c = 0.5 * (two.xyz + one.xyz) - p;
     }
-    if (dot(c, n) + 0.999 * dot(half, abs(n)) > 0.0 && meets(beam, c, half)) { keep(&near, i, length(max(abs(c) - half, vec3f(0.0)))); }
+    if (meets(beam, c, half) && dot(c, n) + 0.999 * dot(half, abs(n)) > 0.0) { keep(&near, i, length(max(abs(c) - half, vec3f(0.0)))); }
   }
   if (near.count == 0u) { return 1.0; }
   let step = 2.0 * lamp.half.y / f32(strips);

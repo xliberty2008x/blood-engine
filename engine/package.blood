@@ -13,6 +13,7 @@ Package {
         Dep { name: "contact" }
         Dep { name: "bodies" }
         Dep { name: "collide" }
+        Dep { name: "flurry", allow_ffi: true }
         Dep { name: "fur" }
         Dep { name: "rig" }
         Dep { name: "rigglb" }

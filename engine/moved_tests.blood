@@ -43,10 +43,12 @@ test "engine: a ball that goes a metre in a second is in the middle of its way a
             assert std.f64.abs(row - 26.5) < 1.0
             assert w.shoot(d, trial, "ball")? == rgb
         }
-        // What does not move is the same at any time.
-        let (d, w, _) = loaded(scene(objects, "", r##""eye":[0,0,3],"target":[0,0,0]"##))?
+        // What does not move is the same at any time. Only the noise is another.
+        let (d, w, _) = loaded(scene(r##"{"id":"ball","shape":{"kind":"sphere","radius":0.1},"material":"stone"}"##, "", r##""eye":[0,0,3],"target":[0,0,0]"##))?
         let rgb = w.shoot(d, trial, "still")?
         w.pose(7.5)
+        assert w.shoot(d, trial, "still")? != rgb
+        w.time = 0.0
         assert w.shoot(d, trial, "still")? == rgb
     }
 }
@@ -77,6 +79,8 @@ test "engine: stone that moves keeps the pattern that it has when it stands" {
             assert r.ok
             for t in [0.0f64, 1.0] {
                 w.pose(t)
+                // With the noise of the first moment.
+                w.time = 0.0
                 let (most, mean) = steps_apart(w.shoot(w.motion.freeze(d, t), trial, "tile")?, still)
                 // A pattern that stays behind is off by 80 and by 7. The light of so few rays is off by
                 // 4 and 0.1, on an Apple processor by 0.3.

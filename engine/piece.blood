@@ -22,6 +22,7 @@ pub struct PieceFile {
     pub woods: Vec<WoodsDoc> = []
     pub bodies: Vec<BodyDoc> = []
     pub snow: Vec<SnowDoc> = []
+    pub flurry: Vec<FlurryDoc> = []
     pub lights: Vec<LightDoc> = []
     pub air: Option<AirDoc> = .None
 }
@@ -203,6 +204,7 @@ priv fn UseDoc.check(u: UseDoc, p: PieceFile, at: str, mut r: Report) {
     let moved = u.turn.len() > 0 || u.scale != 1.0
     if moved && p.woods.len() > 0 { r.error("stays_put", at, "a wood can be moved with at, but neither turned nor sized") }
     if moved && p.snow.len() > 0 { r.error("stays_put", at, "snow can be moved with at, but neither turned nor sized") }
+    if moved && p.flurry.len() > 0 { r.error("stays_put", at, "what falls can be moved with at, but neither turned nor sized") }
     if u.turn.len() == 0 { return }
     for m in p.moves { for k in m.keys {
         if k.on.len() > 0 || k.turn.len() + k.at.len() == 0 { continue }
@@ -215,6 +217,7 @@ priv fn UseDoc.check(u: UseDoc, p: PieceFile, at: str, mut r: Report) {
 priv fn UseDoc.check_places(u: UseDoc, p: PieceFile, at: str, mut r: Report) {
     let all: Vec<(str, Vec<f64>)> = []
     for i in 0..p.models.len() { all.push(("models[$i].at", p.models[i].at.clone())); all.push(("models[$i].turn", p.models[i].turn.clone())) }
+    for i in 0..p.flurry.len() { all.push(("flurry[$i].at", p.flurry[i].at.clone())) }
     for i in 0..p.objects.len() { all.push(("objects[$i].at", p.objects[i].at.clone())); all.push(("objects[$i].turn", p.objects[i].turn.clone())) }
     for i in 0..p.moves.len() { for k in 0..p.moves[i].keys.len() {
         let key = p.moves[i].keys[k]
@@ -309,6 +312,11 @@ priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut 
         origins.push(Origin { row: "snow[${d.snow.len()}]", from: "$file: snow[$i]" })
         let mid: Vec<f64> = if s.at.len() == 0 { [f.at[0], f.at[2]] } else if s.at.len() == 2 { [s.at[0] + f.at[0], s.at[1] + f.at[2]] } else { s.at.clone() }
         d.snow.push(SnowDoc { id: p.named(u.id, s.id), material: u.look(s.material), y: s.y + f.at[1], at: mid, ..s.clone() })
+    }
+    for i in 0..p.flurry.len() {
+        let x = p.flurry[i]
+        origins.push(Origin { row: "flurry[${d.flurry.len()}]", from: "$file: flurry[$i]" })
+        d.flurry.push(FlurryDoc { id: p.named(u.id, x.id), material: u.look(x.material), at: f.point(x.at), ..x.clone() })
     }
     for i in 0..p.lights.len() {
         let l = p.lights[i]

@@ -38,7 +38,10 @@ pub struct World {
     pub metric_uv: bool = false
     pub groves: Vec<Grove> = []
     snows: Vec<Snow> = []
+    flurries: Vec<Flurry> = []
     pub motion: Motion = Motion {}
+    /// The moment at which everything is where it is now, in seconds.
+    pub time: f64 = 0.0
     /// Hair, after `grow`.
     hides: Vec<Hide> = []
     ids: Set<str> = Set.new()
@@ -145,6 +148,7 @@ pub fn SceneDoc.check(d: SceneDoc, mut r: Report) {
     d.check_cloths(looks, mut ids, mut r)
     d.check_woods(looks, mut ids, mut r)
     d.check_snow(looks, mut ids, mut r)
+    d.check_flurry(looks, mut ids, mut r)
     for i in 0..d.lights.len() {
         let l = d.lights[i]
         let at = "lights[$i]"
