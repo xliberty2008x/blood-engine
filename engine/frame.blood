@@ -101,6 +101,8 @@ pub struct FrameOptions {
     pub around: u64 = 3
     /// The folder with the pictures of a film, when they are drawn already.
     pub drawn: str = ""
+    /// A picture of twice the size is traced in tiles of so many pixels or fewer. 0: at once.
+    pub tile: u64 = usual_tile()
 }
 
 fn SceneDoc.canvas(d: SceneDoc) -> bloodshot.CanvasSpec { bloodshot.CanvasSpec.hd1080p60().with_size_px(bloodshot.EvenPx(d.render.width.to_u32()), bloodshot.EvenPx(d.render.height.to_u32())) }
@@ -133,6 +135,8 @@ pub struct Stage {
     hairs: u64
     forced: f64
     seed: u64
+    /// What a picture of twice the size is traced in.
+    tiles: Vec<Tile> = []
 }
 
 /// Hair on a part that stands still. It lies as it did until something that moves comes to it, and once more
@@ -170,6 +174,7 @@ pub fn Stage.new(w: World, d: SceneDoc, opt: FrameOptions) -> Stage fails { bloo
     }
     let nobody = fur.View { eye: solid(zero), ahead: solid(zero), up: solid(zero), wide: 0.0, high: 0.0, pixel: 0.0 }
     let s = Stage { scene, canvas, looks: [], turned: Vec.filled(w.looks.len(), .None), press: Press {}, printed: [], still: bloodshot.Geometry3DMark {}, draws: 0, dyes: [], combed: [], view: nobody, least: 0.0, cover: Cover.new(nobody, 0, 0), blurred: false, hairs: 0, forced: 0.0, seed: opt.seed }
+    if fine { s.tiles = tiles(2 * d.render.width, 2 * d.render.height, opt.tile, SHARED) }
     for l in w.looks { s.looks.push(l.trace(mut s.scene.geometry, w.metric_uv)?) }
     for i in 0..w.parts.len() {
         let p = w.parts[i]
@@ -354,8 +359,7 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
     s.scene.rig.camera = c.lens()
     // Each moment has noise of its own, so that neighbours in a film can tell it from what is there.
     s.scene.rig.trace.sample_key = .Some(s.seed + std.f64.floor(1000.0 * w.time + 0.5).to_u64())
-    bloodshot.render_still(s.scene, s.scene.spec, 0, path)?
-    if s.scene.spec.width_px != s.canvas.width_px { bloodshot.save_rgb_png(path, halved(bloodshot.load_rgb_image(path)?))? }
+    if s.tiles.len() > 0 { bloodshot.save_rgb_png(path, s.tiled()?)? } else { bloodshot.render_still(s.scene, s.scene.spec, 0, path)? }
 }
 
 /// Say how many hairs the pictures had since the last time, and whether that is less than they needed.
@@ -364,23 +368,6 @@ fn Stage.tell(mut s: Stage, name: str, mut r: Report) {
     if s.forced > 0.0 { r.warn("coarse_hair", name, "more hairs are in sight than the $DRAWN that a picture holds, so the finest are drawn ${s.forced} pixels wide; make the hair less dense and wider, or go closer") }
     s.hairs = 0
     s.forced = 0.0
-}
-
-/// A picture of half the size each way. Light is what is averaged, not the bytes that stand for it.
-fn halved(p: bloodshot.measure.RgbImage) -> bloodshot.measure.RgbImage {
-    let light: Vec<f32> = Vec.from_fn(256, |i| linear(i.to_f32() / 255.0))
-    let (wide, high) = (p.width.to_u64() / 2, p.height.to_u64() / 2)
-    let row = 3 * p.width.to_u64()
-    let rgb: Vec<u8> = Vec.with_capacity(3 * wide * high)
-    for y in 0..high {
-        for x in 0..wide {
-            for k in 0u64..3 {
-                let i = 2 * y * row + 6 * x + k
-                rgb.push(srgb8(0.25 * (light[p.rgb[i].to_u64()] + light[p.rgb[i + 3].to_u64()] + light[p.rgb[i + row].to_u64()] + light[p.rgb[i + row + 3].to_u64()])))
-            }
-        }
-    }
-    bloodshot.measure.RgbImage { width: wide.to_u32(), height: high.to_u32(), rgb }
 }
 
 pub fn World.render(w: World, d: SceneDoc, c: CameraDoc, opt: FrameOptions, path: str)

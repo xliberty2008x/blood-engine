@@ -1,0 +1,111 @@
+/// A big picture traced in tiles. What takes the noise away needs more than a kilobyte for each pixel that it gets
+/// at once, several times what the tracer itself does. Neighbouring tiles share some pixels, and there one passes
+/// into the other, so that nobody sees where they meet.
+namespace engine
+
+/// A part of the traced picture, in its pixels.
+@derive(Copy)
+struct Tile { x: u64, y: u64, wide: u64, high: u64 }
+
+/// The most pixels in a tile.
+const TILE: u64 = 1200000
+/// On macOS the tracer leaves out what is not in the tile. Elsewhere it does so only when nothing takes the noise
+/// away, and a tile would cost as much as the whole picture.
+pub fn usual_tile() -> u64 { if std.os.target_os() == 1u8 { TILE } else { 0 } }
+/// So many pixels are in two neighbouring tiles at once. What takes the noise away looks about as far.
+const SHARED: u64 = 128
+
+/// Cut a length into `count` pieces of one size that share `shared` or more: the size, and where each begins. All
+/// are even, because a picture is halved afterwards.
+priv fn cuts(long: u64, count: u64, shared: u64) -> (u64, Vec<u64>) {
+    if count < 2 { return (long, [0]) }
+    let size = (long + (count - 1) * shared + count - 1) / count
+    size += size % 2
+    (size, Vec.from_fn(count, |k| (long - size) * k / (count - 1) / 2 * 2))
+}
+
+/// Tiles of one size that cover a picture, each of `most` pixels or fewer, and so few pixels in two of them as can
+/// be. With `most` 0, or when it cannot be cut so small, it is one tile.
+fn tiles(wide: u64, high: u64, most: u64, shared: u64) -> Vec<Tile> {
+    let best: Vec<Tile> = []
+    let least = std.u64.MAX
+    for across in 1u64..9 {
+        for down in 1u64..9 {
+            if (across > 1 && wide < 2 * across * shared) || (down > 1 && high < 2 * down * shared) { continue }
+            let (w, left) = cuts(wide, across, shared)
+            let (h, top) = cuts(high, down, shared)
+            if w * h > most || w * h * across * down >= least { continue }
+            least = w * h * across * down
+            best = []
+            for y in top { for x in left { best.push(Tile { x, y, wide: w, high: h }) } }
+        }
+    }
+    if best.len() == 0 { best.push(Tile { x: 0, y: 0, wide, high }) }
+    best
+}
+
+/// How much of a picture's row at `at` comes from a piece that begins at `from`. Where two pieces share pixels the
+/// outer quarter of each counts nothing, and between them one fades into the other.
+priv fn fade(at: u64, from: u64, size: u64, long: u64, shared: u64) -> f32 {
+    let (a, n) = (at.to_f32() + 1.0f32, shared.to_f32())
+    let rise = if from == 0 { 1.0f32 } else { std.num.clamp((a - from.to_f32()) / (0.5f32 * n) - 0.5f32, 0.0f32, 1.0f32) }
+    let fall = if from + size >= long { 1.0f32 } else { std.num.clamp(((from + size).to_f32() - a) / (0.5f32 * n) - 0.5f32, 0.0f32, 1.0f32) }
+    std.num.min(rise, fall)
+}
+
+/// A picture that tiles of twice its size are laid into.
+struct Sheet {
+    wide: u64
+    high: u64
+    light: Vec<f32>
+    /// How much of each pixel there is already.
+    there: Vec<f32>
+}
+
+fn Sheet.new(wide: u64, high: u64) -> Sheet { Sheet { wide, high, light: Vec.filled(3 * wide * high, 0.0f32), there: Vec.filled(wide * high, 0.0f32) } }
+
+/// Lay a tile into the picture. `bgra` is the traced picture of twice the size, in which only this tile has to be
+/// right. Light is what is averaged, not the bytes that stand for it.
+fn Sheet.lay(mut s: Sheet, t: Tile, shared: u64, bgra: [u8]) {
+    let bright: Vec<f32> = Vec.from_fn(256, |i| linear(i.to_f32() / 255.0))
+    let (row, n) = (8 * s.wide, t.wide / 2)
+    let across: Vec<f32> = Vec.from_fn(n, |i| fade(t.x + 2 * i, t.x, t.wide, 2 * s.wide, shared))
+    for y in t.y / 2..(t.y + t.high) / 2 {
+        let down = fade(2 * y, t.y, t.high, 2 * s.high, shared)
+        for i in 0..n {
+            let part = down * across[i]
+            if part == 0.0f32 { continue }
+            let (to, from) = (y * s.wide + t.x / 2 + i, 2 * y * row + 4 * t.x + 8 * i)
+            s.there[to] += part
+            for k in 0u64..3 {
+                let j = from + 2 - k
+                s.light[3 * to + k] += 0.25f32 * part * (bright[bgra[j].to_u64()] + bright[bgra[j + 4].to_u64()] + bright[bgra[j + row].to_u64()] + bright[bgra[j + row + 4].to_u64()])
+            }
+        }
+    }
+}
+
+fn Sheet.picture(s: Sheet) -> bloodshot.measure.RgbImage {
+    bloodshot.measure.RgbImage { width: s.wide.to_u32(), height: s.high.to_u32(), rgb: Vec.from_fn(s.light.len(), |i| srgb8(s.light[i] / s.there[i / 3])) }
+}
+
+/// Trace the picture at twice its size, tile by tile, and halve it.
+fn Stage.tiled(s: Stage) -> bloodshot.measure.RgbImage needs { ui.WindowHost, bloodshot.Host } fails { bloodshot.Error } {
+    let spec = s.scene.spec
+    let sheet = Sheet.new(s.canvas.width_px.to_u64(), s.canvas.height_px.to_u64())
+    let bgra: Vec<u8> = Vec.filled(spec.frame_bytes(), 0u8)
+    let reader = bloodshot.SceneReader.open(s.scene, spec)?
+    let lost: Option<bloodshot.Error> = try {
+        for t in s.tiles {
+            if s.tiles.len() > 1 { bloodshot.Host.pathtrace_region(t.x.to_u32(), t.y.to_u32(), t.wide.to_u32(), t.high.to_u32()) }
+            reader.read_bgra(s.scene, 0, bloodshot.BlurConfig { mode: .Fixed { samples: bloodshot.SubSamples(1u8) } }, mut bgra)?
+            sheet.lay(t, SHARED, bgra)
+        }
+        .None
+    } catch { e => .Some(e) }
+    // The next picture is whole again.
+    bloodshot.Host.pathtrace_region(0u32, 0u32, 0u32, 0u32)
+    reader.close()
+    if lost is .Some(e) { fail e }
+    sheet.picture()
+}

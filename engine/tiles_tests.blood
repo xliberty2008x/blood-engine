@@ -1,0 +1,86 @@
+namespace engine
+
+/// Bytes that follow no pattern a tile could hide in.
+priv fn scatter(n: u64) -> Vec<u8> { Vec.from_fn(n, |i| ((i * i % 251 * 7 + i) % 256).to_u8()) }
+
+test "engine: a picture is halved by its light" {
+    // Black and white side by side are half of the light, one white pixel of four is a quarter. Blue comes first.
+    let bgra: Vec<u8> = []
+    for v in [0u8, 255, 255, 0, 255, 0, 0, 0] { for x in [0u8, v, v, 255] { bgra.push(x) } }
+    let s = Sheet.new(2, 1)
+    s.lay(Tile { x: 0, y: 0, wide: 4, high: 2 }, SHARED, bgra)
+    let p = s.picture()
+    assert p.width == 2 && p.height == 1
+    assert p.rgb == [188u8, 188, 0, 137, 137, 0]
+}
+
+test "engine: tiles cover a picture and are no bigger than asked" {
+    for (wide, high, most, count) in [(2560u64, 1440u64, 1200000u64, 4u64), (3840, 2160, 1200000, 9), (1280, 720, 1200000, 1), (2560, 1440, 0, 1), (600, 4000, 700000, 4), (2050, 1110, 800000, 4)] {
+        let all = tiles(wide, high, most, 128)
+        assert all.len() == count
+        // Each row and each column of the picture is in one of them, and the last tile ends where the picture does.
+        let (right, down) = (0u64, 0u64)
+        for t in all {
+            assert t.wide == all[0].wide && t.high == all[0].high && t.wide * t.high <= if count > 1 { most } else { wide * high }
+            assert t.x % 2 == 0 && t.y % 2 == 0 && t.wide % 2 == 0 && t.high % 2 == 0
+            if t.y == 0 { assert t.x == 0 || right >= t.x + 128; right = t.x + t.wide }
+            if t.x == 0 { assert t.y == 0 || down >= t.y + 128; down = t.y + t.high }
+        }
+        assert right == wide && down == high
+    }
+}
+
+test "engine: nobody sees where tiles meet, and what is beside a tile does not count" {
+    let (wide, high, shared) = (160u64, 120u64, 16u64)
+    let (traced, lost) = (scatter(4 * wide * high), Vec.filled(4 * wide * high, 255u8))
+    let once = Sheet.new(wide / 2, high / 2)
+    once.lay(Tile { x: 0, y: 0, wide, high }, shared, traced)
+    let all = tiles(wide, high, 4000, shared)
+    assert all.len() == 8
+    let s = Sheet.new(wide / 2, high / 2)
+    for t in all {
+        // A quarter of what it shares, along each edge that it has with another, is lost too.
+        let (left, top) = (t.x + if t.x > 0 { shared / 4 } else { 0u64 }, t.y + if t.y > 0 { shared / 4 } else { 0u64 })
+        let (right, down) = (t.x + t.wide - if t.x + t.wide < wide { shared / 4 } else { 0u64 }, t.y + t.high - if t.y + t.high < high { shared / 4 } else { 0u64 })
+        let own = lost.clone()
+        for y in top..down { for i in 4 * (y * wide + left)..4 * (y * wide + right) { own[i] = traced[i] } }
+        s.lay(t, shared, own)
+    }
+    let (a, b) = (once.picture().rgb, s.picture().rgb)
+    for i in 0..a.len() { assert std.num.max(a[i], b[i]) - std.num.min(a[i], b[i]) < 2u8 }
+    // Where one tile is brighter than the next, the light goes over from one to the other without a step.
+    let s = Sheet.new(200, 8)
+    for (x, v) in [(0u64, 100u8), (136, 140)] { s.lay(Tile { x, y: 0, wide: 264, high: 16 }, 128, Vec.filled(4 * 400 * 16, v)) }
+    let p = s.picture().rgb
+    assert p[0] == 100u8 && p[3 * 75] == 100u8 && p[3 * 125] == 140u8 && p[3 * 199] == 140u8
+    for i in 1u64..200 { assert p[3 * i] >= p[3 * i - 3] && p[3 * i] - p[3 * i - 3] < 3u8 }
+}
+
+test "engine: hair traced in tiles is the hair traced at once" {
+    provide { bloodshot.FilmHost } {
+        let dir = folder("tiles")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let scene = r##"{"format":"blood.scene/1","name":"strip","materials":[{"id":"plush","color":"#a07040","fur":{"length_mm":8,"per_cm2":30,"layers":[{"width_um":200}]}},{"id":"wall","color":"#506070"}],
+"objects":[{"id":"roll","shape":{"kind":"box","size":[0.5,0.04,0.04]},"material":"plush"},{"id":"back","shape":{"kind":"box","size":[1,1,0.02]},"at":[0,0,-0.1],"material":"wall"}],
+"lights":[{"id":"lamp","at":[0.2,0.4,0.9],"power":12,"kind":{"kind":"area","size":[0.2,0.2],"target":[0,0,0]}}],
+"cameras":[{"id":"front","eye":[0,0,0.9],"target":[0,0,0],"fov_deg":5}],"render":{"width":256,"height":32,"samples":8,"bounces":2}}"##
+        let r = Report.new("render")
+        let .Some(d) = SceneDoc.parse(scene, mut r) else { assert false; return }
+        let w = World.load(d, dir, 256, mut r)?
+        w.grow(d, 1.0, mut r)
+        assert r.ok && w.hides.len() == 1
+        let pictures: Vec<Vec<u8>> = []
+        for tile in [0u64, 24000] {
+            let (opt, path) = (FrameOptions { samples: 8, tile }, std.path.join(dir, "$tile.png"))
+            assert Stage.new(w, d, opt)?.tiles.len() == if tile > 0 { 2u64 } else { 1u64 }
+            w.render(d, d.cameras[0], opt, path)?
+            let p = bloodshot.load_rgb_image(path)?
+            assert p.width == 256 && p.height == 32
+            pictures.push(p.rgb)
+        }
+        // Where the tracer leaves out the rest, what takes the noise away sees less around a tile.
+        assert frame_distance(pictures[0], pictures[1]) < if usual_tile() > 0 { 2.0 } else { 0.01 }
+        assert frame_stats(pictures[0]).mean > 0.05
+    }
+}
