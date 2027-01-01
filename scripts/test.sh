@@ -32,12 +32,13 @@ example() {
 # The same shots in Node and in native code, byte for byte.
 balls_web() ( engine_toolchain; PATH="$(dirname "$BLOOD"):$PATH" python3 "$REPO/balls/web_test.py" )
 
-names=() pids=()
+names=()
 part() { # name command...
   [[ "$1" == *"$only"* ]] || return
   names+=("$1")
-  ( "${@:2}" ) > "$logs/${#names[@]}.log" 2>&1 &
-  pids+=($!)
+  # Each part writes down its own result: among this many processes Linux gives a finished part's
+  # number to another one, and then bash no longer knows how the part ended.
+  { ( "${@:2}" ) > "$logs/${#names[@]}.log" 2>&1; echo $? > "$logs/${#names[@]}.exit"; } &
 }
 # Each file with tests is a part, in every package of this repository. The compiler lists the tests,
 # and they run by name: given a file, it would take whatever reaches that file, and refuse half of
@@ -65,10 +66,11 @@ part patches blood_test src/geometry/io/mesh3d_extract_tests.blood src/geometry/
 part example-studio example
 
 ((${#names[@]})) || { echo "no part is called $only" >&2; exit 2; }
+wait
 failed=0
 for i in "${!names[@]}"; do
   log="$logs/$((i + 1)).log"
-  if wait "${pids[$i]}"; then
+  if [[ "$(cat "$logs/$((i + 1)).exit" 2>/dev/null)" == 0 ]]; then
     echo "ok    ${names[$i]}  $(tail -n 1 "$log" | cut -c1-100)"
   else
     failed=1
