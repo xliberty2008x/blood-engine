@@ -381,6 +381,19 @@ def verify_shadow(folder):
         print(f"rod: shade up to {100*deepest:.0f}%, worst difference {100*worst:.2f}% of the open table")
         assert deepest > 0.05 and worst < 0.03, (rod, worst)
 
+    # Four rods at one place, more than keep their outline. Their shadows lie apart, and two of them cross.
+    rods = [(-0.6, 0.05+0.03*i, 0.04*i, 0.006, 0.7, 0.08+0.02*i, 0.04*i+0.03, 0.01) for i in range(3)] + [(0.1, 0.2, -0.3, 0.008, 0.12, 0.25, 0.5, 0.008)]
+    pixel = look(dict(table, rods=sum(map(list, rods), [])), 0.05, 0.05, 1.05)
+    tests = [crosses_rod(r) for r in rods]
+    worst = deepest = 0
+    for px, pz in [(0.05, 0), (0.05, 0.03), (0.08, 0.05), (0.1, 0.08), (0.11, 0.1), (0.0, 0.11), (0.2, 0.07)]:
+        qx = (int(W/2+(px-0.05)*270/1.05)+0.5-W/2)*1.05/270+0.05
+        qz = (int(H/2+(pz-0.05)*270/1.05)+0.5-H/2)*1.05/270+0.05
+        expected = lamp_reference((qx, qz), lambda p, d: any(test(p, d) for test in tests), steps=(300, 60))
+        worst, deepest = max(worst, abs(pixel(px, pz)-expected)/lit), max(deepest, 1-expected/lit)
+    print(f"four rods: shade up to {100*deepest:.0f}%, worst difference {100*worst:.2f}% of the open table")
+    assert deepest > 0.3 and worst < 0.03
+
     # Things stand still, the camera moves: brightness belongs to the point of the table, not to the view.
     # Pixels of different views never hit the same point, so each is compared with the sum over the lamp there.
     balls = [(0, 0.034, 0, 0.034), (0.068, 0.034, 0, 0.034), (0.034, 0.034, 0.059, 0.034)]
