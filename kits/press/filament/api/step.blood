@@ -1,0 +1,118 @@
+namespace filament
+
+@derive(Show)
+pub struct Problem { pub code:i32, pub at:u64, pub message:str }
+
+fn error(code:i32, at:u64, text:str) -> Problem {
+    Problem {code,at,message:text.clone()}
+}
+
+fn read3(a:[f32], i:u64) -> [f32;3] { [a[i],a[i+1],a[i+2]] }
+
+fn write3(mut a:[f32], i:u64, v:[f32;3]) {
+    for k in 0u64..3 { a[i+k]=v[k] }
+}
+
+fn norm(v:[f32;3]) -> f64 {
+    let s=0.0f64
+    for x in v { s+=x.to_f64()*x.to_f64() }
+    std.f64.sqrt(s)
+}
+
+fn unit(v:[f32;3], i:u64) -> [f32;3] fails {Problem} {
+    let s=norm(v)
+    if !(s>0.0) || !std.f64.is_finite(s) {
+        fail error(-3,i,"задай скінченний ненульовий напрямок")
+    }
+    [(v[0].to_f64()/s).to_f32(),(v[1].to_f64()/s).to_f32(),(v[2].to_f64()/s).to_f32()]
+}
+
+// Одна проєкція на сферу та півпростір. Смуга пом'якшення діє тільки
+// на першому проході, інакше вершина рухалась би навіть за нульової сили.
+fn constrain(root:[f32], start:[f32;3], desired:[f32;3], link:[f32], j:u64, first:bool) -> [f32;3] fails {Problem} {
+    let span=link[4]
+    if span==0.0 { return start }
+    let n=unit(read3(root,3),j)?
+    let d=unit(desired,j)?
+    let height=root[6].to_f64()
+    let rise=0.0f32
+    for k in 0u64..3 {
+        height+=(start[k].to_f64()-root[k].to_f64())*n[k].to_f64()
+        rise+=n[k]*d[k]
+    }
+    let h=std.num.max(0.0,height).to_f32()
+    if !std.f32.is_finite(h) { fail error(-5,j,"зменш відстань до площини") }
+    let band=if first {link[6]} else {0.0f32}
+    let floor=pile.pile_contact(std.f32.clamp(rise,-1.0f32,1.0f32),h,span,root[7],band)
+    let fixed=unit(canopy.canopy_contact(d,n,std.num.max(link[5],floor[0])),j)?
+    let q=[0.0f32;3]
+    for k in 0u64..3 {
+        q[k]=(start[k].to_f64()+span.to_f64()*fixed[k].to_f64()).to_f32()
+        if !std.f32.is_finite(q[k]) { fail error(-5,j,"перенеси початок координат ближче до коренів") }
+    }
+    if q[0]==start[0] && q[1]==start[1] && q[2]==start[2] {
+        fail error(-5,j,"довжина ланки губиться після округлення")
+    }
+    q
+}
+
+/// Положення кінця кожної ланки та фактична відстань у кожній парі.
+/// Кожна опора має свою площину. Пари незалежні, їхні індекси не повторюються.
+pub fn step(roots:[f32], ends:[u32], links:[f32], pairs:[u32], wet:[f32]) -> (Vec<f32>,Vec<f32>) fails {Problem} {
+    if roots.len()%14!=0 || roots.len()/14!=ends.len() || links.len()%7!=0 ||
+       pairs.len()%2!=0 || wet.len()%6!=0 || wet.len()/6!=pairs.len()/2 {
+        fail error(-1,0,"звір кількість коренів, ланок і пар")
+    }
+    let limit=links.len()/7
+    let points=Vec.filled(3*limit,0.0f32)
+    let first=0u64
+    for i in 0u64..ends.len() {
+        let end=ends[i].to_u64()
+        if end<=first || end>limit { fail error(-1,i,"вкажи наростаючу кількість ланок") }
+        let root=roots[14*i..14*i+14]
+        for x in root { if !std.f32.is_finite(x) { fail error(-2,i,"перевір числа кореня") } }
+        if root[7]<0.0 || root[6]<root[7] { fail error(-2,i,"розмісти корінь не нижче радіуса") }
+        let row=[root[8],root[9],root[10],root[3],root[4],root[5],root[11],root[12],root[13]]
+        let offset=[0.0f32;3]
+        try { mantle.mantle_rows(row,mut offset)? } catch { e => fail error(-2,i,e.message) }
+        let p=read3(root,0)
+        for j in first..end {
+            let link=links[7*j..7*j+7]
+            for x in link { if !std.f32.is_finite(x) { fail error(-3,j,"перевір числа ланки") } }
+            if link[4]<0.0 || std.f32.abs(link[5])>1.0 || link[6]<0.0 || link[6]>1.0 {
+                fail error(-3,j,"перевір довжину, межу нахилу й смугу контакту")
+            }
+            let d=read3(link,0)
+            for k in 0u64..3 { d[k]+=link[3]*offset[k] }
+            p=constrain(root,p,d,link,j,true)?
+            write3(mut points,3*j,p)
+        }
+        first=end
+    }
+    if first!=limit { fail error(-1,first,"врахуй усі ланки") }
+    let distances=Vec.filled(pairs.len()/2,0.0f32)
+    let used=Vec.filled(ends.len(),false)
+    for i in 0u64..pairs.len()/2 {
+        let a=pairs[2*i].to_u64()
+        let b=pairs[2*i+1].to_u64()
+        if a>=ends.len() || b>=ends.len() || a==b || used[a] || used[b] {
+            fail error(-4,i,"для кожної пари задай два різні вільні індекси")
+        }
+        used[a]=true
+        used[b]=true
+        distances[i]=couple(roots,ends,links,a,b,wet[6*i..6*i+6],i,mut points)?
+    }
+    (points,distances)
+}
+
+@export("filament_step")
+pub fn ffi_step(roots:[f32],ends:[u32],links:[f32],pairs:[u32],wet:[f32],
+                mut points:[f32],mut gaps:[f32]) -> i32 {
+    if points.len()!=3*(links.len()/7) || gaps.len()!=pairs.len()/2 { return -1 }
+    try {
+        let (p,g)=step(roots,ends,links,pairs,wet)?
+        for i in 0u64..p.len() { points[i]=p[i] }
+        for i in 0u64..g.len() { gaps[i]=g[i] }
+        1
+    } catch { e => e.code }
+}

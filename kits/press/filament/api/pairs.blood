@@ -1,0 +1,91 @@
+namespace filament
+
+fn separation(points:[f32],j:u64,k:u64) -> [f32;3] {
+    [points[j]-points[k],points[j+1]-points[k+1],points[j+2]-points[k+2]]
+}
+
+// Обидва зміщення обчислюються до запису. За нульової поправки
+// пропускаємо друге округлення вже спроєктованого відрізка.
+fn couple(roots:[f32],ends:[u32],links:[f32],a:u64,b:u64,w:[f32],i:u64,
+          mut points:[f32]) -> f32 fails {Problem} {
+    let left=3*(ends[a].to_u64()-1)
+    let right=3*(ends[b].to_u64()-1)
+    let d=separation(points,left,right)
+    let fallback=separation(roots,14*a,14*b)
+    let distance=norm(d)
+    let row=[distance.to_f32(),w[0],w[1],w[2],w[3]]
+    let pull=[0.0f32]
+    try { capillary.bridge_pull(row,mut pull)? } catch { e => fail error(-4,i,e.message) }
+    let delta=[0.0f32;3]
+    if distance>0.0 {
+        for k in 0u64..3 {
+            delta[k]=(-0.5*pull[0].to_f64()*d[k].to_f64()/distance).to_f32()
+            d[k]+=2.0f32*delta[k]
+        }
+    }
+    let pair=[d[0],d[1],d[2],fallback[0],fallback[1],fallback[2],w[4],w[5],w[2]]
+    let drag=[0.0f32;3]
+    if tuft.contact(pair,mut drag)!=1 { fail error(-4,i,"перевір зазор і напрямок розділення") }
+    for k in 0u64..3 { delta[k]+=drag[k] }
+    if norm(delta)==0.0 { return distance.to_f32() }
+    let first=shift_tip(roots,ends,links,a,points,delta,1.0f32)?
+    let second=shift_tip(roots,ends,links,b,points,delta,-1.0f32)?
+    write3(mut points,left,first)
+    write3(mut points,right,second)
+    let actual=pair_gap(first,second,i)?
+    if actual>=w[4] { return actual }
+
+    // Волога вже врахована. За потреби розводимо кінці вздовж нової осі
+    // до заданої відстані, зберігаючи обидві довжини і обидві опори.
+    let dir=if actual>0.0 {unit(separation(points,left,right),i)?} else {unit(fallback,i)?}
+    let best=actual
+    let start=0.0f32
+    let high=0.5f32*(w[4]-actual)
+    let found=false
+    for pass in 0u64..2 {
+        for j in 0u64..24 {
+            let step=if pass==0 {high} else {0.5f32*start+0.5f32*high}
+            if step<=start { break }
+            for k in 0u64..3 { delta[k]=step*dir[k] }
+            let p=shift_tip(roots,ends,links,a,points,delta,1.0f32)?
+            let q=shift_tip(roots,ends,links,b,points,delta,-1.0f32)?
+            let gap=pair_gap(p,q,i)?
+            if gap>=w[4] {
+                found=true
+                high=step
+                first=p
+                second=q
+                best=gap
+                if pass==0 { break }
+            } else {
+                start=step
+                if pass==0 {
+                    if gap>best { first=p; second=q; best=gap }
+                    if high>0.5f32*std.f32.MAX { break }
+                    high*=2.0f32
+                }
+            }
+        }
+        if !found { break }
+    }
+    write3(mut points,left,first)
+    write3(mut points,right,second)
+    best
+}
+
+fn pair_gap(a:[f32;3],b:[f32;3],i:u64) -> f32 fails {Problem} {
+    let result=norm([a[0]-b[0],a[1]-b[1],a[2]-b[2]]).to_f32()
+    if !std.f32.is_finite(result) { fail error(-5,i,"зменш відстань між кінцями") }
+    result
+}
+
+fn shift_tip(roots:[f32],ends:[u32],links:[f32],id:u64,points:[f32],delta:[f32;3],sign:f32) -> [f32;3] fails {Problem} {
+    let first=if id==0 {0u64} else {ends[id-1].to_u64()}
+    let last=ends[id].to_u64()-1
+    let root=roots[14*id..14*id+14]
+    let start=if first==last {read3(root,0)} else {read3(points,3*(last-1))}
+    let v=read3(points,3*last)
+    for k in 0u64..3 { v[k]=(v[k]-start[k])+sign*delta[k] }
+    if norm(v)==0.0 { return read3(points,3*last) }
+    constrain(root,start,v,links[7*last..7*last+7],last,false)?
+}
