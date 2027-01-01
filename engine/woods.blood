@@ -55,10 +55,16 @@ fn SceneDoc.check_woods(d: SceneDoc, looks: Set<str>, mut ids: Set<str>, mut r: 
         }
         check_range(mut r, "$at.snow_depth", w.snow_depth, 0.0, 1.0)
         if !(w.y >= -500.0 && w.y <= 500.0) { r.error("out_of_range", "$at.y", "${w.y} is outside -500 to 500") }
-        check_range(mut r, "$at.spacing", w.spacing, 0.2, 100.0)
+        if w.stem.len() == 0 { check_range(mut r, "$at.spacing", w.spacing, 0.2, 100.0) }
         check_range(mut r, "$at.sorts", w.sorts.to_f64(), 1.0, 32.0)
         if w.height.len() != 2 || !(w.height[0] >= 0.2 && w.height[1] >= w.height[0] && w.height[1] <= 60.0) {
             r.error("bad_size", "$at.height", "expected [lowest, highest] between 0.2 and 60 m")
+        }
+        if w.stem.len() > 0 {
+            if w.stem.len() != 2 || !(std.f64.abs(w.stem[0]) <= 500.0 && std.f64.abs(w.stem[1]) <= 500.0) { r.error("bad_vector", "$at.stem", "expected [x, z] within 500 m") }
+            if w.area.len() > 0 || w.spacing != 0.0 { r.error("bad_value", "$at.stem", "one plant has no area and no spacing") }
+            squares += 1.0
+            continue
         }
         let fine = w.area.len() >= 3
         for p in w.area { if p.len() != 2 || !(std.f64.abs(p[0]) <= 500.0 && std.f64.abs(p[1]) <= 500.0) { fine = false } }
@@ -108,8 +114,18 @@ priv fn square(w: WoodsDoc, ix: f64, iz: f64) -> (f64, f64, Growth) {
     (x, z, Growth { sort: std.num.min(sort, w.sorts - 1), place: t })
 }
 
+/// How many different plants have to be grown.
+fn WoodsDoc.kinds(w: WoodsDoc) -> u64 { if w.stem.len() == 2 { 1 } else { w.sorts } }
+
 pub fn WoodsDoc.plant(w: WoodsDoc) -> Vec<Growth> {
     let out: Vec<Growth> = []
+    if w.stem.len() == 2 {
+        let dice = Dice { state: scramble(w.seed) }
+        let t = bloodshot.Transform3D {}.yaw(dice.roll() * TURN)
+        t.origin = bloodshot.v3(w.stem[0].to_f32(), w.y.to_f32(), w.stem[1].to_f32())
+        out.push(Growth { sort: 0, place: t })
+        return out
+    }
     let s = extent(w.area)
     let iz = std.f64.floor(s.1 / w.spacing)
     while iz * w.spacing <= s.3 {
@@ -125,7 +141,7 @@ pub fn WoodsDoc.plant(w: WoodsDoc) -> Vec<Growth> {
 }
 
 pub fn WoodsDoc.grow(w: WoodsDoc, sort: u64) -> Plant {
-    let share = (sort.to_f32() + 0.5) / w.sorts.to_f32()
+    let share = (sort.to_f32() + 0.5) / w.kinds().to_f32()
     let height = w.height[0].to_f32() + (w.height[1] - w.height[0]).to_f32() * share
     let seed = scramble(w.seed ^ scramble(sort + 1))
     let snow = if w.snow.len() > 0 { w.snow_depth.to_f32() } else { 0.0 }
@@ -146,7 +162,7 @@ fn World.plant(mut w: World, d: SceneDoc, mut r: Report) {
         all += g.stands.len()
         if g.stands.len() == 0 { r.warn("no_plants", "woods[$i].area", "nothing grows here: the area is smaller than a square of ${doc.spacing} m") }
         if all > MOST_PLANTS { r.error("too_many_plants", "woods[$i]", "$all plants so far, the most is $MOST_PLANTS; raise spacing"); return }
-        for k in 0..doc.sorts {
+        for k in 0..doc.kinds() {
             let p = doc.grow(k)
             // Bark is painted around the colour of its material, like every other object.
             p.wood.dye(w.looks[g.bark].tint)

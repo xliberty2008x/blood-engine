@@ -7,9 +7,7 @@
     { "id": "twigs", "color": "#4b3f38", "roughness": 0.9 },
     { "id": "needles", "color": "#3f4d38", "roughness": 0.7, "translucency": 0.15 }
   ],
-  "objects": [
-    { "id": "ground", "shape": { "kind": "box", "size": [300, 0.4, 300] }, "at": [0, -0.2, -100], "material": "snow" }
-  ],
+  "snow": [{ "id": "ground", "material": "snow", "depth": 0.045, "trodden": 0.15 }],
   "woods": [
     { "id": "pines", "kind": "pine", "area": [[-60, -9], [60, -9], [75, -110], [-75, -110]], "spacing": 4.2, "height": [13, 19], "bark": "bark", "needles": "needles", "snow": "snow", "seed": 4 },
     { "id": "young", "kind": "bare", "area": [[-60, -11], [60, -11], [75, -80], [-75, -80]], "spacing": 3.4, "height": [3.5, 8], "bark": "twigs", "snow": "snow", "seed": 9 },

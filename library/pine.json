@@ -1,0 +1,65 @@
+{
+ "format": "blood.piece/1",
+ "name": "pine",
+ "version": 1,
+ "about": "Одна сосна зі снігом на гілках",
+ "params": {
+  "height": {
+   "default": 12,
+   "min": 3,
+   "max": 25,
+   "about": "висота, м"
+  },
+  "snow": {
+   "default": 0.6,
+   "min": 0,
+   "max": 1,
+   "about": "скільки снігу на гілках, 0 без снігу"
+  },
+  "seed": {
+   "default": 1,
+   "min": 0,
+   "max": 100000,
+   "about": "інше число — інша сосна"
+  }
+ },
+ "materials": [
+  {
+   "id": "bark",
+   "recipe": "timber_weathered",
+   "color": "#574538",
+   "contrast": 0.5,
+   "roughness": 0.95
+  },
+  {
+   "id": "needles",
+   "color": "#3f4d38",
+   "roughness": 0.7,
+   "translucency": 0.15
+  },
+  {
+   "id": "snow",
+   "color": "#e9edf2",
+   "roughness": 0.9
+  }
+ ],
+ "woods": [
+  {
+   "id": "tree",
+   "kind": "pine",
+   "stem": [
+    0,
+    0
+   ],
+   "height": [
+    "=height",
+    "=height"
+   ],
+   "bark": "bark",
+   "needles": "needles",
+   "snow": "snow",
+   "snow_depth": "=snow",
+   "seed": "=seed"
+  }
+ ]
+}

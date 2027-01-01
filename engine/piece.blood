@@ -20,6 +20,7 @@ pub struct PieceFile {
     pub bind: Vec<BindDoc> = []
     pub objects: Vec<ObjectDoc> = []
     pub woods: Vec<WoodsDoc> = []
+    pub snow: Vec<SnowDoc> = []
     pub lights: Vec<LightDoc> = []
     pub air: Option<AirDoc> = .None
 }
@@ -101,6 +102,14 @@ priv fn ShapeDoc.sized(s: ShapeDoc, k: f64) -> ShapeDoc {
     }
 }
 
+/// A character twice as large has hairs twice as long and as thick, and as many of them.
+priv fn FurDoc.sized(f: FurDoc, k: f64) -> FurDoc {
+    if k == 1.0 { return f.clone() }
+    let layers: Vec<HairDoc> = []
+    for l in f.layers { layers.push(HairDoc { width_um: l.width_um * k, ..l.clone() }) }
+    FurDoc { length_mm: f.length_mm * k, per_cm2: f.per_cm2 / (k * k), curl_mm: f.curl_mm * k, flow_mm: f.flow_mm * k, lock_mm: f.lock_mm * k, layers, ..f.clone() }
+}
+
 /// Take in every piece that the scene uses. Returns where the new rows were written.
 pub fn SceneDoc.gather(mut d: SceneDoc, dir: str, mut r: Report) -> Vec<Origin> needs { std.sys.Fs } {
     let origins: Vec<Origin> = []
@@ -119,7 +128,7 @@ pub fn SceneDoc.gather(mut d: SceneDoc, dir: str, mut r: Report) -> Vec<Origin> 
         if u.at.len() > 0 { check_vec(mut r, "$at.at", u.at) }
         if u.turn.len() > 0 { check_vec(mut r, "$at.turn", u.turn) }
         check_range(mut r, "$at.scale", u.scale, 0.001, 1000.0)
-        let .Some(p) = u.open(dir, at, mut r) else { continue }
+        let .Some(p) = u.open(dir, at, d.render.bounces, mut r) else { continue }
         u.check(p, at, mut r)
         if p.air.is_some() {
             if air is .Some(j) { r.error("two_airs", "$at.file", "${uses[j].id} already brings its own air, and there is one sky") }
@@ -134,12 +143,13 @@ pub fn SceneDoc.gather(mut d: SceneDoc, dir: str, mut r: Report) -> Vec<Origin> 
 }
 
 /// Read a piece, and note a number that tells its files from any others.
-priv fn UseDoc.open(u: UseDoc, dir: str, at: str, mut r: Report) -> Option<PieceFile> needs { std.sys.Fs } {
+priv fn UseDoc.open(u: UseDoc, dir: str, at: str, bounces: Option<u64>, mut r: Report) -> Option<PieceFile> needs { std.sys.Fs } {
     let path = beside(dir, u.file)
     let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => { r.error("io", "$at.file", "$path: $kind"); return .None } }
     let text = try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => { r.error("json", "$at.file", "$path is not UTF-8"); return .None } }
-    let p = try { std.json.decode<PieceFile>(text)? } catch {
-        bad => { r.error("json", "$at.file: ${bad.path() ?? ""}", bad.format_in(text)); return .None }
+    let .Some(recipe) = fill_recipe(text, u.set, at, mut r) else { return .None }
+    let p = try { std.json.decode<PieceFile>(recipe.text)? } catch {
+        bad => { r.error("json", "$at.file: ${bad.path() ?? ""}", bad.format_in(recipe.text)); return .None }
     }
     if p.format != PIECE_FORMAT { r.error("format", "$at.file: format", "expected $PIECE_FORMAT, found ${p.format}") }
     // A file that is not there is named when the scene is loaded.
@@ -154,6 +164,10 @@ priv fn UseDoc.open(u: UseDoc, dir: str, at: str, mut r: Report) -> Option<Piece
         bytes.push_u64_le(data.len())
         for b in digest_of(data) { bytes.push(b) }
     }
+    // Another choice is another thing, however the scene wrote it: what counts is what was filled in.
+    if recipe.chooses { for b in digest_of(std.bytes.of_str(recipe.text)) { bytes.push(b) } }
+    if recipe.bounces is .Some(need) && bounces is .Some(n) && n < need { r.warn("few_bounces", "render.bounces", "$path needs $need bounces to look right, the scene gives $n; leave bounces out or raise it") }
+    r.note("${u.id}.version", recipe.version.to_f64())
     let mark = 0u64
     for b in digest_of(bytes)[0..6] { mark = mark * 256 + b.to_u64() }
     r.note("${u.id}.fingerprint", mark.to_f64())
@@ -187,6 +201,7 @@ priv fn UseDoc.check(u: UseDoc, p: PieceFile, at: str, mut r: Report) {
     u.check_places(p, at, mut r)
     let moved = u.turn.len() > 0 || u.scale != 1.0
     if moved && p.woods.len() > 0 { r.error("stays_put", at, "a wood can be moved with at, but neither turned nor sized") }
+    if moved && p.snow.len() > 0 { r.error("stays_put", at, "snow can be moved with at, but neither turned nor sized") }
     if u.turn.len() == 0 { return }
     for m in p.moves { for k in m.keys {
         if k.on.len() > 0 || k.turn.len() + k.at.len() == 0 { continue }
@@ -219,7 +234,7 @@ priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut 
     for i in 0..p.materials.len() {
         origins.push(Origin { row: "materials[${d.materials.len()}]", from: "$file: materials[$i]" })
         let m = p.materials[i]
-        d.materials.push(MaterialDoc { id: "${u.id}/${m.id}", image: u.picture(m.image), image_surface: u.picture(m.image_surface), ..m.clone() })
+        d.materials.push(MaterialDoc { id: "${u.id}/${m.id}", image: u.picture(m.image), image_surface: u.picture(m.image_surface), fur: if m.fur is .Some(c) { .Some(c.sized(u.scale)) } else { .None }, ..m.clone() })
     }
     for i in 0..p.models.len() {
         let m = p.models[i]
@@ -269,7 +284,14 @@ priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut 
         origins.push(Origin { row: "woods[${d.woods.len()}]", from: "$file: woods[$i]" })
         let area: Vec<Vec<f64>> = []
         for c in w.area { area.push(if c.len() == 2 { [c[0] + f.at[0], c[1] + f.at[2]] } else { c.clone() }) }
-        d.woods.push(WoodsDoc { id: p.named(u.id, w.id), area, y: w.y + f.at[1], bark: u.look(w.bark), needles: u.look(w.needles), snow: u.look(w.snow), ..w.clone() })
+        let stem: Vec<f64> = if w.stem.len() == 2 { [w.stem[0] + f.at[0], w.stem[1] + f.at[2]] } else { w.stem.clone() }
+        d.woods.push(WoodsDoc { id: p.named(u.id, w.id), area, stem, y: w.y + f.at[1], bark: u.look(w.bark), needles: u.look(w.needles), snow: u.look(w.snow), ..w.clone() })
+    }
+    for i in 0..p.snow.len() {
+        let s = p.snow[i]
+        origins.push(Origin { row: "snow[${d.snow.len()}]", from: "$file: snow[$i]" })
+        let mid: Vec<f64> = if s.at.len() == 0 { [f.at[0], f.at[2]] } else if s.at.len() == 2 { [s.at[0] + f.at[0], s.at[1] + f.at[2]] } else { s.at.clone() }
+        d.snow.push(SnowDoc { id: p.named(u.id, s.id), material: u.look(s.material), y: s.y + f.at[1], at: mid, ..s.clone() })
     }
     for i in 0..p.lights.len() {
         let l = p.lights[i]

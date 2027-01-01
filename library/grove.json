@@ -1,0 +1,153 @@
+{
+ "format": "blood.piece/1",
+ "name": "grove",
+ "version": 1,
+ "about": "Зимовий гай: сосни, голі деревця й кущі на прямокутній ділянці, середина в at",
+ "params": {
+  "width": {
+   "default": 60,
+   "min": 8,
+   "max": 200,
+   "about": "ширина по X, м"
+  },
+  "depth": {
+   "default": 40,
+   "min": 8,
+   "max": 200,
+   "about": "глибина по Z, м"
+  },
+  "snow": {
+   "default": 0.6,
+   "min": 0,
+   "max": 1,
+   "about": "скільки снігу на гілках"
+  },
+  "seed": {
+   "default": 4,
+   "min": 0,
+   "max": 100000,
+   "about": "інше число — інший гай"
+  }
+ },
+ "materials": [
+  {
+   "id": "bark",
+   "recipe": "timber_weathered",
+   "color": "#574538",
+   "contrast": 0.5,
+   "roughness": 0.95
+  },
+  {
+   "id": "twigs",
+   "color": "#4b3f38",
+   "roughness": 0.9
+  },
+  {
+   "id": "needles",
+   "color": "#3f4d38",
+   "roughness": 0.7,
+   "translucency": 0.15
+  },
+  {
+   "id": "snow",
+   "color": "#e9edf2",
+   "roughness": 0.9
+  }
+ ],
+ "woods": [
+  {
+   "id": "pines",
+   "kind": "pine",
+   "area": [
+    [
+     "=-width / 2",
+     "=-depth / 2"
+    ],
+    [
+     "=width / 2",
+     "=-depth / 2"
+    ],
+    [
+     "=width / 2",
+     "=depth / 2"
+    ],
+    [
+     "=-width / 2",
+     "=depth / 2"
+    ]
+   ],
+   "spacing": 4.2,
+   "height": [
+    10,
+    16
+   ],
+   "bark": "bark",
+   "needles": "needles",
+   "snow": "snow",
+   "snow_depth": "=snow",
+   "seed": "=seed"
+  },
+  {
+   "id": "young",
+   "kind": "bare",
+   "area": [
+    [
+     "=-width / 2",
+     "=-depth / 2"
+    ],
+    [
+     "=width / 2",
+     "=-depth / 2"
+    ],
+    [
+     "=width / 2",
+     "=depth / 2"
+    ],
+    [
+     "=-width / 2",
+     "=depth / 2"
+    ]
+   ],
+   "spacing": 3.4,
+   "height": [
+    3,
+    7
+   ],
+   "bark": "twigs",
+   "snow": "snow",
+   "snow_depth": "=snow",
+   "seed": "=seed + 5"
+  },
+  {
+   "id": "brush",
+   "kind": "bush",
+   "area": [
+    [
+     "=-width / 2",
+     "=-depth / 2"
+    ],
+    [
+     "=width / 2",
+     "=-depth / 2"
+    ],
+    [
+     "=width / 2",
+     "=depth / 2"
+    ],
+    [
+     "=-width / 2",
+     "=depth / 2"
+    ]
+   ],
+   "spacing": 2.2,
+   "height": [
+    0.6,
+    1.8
+   ],
+   "bark": "twigs",
+   "snow": "snow",
+   "snow_depth": "=snow",
+   "seed": "=seed + 9"
+  }
+ ]
+}
