@@ -1,0 +1,98 @@
+namespace rebind
+
+// Positive local axis scales on rest-space offsets. No joint named in
+// this optional list is required to stretch just because its pivot moves.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Scale {
+    pub joint:u64
+    pub xyz:articulation.V
+}
+
+@derive(Copy)
+struct Frame {
+    old:articulation.V
+    pivot:articulation.V
+    size:articulation.V
+}
+
+fn error(code:str,at:str,message:str) -> action.Problem {
+    action.Problem{code:code.clone(),at:at.clone(),message:message.clone()}
+}
+
+fn mapping(m:rigglb.Model,bones:[action.Bone],scales:[Scale]) -> Vec<Frame> fails {action.Problem} {
+    if m.parents.len()!=bones.len() || m.shapes.len()!=0 || m.apart.len()!=0 {
+        fail error("skin","input","use one weighted mesh hierarchy without morph targets or rigid parts")
+    }
+    let frames:Vec<Frame>=[]
+    let set=Vec.filled(bones.len(),false)
+    for i in 0u64..bones.len() {
+        if m.parents[i]!=bones[i].parent || m.names[i]!=bones[i].name {
+            fail error("layout","bones[$i]","match joint order, names and parents")
+        }
+        for j in 0u64..3u64 {
+            for k in 0u64..3u64 {
+                let x=if j==k {1.0f32} else {0.0f32}
+                if m.bind[12*i+4*j+k]!=x {
+                    fail error("axes","bind[$i]","use parallel rest axes and unit scale")
+                }
+            }
+        }
+        let from=articulation.v(-m.bind[12*i+3].to_f64(),-m.bind[12*i+7].to_f64(),-m.bind[12*i+11].to_f64())
+        let target=bones[i].pivot
+        let to=articulation.v(target.x.to_f32().to_f64(),target.y.to_f32().to_f64(),target.z.to_f32().to_f64())
+        frames.push(Frame{old:from,pivot:to,size:articulation.v(1.0,1.0,1.0)})
+    }
+    for a in scales {
+        let j=a.joint
+        if j>=frames.len() || set[j] {fail error("joint","scales[$j]","select an existing joint only once")}
+        for x in [a.xyz.x,a.xyz.y,a.xyz.z] {
+            if !(x.to_f32()>0.0f32 && std.f32.is_finite(x.to_f32())) {
+                fail error("scale","scales[$j]","use three positive finite scale factors")
+            }
+        }
+        set[j]=true
+        frames[j].size=a.xyz
+    }
+    frames
+}
+
+fn point(v:[f32],i:u64) -> articulation.V {
+    articulation.v(v[i].to_f64(),v[i+1].to_f64(),v[i+2].to_f64())
+}
+
+fn apply(v:[f32],i:u64,frames:[Frame]) -> articulation.V {
+    let p=point(v,i)
+    let offset=articulation.V{}
+    let total=0.0
+    for k in 0u64..4u64 {
+        let w=v[i+6+k].to_f64()
+        if w==0.0 {continue}
+        let f=frames[v[i+10+k].to_u64()]
+        let stretch=p.sub(f.old).prod(f.size.sub(articulation.v(1.0,1.0,1.0)))
+        offset=offset.add(f.pivot.sub(f.old).add(stretch).mul(w))
+        total+=w
+    }
+    p.add(offset.mul(1.0/total))
+}
+
+// Transport the original shading detail by the shortest rotation from
+// the old area normal to the new one. A rigid translation leaves it alone.
+fn carry(n:articulation.V,a:articulation.V,b:articulation.V,i:u64) -> articulation.V fails {action.Problem} {
+    let x=a.len()
+    let y=b.len()
+    if x==0.0 {return n}
+    if !(y>0.0 && std.f64.is_finite(y)) {
+        fail error("collapse","vertex[$i]","reduce the change near this vertex")
+    }
+    let before=a.mul(1.0/x)
+    let after=b.mul(1.0/y)
+    let k=before.cross(after)
+    let h=1.0+before.dot(after)
+    if h<0.00000001 {fail error("flip","vertex[$i]","avoid opposite normals at a rest vertex")}
+    let cross=k.cross(n)
+    if std.f64.abs(n.dot(n)-1.0)>0.00001 {
+        fail error("normal","vertex[$i]","supply a unit normal")
+    }
+    n.add(cross).add(k.cross(cross).mul(1.0/h)).norm()
+}
