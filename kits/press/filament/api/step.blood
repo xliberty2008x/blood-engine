@@ -44,7 +44,10 @@ fn constrain(root:[f32], start:[f32;3], desired:[f32;3], link:[f32], j:u64, firs
     if !std.f32.is_finite(h) { fail error(-5,j,"зменш відстань до площини") }
     let band=if first {link[6]} else {0.0f32}
     let floor=pile.pile_contact(std.f32.clamp(rise,-1.0f32,1.0f32),h,span,root[7],band)
-    let fixed=unit(canopy.canopy_contact(d,n,std.num.max(link[5],floor[0])),j)?
+    let limit=std.num.max(link[5],floor[0])
+    // Лише явно задана межа 1 фіксує напрямок. У вільної ланки
+    // pile може повернути виміряний нахил, округлений до 1.
+    let fixed=if link[5]==1.0 { n.clone() } else { unit(canopy.canopy_contact(d,n,limit),j)? }
     let q=[0.0f32;3]
     for k in 0u64..3 {
         q[k]=(start[k].to_f64()+span.to_f64()*fixed[k].to_f64()).to_f32()

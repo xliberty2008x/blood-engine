@@ -10,26 +10,51 @@ fn couple(roots:[f32],ends:[u32],links:[f32],a:u64,b:u64,w:[f32],i:u64,
           mut points:[f32]) -> f32 fails {Problem} {
     let left=3*(ends[a].to_u64()-1)
     let right=3*(ends[b].to_u64()-1)
-    let d=separation(points,left,right)
-    let fallback=separation(roots,14*a,14*b)
-    let distance=norm(d)
+    let axis=[0.0f64;3]
+    let square=0.0f64
+    for k in 0u64..3 {
+        axis[k]=points[left+k].to_f64()-points[right+k].to_f64()
+        square+=axis[k]*axis[k]
+    }
+    let distance=std.f64.sqrt(square)
+    if !std.f32.is_finite(distance.to_f32()) { fail error(-5,i,"зменш відстань між кінцями") }
+    // Місток може стиснути ненульову пару до нуля після округлення.
+    // Спершу зберігаємо напрямок кінців. Корені задають його лише за початкового збігу.
+    let fallback=if distance>0.0 { separation(points,left,right) } else { separation(roots,14*a,14*b) }
+    for x in fallback {
+        if !std.f32.is_finite(x) { fail error(-5,i,"зменш відстань між коренями") }
+    }
     let row=[distance.to_f32(),w[0],w[1],w[2],w[3]]
     let pull=[0.0f32]
     try { capillary.bridge_pull(row,mut pull)? } catch { e => fail error(-4,i,e.message) }
-    let delta=[0.0f32;3]
-    if distance>0.0 {
-        for k in 0u64..3 {
-            delta[k]=(-0.5*pull[0].to_f64()*d[k].to_f64()/distance).to_f32()
-            d[k]+=2.0f32*delta[k]
-        }
-    }
-    let pair=[d[0],d[1],d[2],fallback[0],fallback[1],fallback[2],w[4],w[5],w[2]]
+    // Вісь X локальної системи спрямована від B до A.
+    // Ізотропний контакт у ній дає скалярну поправку без обертання.
+    let after=std.num.max(0.0f64,distance-pull[0].to_f64())
+    let anchor=if norm(fallback)>0.0 {1.0f32} else {0.0f32}
+    let pair=[after.to_f32(),0.0,0.0,anchor,0.0,0.0,w[4],w[5],w[2]]
     let drag=[0.0f32;3]
     if tuft.contact(pair,mut drag)!=1 { fail error(-4,i,"перевір зазор і напрямок розділення") }
-    for k in 0u64..3 { delta[k]+=drag[k] }
-    if norm(delta)==0.0 { return distance.to_f32() }
-    let first=shift_tip(roots,ends,links,a,points,delta,1.0f32)?
-    let second=shift_tip(roots,ends,links,b,points,delta,-1.0f32)?
+    let goal=w[4].to_f64()
+    let target=std.f64.clamp(after+2.0*drag[0].to_f64(),std.num.min(after,goal),std.num.max(after,goal))
+    if target==distance { return distance.to_f32() }
+    let scale=distance
+    if distance==0.0 {
+        scale=norm(fallback)
+        for k in 0u64..3 { axis[k]=fallback[k].to_f64() }
+    }
+    // При великому зближенні спершу переходимо до середини,
+    // потім додаємо малий залишок. Округлюємо після нормування.
+    let delta=[0.0f64;6]
+    for k in 0u64..3 {
+        if target<0.5*distance {
+            delta[k]= -0.5*axis[k]
+            delta[k+3]=0.5*target*(axis[k]/scale)
+        } else {
+            delta[k]=0.5*(target-distance)*(axis[k]/scale)
+        }
+    }
+    let first=shift_tip(roots,ends,links,a,points,delta,1.0f64)?
+    let second=shift_tip(roots,ends,links,b,points,delta,-1.0f64)?
     write3(mut points,left,first)
     write3(mut points,right,second)
     let actual=pair_gap(first,second,i)?
@@ -46,9 +71,12 @@ fn couple(roots:[f32],ends:[u32],links:[f32],a:u64,b:u64,w:[f32],i:u64,
         for j in 0u64..24 {
             let step=if pass==0 {high} else {0.5f32*start+0.5f32*high}
             if step<=start { break }
-            for k in 0u64..3 { delta[k]=step*dir[k] }
-            let p=shift_tip(roots,ends,links,a,points,delta,1.0f32)?
-            let q=shift_tip(roots,ends,links,b,points,delta,-1.0f32)?
+            for k in 0u64..3 {
+                delta[k]=step.to_f64()*dir[k].to_f64()
+                delta[k+3]=0.0
+            }
+            let p=shift_tip(roots,ends,links,a,points,delta,1.0f64)?
+            let q=shift_tip(roots,ends,links,b,points,delta,-1.0f64)?
             let gap=pair_gap(p,q,i)?
             if gap>=w[4] {
                 found=true
@@ -79,13 +107,21 @@ fn pair_gap(a:[f32;3],b:[f32;3],i:u64) -> f32 fails {Problem} {
     result
 }
 
-fn shift_tip(roots:[f32],ends:[u32],links:[f32],id:u64,points:[f32],delta:[f32;3],sign:f32) -> [f32;3] fails {Problem} {
+fn shift_tip(roots:[f32],ends:[u32],links:[f32],id:u64,points:[f32],delta:[f64;6],sign:f64) -> [f32;3] fails {Problem} {
     let first=if id==0 {0u64} else {ends[id-1].to_u64()}
     let last=ends[id].to_u64()-1
     let root=roots[14*id..14*id+14]
     let start=if first==last {read3(root,0)} else {read3(points,3*(last-1))}
-    let v=read3(points,3*last)
-    for k in 0u64..3 { v[k]=(v[k]-start[k])+sign*delta[k] }
-    if norm(v)==0.0 { return read3(points,3*last) }
+    let raw=[0.0f64;3]
+    let squared=0.0f64
+    for k in 0u64..3 {
+        let offset=points[3*last+k].to_f64()-start[k].to_f64()
+        raw[k]=(offset+sign*delta[k])+sign*delta[k+3]
+        squared+=raw[k]*raw[k]
+    }
+    if squared==0.0 { return read3(points,3*last) }
+    let scale=std.f64.sqrt(squared)
+    let v=[0.0f32;3]
+    for k in 0u64..3 { v[k]=(raw[k]/scale).to_f32() }
     constrain(root,start,v,links[7*last..7*last+7],last,false)?
 }
