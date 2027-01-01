@@ -49,6 +49,11 @@ static void present(NSWindow *window, WGPUSurface surface, WGPUDevice device, WG
             WGPUSurfaceTexture current = WGPU_SURFACE_TEXTURE_INIT;
             wgpuSurfaceGetCurrentTexture(surface, &current);
             if (current.status == WGPUSurfaceGetCurrentTextureStatus_Timeout) continue;
+            // Not on the screen yet, or behind other windows. There is nothing to draw for.
+            if ((int)current.status == (int)WGPUSurfaceGetCurrentTextureStatus_Occluded) {
+                [NSThread sleepForTimeInterval:0.05];
+                continue;
+            }
             if (current.status == WGPUSurfaceGetCurrentTextureStatus_Outdated) {
                 wgpuSurfaceConfigure(surface, &config);
                 continue;
