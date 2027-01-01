@@ -154,7 +154,7 @@ Dep { name: "balls", source: .Git { url: "https://github.com/xliberty2008x/blood
 
 **Увесь рушій** із командами `scripts/blood-engine` чи `live/run.sh`: підмодуль Git на потрібному коміті.
 
-Запис для пакета взято з довідки Blood 0.0.23, у грі його ще не пробували. Не спрацює — напиши в [черзі](https://github.com/xliberty2008x/blood-engine/issues/2).
+Запис для пакета взято з довідки Blood, у грі його ще не пробували. Не спрацює — напиши в [черзі](https://github.com/xliberty2008x/blood-engine/issues/2).
 
 ## Прогалина: коли рушію чогось бракує
 

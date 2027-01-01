@@ -11,9 +11,7 @@ case "$out" in -*) out="./$out";; esac
 cd -- "$out"
 mkdir meshframe example
 cp "$source_dir"/*.blood meshframe/
-cat > workspace.blood <<'DOC'
-Workspace { toolchain: "0.0.23", members: ["meshframe","example"] }
-DOC
+echo 'Workspace { members: ["meshframe","example"] }' > workspace.blood
 cat > example/package.blood <<'DOC'
 Package {
     name: "example"

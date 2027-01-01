@@ -28,6 +28,6 @@ assert pcmcurve.levels(s,1,1,11,when,1,3,0.0,1.0,mut y) == 1
 
 ## Перевірка
 
-У теці пакета з Blood 0.0.23 виконай `blood check`, потім `blood test`. Для C є `blood build pcmcurve --emit staticlib --rt-prefix pcmcurve --emit-header ../pcmcurve.h -o ../libpcmcurve.a`.
+У теці пакета з Blood виконай `blood check`, потім `blood test`. Для C є `blood build pcmcurve --emit staticlib --rt-prefix pcmcurve --emit-header ../pcmcurve.h -o ../libpcmcurve.a`.
 
 Тест малих вікон перебирає 4 мітки, 7 подій, 15 вікон і 7 запитів. Окремий розрахунок перелічує кожний відлік за його часом на сцені. Інші тести охоплюють протифазу, повторний пошук, краї u64, тишу й відмову на останній позиції.

@@ -23,7 +23,7 @@ assert delta[0]==0.0 && delta[1]==0.0525f32 && delta[2]==0.03125f32
 
 ## Перевірка
 
-З кореня репозиторію з Blood 0.0.23 та Python 3 запустіть
+З кореня репозиторію з Blood та Python 3 запустіть
 
 ```sh
 scripts/test.sh labial

@@ -1,6 +1,6 @@
 # Геометрія і колір
 
-Самостійний пакет Blood 0.0.23 для [#39](https://github.com/xliberty2008x/blood-engine/issues/39).
+Самостійний пакет Blood для [#39](https://github.com/xliberty2008x/blood-engine/issues/39).
 Немає залежностей, годинника чи генератора випадкових чисел. У теці `core/` виконайте
 
 ```sh

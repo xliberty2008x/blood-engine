@@ -1,6 +1,6 @@
 # Кадр WebGPU у файл або вікно
 
-З теки `live/` з [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) у PATH виконайте
+З теки `live/` з [Blood](https://github.com/anomalyco/blood) у PATH виконайте
 
 ```sh
 blood check

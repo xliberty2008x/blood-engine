@@ -1,6 +1,6 @@
 # Спрощення трикутної сітки
 
-Самостійний пакет Blood 0.0.23 для [#44](https://github.com/xliberty2008x/blood-engine/issues/44) за умовами [#38](https://github.com/xliberty2008x/blood-engine/issues/38). У цій теці виконайте `blood check` і `blood test`. Зовнішніх залежностей немає.
+Самостійний пакет Blood для [#44](https://github.com/xliberty2008x/blood-engine/issues/44) за умовами [#38](https://github.com/xliberty2008x/blood-engine/issues/38). У цій теці виконайте `blood check` і `blood test`. Зовнішніх залежностей немає.
 
 ## Один рівень деталізації
 

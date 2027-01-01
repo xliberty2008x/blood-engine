@@ -64,7 +64,7 @@ int32_t drive_step(const float *input, size_t n, float dt, float *output, size_t
 
 ## Перевірка
 
-З теки `drive/` на Blood 0.0.23 виконайте
+З теки `drive/` на Blood виконайте
 
 ```sh
 blood check

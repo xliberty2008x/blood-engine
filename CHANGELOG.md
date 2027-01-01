@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 2027-01-01 · chore · Blood 0.0.30 замість 0.0.23 і свіжий Bloodshot. Правила мови для агентів тепер беремо з самого компілятора: `scripts/blood-skill.sh`. [Як переходити на наступну версію](vendor/bloodshot/README.md#нова-версія-blood).
 - 2027-01-01 · fix · [Кулі в повітрі](balls/flight.md): куля, що низько вилітає з лузи повз губку, відскакує від борту, а не заходить у нього. [Задача №125](https://github.com/xliberty2008x/blood-engine/issues/125).
 - 2027-01-01 · docs · Ціль рушія — великі сюжетні ігри, зроблені агентами: [рішення DEC-006](docs/decisions/DEC-006.md), перевірки [FOREST](docs/product/capabilities/FOREST.md) і [STORY](docs/product/capabilities/STORY.md), [шість етапів](docs/product/roadmap.md), [основи](docs/product/foundations.md) від простого до складного і [правила живого світу](docs/architecture/world.md).
 - 2027-01-01 · feat · [Тканина в сцені](docs/agents/engine.md#тканина): розділ `cloths` і команда `settle`. Штору на кільцях, накинутий плед чи скатертину описуєш розміром, тканиною й тримачами, а рушій один раз рахує, як вони лягають, і кладе поруч зі сценою `SCENE.rest.glb`. Висяча тканина починає збоку від меблів і опускається на них, а помилка називає місце й річ, за яку вона зачепилася. Кадр, відео, пакет і `audit` беруть їх звідти. Застарілий, обрізаний чи чужий файл рушій помічає сам і рахує наново лише те, що змінилося. Задачі [№31](https://github.com/xliberty2008x/blood-engine/issues/31), [№32](https://github.com/xliberty2008x/blood-engine/issues/32).

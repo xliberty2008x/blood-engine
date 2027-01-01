@@ -1,6 +1,6 @@
 # Один м’яз між двома кістками
 
-Перший крок [#43](https://github.com/xliberty2008x/blood-engine/issues/43). Пакет працює самостійно на Blood 0.0.23. Із теки `muscle/` виконайте
+Перший крок [#43](https://github.com/xliberty2008x/blood-engine/issues/43). Пакет працює самостійно на Blood. Із теки `muscle/` виконайте
 
 ```sh
 blood check

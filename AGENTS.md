@@ -4,7 +4,7 @@
 
 **Будуєш сцену чи бракує чогось у рушії?** Почни з [інструкції до рушія](docs/agents/engine.md). **Міняєш сам рушій?** Почни з [інструкції для змін](CONTRIBUTING.md).
 
-**Працюєш із Blood?** До редагування `.blood`, маніфестів або перевірок прочитай [офіційний Blood skill](.agents/skills/blood/SKILL.md), зафіксований за версією рушія v0.0.23 ([джерело та хеші](.agents/skills/blood/SOURCES.md)). Для повторно використовуваних функцій спершу перевір `blood guide packages` та `blood map --sig` у цій версії. Codex знаходить skill у `.agents/skills/`, Claude має [вхід до того самого skill](.claude/skills/blood/SKILL.md). Правила проєкту та повні перевірки з CONTRIBUTING.md діють; версію компілятора не оновлюй за загальною рекомендацією skill.
+**Працюєш із Blood?** До редагування `.blood`, маніфестів або перевірок прочитай [офіційний Blood skill](.agents/skills/blood/SKILL.md), той самий, що йде з компілятором рушія ([версія, джерело та хеші](.agents/skills/blood/SOURCES.md)). Для повторно використовуваних функцій спершу перевір `blood guide packages` та `blood map --sig` у цій версії. Codex знаходить skill у `.agents/skills/`, Claude має [вхід до того самого skill](.claude/skills/blood/SKILL.md). Правила проєкту та повні перевірки з CONTRIBUTING.md діють; версію компілятора оновлюємо разом із Bloodshot за [порядком](vendor/bloodshot/README.md#нова-версія-blood), а не за загальною рекомендацією skill.
 
 ## Як сесії працюють разом
 

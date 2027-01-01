@@ -159,7 +159,7 @@ pub fn encode(node: str, mesh: str, s: Skeleton, surfaces: [Surface], c: Clip) -
     }
     let info = f.skeleton(node,s,c)
     let json: Vec<u8> = []
-    json.push_str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Blood Engine | Blood 0.0.23\"},\"scene\":0,$info,")
+    json.push_str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Blood Engine\"},\"scene\":0,$info,")
     json.push_str("\"meshes\":[{\"name\":${std.json.encode(mesh)},\"primitives\":[${std.text.join(primitives,",")}]}],")
     json.push_str("\"materials\":[${std.text.join(materials,",")}],\"accessors\":[${std.text.join(f.accessors,",")}],")
     json.push_str("\"bufferViews\":[${std.text.join(f.views,",")}],\"buffers\":[{\"byteLength\":${f.bin.len()}}]}")
