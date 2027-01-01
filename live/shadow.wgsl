@@ -94,12 +94,21 @@ fn outline(t: Outline, a: vec2f, b: vec2f, x: vec2f, z: vec2f) -> Outline {
   return Outline(t.area + mean * (z1 - z0), min(t.low, min(p, q)), max(t.high, max(p, q)));
 }
 
+// How far an end reaches over each of the four planes through the point and the sides of the strip.
+fn over(end: vec4f, h: f32, x: vec2f, z: vec2f) -> vec4f {
+  return vec4f(end.x * h - x.x * end.y, x.y * end.y - end.x * h, end.z * h - z.x * end.y, z.y * end.y - end.z * h)
+    / sqrt(h * h + vec4f(x * x, z * z)) + end.w;
+}
+
 const ARC = 8; // corners on each round end
 
 // A thin rod with round ends, each given as its centre from the point and its radius. Its outline is an arc of
 // either end and two straight sides that touch both. Near its prolongation one end hides the other.
 // x holds the two ends of the strip.
 fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, x: vec2f) -> Cut {
+  let strip_z = vec2f(z - 0.5 * width, z + 0.5 * width);
+  // Wholly beyond one of those planes there is no shadow on the strip.
+  if (any(max(over(one, h, x, strip_z), over(two, h, x, strip_z)) <= vec4f(0.0))) { return CLEAR; }
   // What is above the lamp gives no shadow.
   let high = 0.999 * h;
   if (min(one.y, two.y) >= high) { return CLEAR; }
@@ -113,7 +122,6 @@ fn rod_cut(one: vec4f, two: vec4f, h: f32, z: f32, width: f32, x: vec2f) -> Cut 
   if (far < 1e-6) { n = normalize(cross(axis, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), abs(axis.x) > 0.7))); }
 
   let low = 1e-3; // of the horizon
-  let strip_z = vec2f(z - 0.5 * width, z + 0.5 * width);
   var t = Outline(0.0, 1e9, -1e9);
   var begun = false;
   var first = vec2f(0.0);
