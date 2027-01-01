@@ -19,6 +19,7 @@
 - 2026-12-31 · feat · [Дуга в куті щілини та частка відбитого світла під рухомим краєм](glint/README.md). [№171](https://github.com/xliberty2008x/blood-engine/issues/171).
 - 2026-12-31 · feat · [Короткі волокна на рухомій поверхні](vellus/README.md), спільний нахил пасом, вихід із підшерстя і покриття пікселя в Blood та Metal. Задача [#172](https://github.com/xliberty2008x/blood-engine/issues/172).
 - 2026-12-31 · feat · [Плавні профілі вздовж лінії контакту](lidarc/README.md) і [три приклади змикання](examples/lidarc/run.py). [#175](https://github.com/xliberty2008x/blood-engine/issues/175).
+- 2026-12-31 · feat · [М’яка опора](cushion/README.md) з розрахунком поверхні, нормалей під час стискання та мікрорельєфу. Задача [#176](https://github.com/xliberty2008x/blood-engine/issues/176).
 
 - 2026-12-31 · fix · Кулі, що торкаються точно, розходяться після ковзного удару за кілька подій, а не зустрічаються в ту саму мить без кінця. Задача [#18](https://github.com/xliberty2008x/blood-engine/issues/18)
 - 2026-12-31 · feat · [Зісковзування наклейки](balls/cue.md#зісковзування-наклейки): за конусом тертя куля йде вбік і слабше. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
