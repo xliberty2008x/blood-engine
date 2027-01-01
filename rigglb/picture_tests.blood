@@ -166,3 +166,18 @@ test "rigglb: a picture that is not in the file is an error" {
         assert found == "broken"
     }
 }
+
+test "rigglb: a file without its pictures says all the rest as before" {
+    let more = ",\"extensionsRequired\":[\"KHR_mesh_quantization\",\"KHR_texture_transform\",\"EXT_texture_webp\"],\"animations\":[{\"samplers\":[{\"input\":1}]}]}"
+    let text = CARDS.replace("\"alphaMode\":\"MASK\"", "\"alphaMode\":\"MASK\",\"extensions\":{\"KHR_materials_clearcoat\":{\"clearcoatFactor\":1,\"clearcoatTexture\":{\"index\":1}}}")
+    let was = glb("${text[0..text.len() - 1]}$more", [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8])
+    let file = was.clone()
+    drop_pictures(mut file)?
+    let end = 20 + word(file, 12)
+    assert file.len() == was.len() && file[0..20] == was[0..20] && file[end..file.len()] == was[end..was.len()]
+    let p = prints(file)?
+    assert prints(was)?.any && !p.any && p.list.len() == 0 && p.left.len() == 0 && p.names[1] == "card"
+    let said = std.text.from_utf8_slice(file[20..end])?
+    for word in ["\"index\"", "image/png", "wrapS", "_texture_"] { assert !said.contains(word) }
+    for word in ["\"baseColorFactor\":[1,0.5,0.25,1]", "\"alphaMode\":\"MASK\"", "\"clearcoatFactor\":1", "[\"KHR_mesh_quantization\"]", "\"samplers\":[{\"input\":1}]"] { assert said.contains(word) }
+}

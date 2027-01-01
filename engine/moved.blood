@@ -29,8 +29,7 @@ fn World.embody(mut w: World, d: SceneDoc, doc: ModelDoc, worn: Worn, actor: u64
             mesh.normals.push(bloodshot.v3(p[3], p[4], p[5]))
             let own = bloodshot.v3(m.colors[3 * v], m.colors[3 * v + 1], m.colors[3 * v + 2])
             if print is .Some((_, lay, tint)) {
-                let (x, y) = lay.at(m.uvs[2 * v].to_f64(), m.uvs[2 * v + 1].to_f64())
-                mesh.uvs.push(bloodshot.UV3D { u: x.to_f32(), v: (1.0 - y).to_f32() })
+                mesh.uvs.push(laid_uv(lay, m.uvs[2 * v], m.uvs[2 * v + 1]))
                 color.push(tinted(own, tint))
                 continue
             }

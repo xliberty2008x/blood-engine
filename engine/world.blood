@@ -364,6 +364,7 @@ priv fn open_glb(mut w: World, mut files: Vec<GlbFile>, mut bodies: Vec<Body>, d
         let data = std.sys.Fs.read(path)?
         let .Some(worn) = w.wear(data, path, at, mut r) else { return .None }
         file.worn = worn
+        if file.worn.prints.any { rigglb.drop_pictures(mut data)? }
         if rigglb.skins(data) == 0 { file.nodes = w.read_nodes(data, file.worn)? } else {
             let body = Body.new(rigglb.read(data, 0)?)?
             if body.model.apart.len() > 0 {
@@ -390,8 +391,9 @@ priv fn World.read_nodes(w: World, data: [u8], worn: Worn) -> Vec<GlbNode> fails
         for p in g.mesh_paint(item.part.mesh)? { paint.push(p.tint) }
         to_world(mut mesh, item.world)
         let print: Option<Print> = .None
-        if worn.on(w, item.node, item.primitive) is .Some((own, _, tint)) {
+        if worn.on(w, item.node, item.primitive) is .Some((own, lay, tint)) {
             print = .Some(own)
+            for uv in mut mesh.uvs { uv = laid_uv(lay, uv.u, 1.0 - uv.v) }
             if paint.len() == 0 { paint = Vec.filled(mesh.positions.len(), tint) } else { for c in mut paint { c = tinted(c, tint) } }
         }
         nodes.push(GlbNode { name: item.name.clone(), mesh, paint, print })

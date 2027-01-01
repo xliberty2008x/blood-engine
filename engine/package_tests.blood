@@ -241,7 +241,7 @@ test "engine: rounding may change a last digit, but never turn a lamp or light o
 }
 
 /// The same GLB with its description changed. Its header fits again.
-priv fn respelled(file: [u8], from: str, to: str) -> Vec<u8> fails { std.Malformed } {
+fn respelled(file: [u8], from: str, to: str) -> Vec<u8> fails { std.Malformed } {
     let size = file[12].to_u64() | (file[13].to_u64() << 8u64) | (file[14].to_u64() << 16u64)
     let json: Vec<u8> = []
     json.push_str(std.text.from_utf8_slice(file[20..20 + size])?.replace(from, to))

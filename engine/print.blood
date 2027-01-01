@@ -78,6 +78,12 @@ fn Worn.on(x: Worn, w: World, node: u64, primitive: u64) -> Option<(Print, riggl
     .None
 }
 
+/// The point of a picture under a point of the file, for a part: to the right and up.
+fn laid_uv(lay: rigglb.Lay, u: f32, v: f32) -> bloodshot.UV3D {
+    let (x, y) = lay.at(u.to_f64(), v.to_f64())
+    bloodshot.UV3D { u: x.to_f32(), v: (1.0 - y).to_f32() }
+}
+
 /// Is there a pixel through which one can see?
 priv fn rigglb.Picture.lets_through(p: rigglb.Picture, print: Print) -> bool {
     let least = match print.cover { .Whole => 0.0f32, .Cut { least } => least, .Partly => 1.0f32 }
@@ -155,7 +161,11 @@ fn World.mean(w: World, p: Part) -> bloodshot.V3 {
             let u = a.u.to_f64() * (1.0 - s - q) + b.u.to_f64() * s + c.u.to_f64() * q
             let v = a.v.to_f64() * (1.0 - s - q) + b.v.to_f64() * s + c.v.to_f64() * q
             let light = pic.at(table, print.across, print.down, u, 1.0 - v)
-            let share = area / n.to_f64() * (if print.cover is .Whole { 1.0 } else { light[3].to_f64() })
+            let share = area / n.to_f64() * match print.cover {
+                .Whole => 1.0
+                .Cut { least } => if light[3] * print.strength < least { 0.0 } else { 1.0 }
+                .Partly => light[3].to_f64()
+            }
             for i in 0u64..3 { sum[i] += share * light[i].to_f64() }
             weight += share
         }
@@ -267,13 +277,12 @@ fn Press.pull(mut x: Press, w: World, p: Part, print: Print, mut g: bloodshot.Ge
     let pic = w.pictures[print.picture]
     let look = w.looks[p.look]
     let doubled = look.translucency > 0.0 && p.two_sided()
+    // Without relief a picture needs one map for all paints, unless a white paint on a white picture is too bright.
+    let most = bloodshot.v3(0.0, 0.0, 0.0)
+    for c in p.color { most = most.max(c) }
+    let own = look.px > 0 || doubled || std.num.max(most.x, std.num.max(most.y, most.z)) > WHITEST
     let white = bloodshot.v3(1.0, 1.0, 1.0)
-    let holds = white
-    if look.px > 0 || doubled {
-        holds = bloodshot.v3(0.0, 0.0, 0.0)
-        for c in p.color { holds = holds.max(c) }
-        holds = holds.min(white)
-    }
+    let holds = if own { most.min(white) } else { white }
     let share = if doubled { side_share(tinted(mean_paint(p.color), w.mean(p)), look.translucency) } else { look.translucency }
     let size = if look.px > 0 { p.spread() } else { [1.0f64, 1.0] }
     let past = p.goes_past()
@@ -286,7 +295,7 @@ fn Press.pull(mut x: Press, w: World, p: Part, print: Print, mut g: bloodshot.Ge
         holds: [holds.x.to_bits(), holds.y.to_bits(), holds.z.to_bits()], share: share.to_bits()
     }
     for i in 0..x.made.len() { if x.made[i].0 == key { return i } }
-    let light = toned(holds, if doubled { look.translucency } else { 0.0 })
+    let light = toned(holds, if own { WHITEST } else { 1.0 }, if doubled { look.translucency } else { 0.0 })
     let m = if look.px > 0 {
         let texels = look.under(pic, light, a, b)
         look.bound(g.bake_pbr16(texels, (a.px * a.cells).to_u32(), (b.px * b.cells).to_u32(), (size[0] * a.cells.to_f64()).to_f32(), (size[1] * b.cells.to_f64()).to_f32())?)
@@ -325,14 +334,14 @@ priv fn beyond(m: bloodshot.Map3D, a: Side, b: Side) -> bloodshot.Map3D { bloods
 priv fn wrapped(w: rigglb.Wrap) -> bloodshot.Wrap3D { match w { .Repeat => .Repeat, .Clamp => .Clamp, .Mirror => .Mirror } }
 priv fn wrap_number(w: rigglb.Wrap) -> u64 { match w { .Repeat => 0u64, .Clamp => 1u64, .Mirror => 2u64 } }
 
-/// The light of each byte of a picture, 256 numbers for each channel, once the paint `holds` is on it. With a
-/// `share` it is the light of one side of a sheet that has two.
-priv fn toned(holds: bloodshot.V3, share: f32) -> Vec<f32> {
+/// The light of each byte of a picture, 256 numbers for each channel, once the paint `holds` is on it, `most` at
+/// most. With a `share` it is the light of one side of a sheet that has two.
+priv fn toned(holds: bloodshot.V3, most: f32, share: f32) -> Vec<f32> {
     let table = rigglb.srgb_light()
     let out: Vec<f32> = Vec.with_capacity(768)
     for h in [holds.x, holds.y, holds.z] {
         for x in table {
-            let c = std.num.min(x * h, WHITEST)
+            let c = std.num.min(x * h, most)
             out.push(if share > 0.0 { let (back, through) = halves(c, share); back + through } else { c })
         }
     }

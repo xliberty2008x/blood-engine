@@ -68,9 +68,11 @@ pub fn Picture.at(p: Picture, table: [f32], across: Wrap, down: Wrap, u: f64, v:
         let share = (if k % 2 == 0 { 1.0 - s } else { s }) * (if k < 2 { 1.0 - t } else { t })
         if share == 0.0 { continue }
         let at = 4 * (down.pixel(j.to_i64() + (k / 2).to_i64(), p.high) * p.wide + across.pixel(i.to_i64() + (k % 2).to_i64(), p.wide))
-        for c in 0u64..3 { out[c] += share * table[p.rgba[at + c].to_u64()] }
-        out[3] += share * p.rgba[at + 3].to_f32() / 255.0
+        let cover = share * p.rgba[at + 3].to_f32() / 255.0
+        for c in 0u64..3 { out[c] += cover * table[p.rgba[at + c].to_u64()] }
+        out[3] += cover
     }
+    if out[3] > 0.0 { for c in 0u64..3 { out[c] /= out[3] } }
     out
 }
 

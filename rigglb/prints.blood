@@ -49,6 +49,8 @@ pub struct Prints {
     pub files: Vec<PictureFile> = []
     pub list: Vec<Print> = []
     pub left: Vec<Unprinted> = []
+    /// Does the file say anything about pictures?
+    pub any: bool = false
     /// What each node of the file is called, or `nodes[3]` where it has no name.
     pub names: Vec<str> = []
 }
@@ -100,7 +102,7 @@ pub fn prints(glb: [u8]) -> Prints fails { Problem } {
     let doc = try { std.json.decode_bytes<PrintDocument>(glb[20..end])? } catch {
         std.json.Bad { at, .. } => fail issue("json", "JSON", "byte $at is not what glTF has there")
     }
-    let out = Prints {}
+    let out = Prints { any: doc.images.len() + doc.textures.len() > 0 }
     // The place in `files` of every image that somebody uses.
     let known: Map<u64, u64> = Map.new()
     for n in 0..doc.nodes.len() {
@@ -169,4 +171,49 @@ priv fn kept(doc: PrintDocument, image: u64, glb: [u8], end: u64) -> PictureFile
     let size = doc.bufferViews[v].byteLength
     if size == 0 || from > glb.len() || glb.len() - from < size { fail broken(at, "its bytes end beyond the file") }
     PictureFile { name: i.name.clone(), start: from, size }
+}
+
+/// Take out of a GLB what it says about pictures, for a reader that would stumble over them. Nothing else in the
+/// file moves: blanks stand where that was.
+pub fn drop_pictures(mut glb: Vec<u8>) fails { Problem } {
+    if glb.len() < 20 || 20 + word(glb, 12) > glb.len() { fail issue("header", "JSON", "the file ends too early") }
+    let said = try { pictured(glb[20..20 + word(glb, 12)])? } catch { std.json.Bad { at, .. } => fail issue("json", "JSON", "byte $at is not JSON") }
+    for (from, to, text) in said {
+        if to - from < text.len() { continue }
+        for i in from..to { glb[20 + i] = if i - from < text.len() { text.byte(i - from) } else { ' ' } }
+    }
+}
+
+/// Where the JSON of a file speaks of pictures, and what to say there instead.
+priv fn pictured(json: [u8]) -> Vec<(u64, u64, str)> fails { std.json.Bad } {
+    let out: Vec<(u64, u64, str)> = []
+    let p = std.json.Pull.new(json)
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        let from = p.offset()
+        if std.json.key_eq(key, "materials") { textures_in(mut p, mut out)? }
+        else if std.json.key_eq(key, "images") || std.json.key_eq(key, "textures") || std.json.key_eq(key, "samplers") { p.skip_value()?; out.push((from, p.offset(), "[]")) }
+        else if std.json.key_eq(key, "extensionsUsed") || std.json.key_eq(key, "extensionsRequired") {
+            let kept: Vec<str> = []
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { let name = p.read_str()?; if !name.contains("_texture_") { kept.push("\"$name\"") } }
+            out.push((from, p.offset(), "[${std.text.join(kept, ",")}]"))
+        } else { p.skip_value()? }
+    }
+    out
+}
+
+/// All that a material says about textures, whichever extension says it: their names end alike.
+priv fn textures_in(mut p: std.json.Pull, mut out: Vec<(u64, u64, str)>) fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Object => {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(key) {
+                let from = p.offset()
+                if std.json.key_str(key)?.ends_with("Texture") { p.skip_value()?; out.push((from, p.offset(), "null")) } else { textures_in(mut p, mut out)? }
+            }
+        }
+        .Array => { p.enter_array()?; while p.next_elem_kind()? is .Some(_) { textures_in(mut p, mut out)? } }
+        _ => p.skip_value()?
+    }
 }

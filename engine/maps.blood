@@ -106,7 +106,7 @@ const HEAD: [u8; 4] = ['I', 'H', 'D', 'R']
 const DATA: [u8; 4] = ['I', 'D', 'A', 'T']
 const LAST: [u8; 4] = ['I', 'E', 'N', 'D']
 
-priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
+fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
     out.push_u32_be(data.len().to_u32())
     let body: Vec<u8> = []
     body.push_str(kind)
