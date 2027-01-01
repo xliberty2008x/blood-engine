@@ -46,6 +46,9 @@ test "contact: a way knows what it goes into and what it comes out of" {
     let .Some(w) = s.goes_in(above, below) else { assert false; return }
     assert w.at.sub(vec(0.4, 1.0, 0.3)).long() < 0.000001 && w.out.sub(up).long() < 0.000001
     assert !(s.goes_in(in, above) is .Some(_))
+    let .Some(w) = s.comes_out(above, below) else { assert false; return }
+    assert w.at.sub(vec(0.4, 0.0, 0.3)).long() < 0.000001 && w.out.add(up).long() < 0.000001
+    assert s.comes_out(in, above) is .Some(_) && !(s.comes_out(above, in) is .Some(_))
     // It stops in front of the box, but comes out of it as if nothing were there.
     assert s.enters(above, below, 0.1, 0.0).sub(vec(0.4, 1.1, 0.3)).long() < 0.000001
     assert s.enters(in, above, 0.1, 0.0).sub(above).long() == 0.0
@@ -53,6 +56,10 @@ test "contact: a way knows what it goes into and what it comes out of" {
     let s = Shape.build([0.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0], [0u32, 1, 2, 0, 2, 3])?
     let (above, below) = (vec(0.4, 0.5, 0.3), vec(0.4, -0.5, 0.3))
     assert s.passes(above, below, up) == -1 && s.passes(below, above, up) == 1
+    for (p, q, way) in [(above, below, -1.0f64), (below, above, 1.0)] {
+        let .Some(w) = s.comes_out(p, q) else { assert false; return }
+        assert w.out.sub(up.mul(way)).long() < 0.000001
+    }
     assert s.enters(below, above, 0.1, 0.0).sub(vec(0.4, -0.1, 0.3)).long() < 0.000001
     let close = vec(0.4, -0.01, 0.3)
     assert s.enters(close, above, 0.1, 0.02).sub(above).long() == 0.0

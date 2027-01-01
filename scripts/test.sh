@@ -55,6 +55,7 @@ blood_test blood-engine/engine/scene_tests.blood -k "no test has this name" > /d
 part guard sh -c 'python3 "$0/scripts/guard.py" && python3 "$0/tests/guard_test.py"' "$REPO"
 part blood-skill "$REPO/scripts/blood-skill.sh" --check
 part packages python3 "$REPO/tests/packages_test.py"
+part support-audit python3 "$REPO/tests/support_audit_test.py"
 while IFS= read -r file; do
   name="${file#blood-engine/}"
   part "${name%.blood}" tests_in "$file"

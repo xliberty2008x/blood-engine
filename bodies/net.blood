@@ -174,7 +174,7 @@ priv fn Net.weigh(mut n: Net, sides: [[u32; 3]]) {
         sum = sum.add(all.mul(room * part))
         n.moments = n.moments.more(a, room * spread).more(b, room * spread).more(c, room * spread).more(all, room * spread)
     }
-    n.middle = if n.room > 0.0 { sum.mul(1.0 / n.room) } else { n.points[0] }
+    n.middle = if n.room > 0.0 { sum.mul(1.0 / n.room) } else if n.points.len() > 0 { n.points[0] } else { sum }
     n.whole = count > 0
     for i in 0..count { if !whole[head(mut body, i)] { n.whole = false } }
 }

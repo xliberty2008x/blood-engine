@@ -82,6 +82,18 @@ pub fn Shape.goes_in(s: Shape, p: V, q: V) -> Option<Wall> {
     .Some(Wall { at: p.add(way.mul(hit.0)), out: if up.dot(way) > 0.0 { up.mul(-1.0) } else { up } })
 }
 
+/// The first face on the straight way from `p` to `q` through which it comes out of something closed, or any
+/// face of something open: where, and square to it on the side of `q`.
+pub fn Shape.comes_out(s: Shape, p: V, q: V) -> Option<Wall> {
+    let (way, past) = (q.sub(p).unit(), 0.0f64)
+    loop {
+        let .Some(hit) = s.next(p, q, past) else { return .None }
+        let up = hit.1.up().unit()
+        if up.dot(way) * hit.1.out >= 0.0 { return .Some(Wall { at: p.add(way.mul(hit.0)), out: if up.dot(way) < 0.0 { up.mul(-1.0) } else { up } }) }
+        past = hit.0 + SAME
+    }
+}
+
 /// Is there no room for anything at an edge or corner `p`, on the way out from it? The first face there is
 /// nearer than `near` metres, or it is within `far` metres and `p` is inside of the closed thing that it is part of.
 pub fn Shape.shuts(s: Shape, p: V, way: V, near: f64, far: f64) -> bool {
