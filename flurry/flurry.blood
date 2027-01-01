@@ -1,0 +1,112 @@
+namespace flurry
+
+@derive(Show, std.Json)
+pub struct Problem {
+    pub code: str
+    pub at: str
+    pub message: str
+}
+
+/// Falling that has no beginning and no end: snow, petals, dust in a beam. A flake that reaches the
+/// bottom of the box goes in again at the top, at another place. Metres and seconds, Y up.
+pub struct Fall {
+    /// Two corners of the box.
+    pub low: [f64; 3]
+    pub high: [f64; 3]
+    /// How fast the air carries the flakes sideways, along X and Z.
+    pub wind: [f64; 2] = [0.0, 0.0]
+    /// Mean speed down. Each flake has its own, apart from the mean by no more than this share.
+    pub speed: f64 = 0.5
+    pub spread: f64 = 0.4
+    /// A flake swings this far to each side, about once in `period`.
+    pub sway: f64 = 0.0
+    pub period: f64 = 3.0
+    pub seed: u32 = 1
+}
+
+/// One flake at one moment.
+@derive(Copy)
+pub struct Flake {
+    pub at: [f64; 3]
+    /// A number from 0 to 1 of its own, for the size. A larger one falls faster.
+    pub size: f64
+    /// 0 at the top and at the bottom, where it changes its place, and 1 between them.
+    pub seen: f64
+}
+
+@overflow(wrap)
+priv fn stir(x: u32) -> u32 {
+    let h = (x ^ (x >> 16)) * 0x85ebca6bu32
+    h = (h ^ (h >> 13)) * 0xc2b2ae35u32
+    h ^ (h >> 16)
+}
+
+@overflow(wrap)
+priv fn mix(flake: u32, trip: u32, which: u32, seed: u32) -> u32 {
+    stir(stir(stir(flake * 0x8da6b343u32 + seed * 0x9e3779b1u32) + trip * 0xd8163841u32) + which * 0xcb1ab31fu32)
+}
+
+priv fn dice(flake: u32, trip: u32, which: u32, seed: u32) -> f64 { mix(flake, trip, which, seed).to_f64() / 4294967296.0 }
+
+priv fn ease(x: f64) -> f64 {
+    let t = if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// What is wrong with the numbers of a fall, if anything.
+pub fn Fall.check(f: Fall, t: f64) fails { Problem } {
+    for v in [f.low[0], f.low[1], f.low[2], f.high[0], f.high[1], f.high[2], f.wind[0], f.wind[1], f.speed, f.spread, f.sway, f.period, t] {
+        if !std.f64.is_finite(v) { fail Problem { code: "number", at: "fall", message: "every number has to be finite" } }
+    }
+    for k in 0u64..3 {
+        if f.high[k] <= f.low[k] { fail Problem { code: "box", at: "high", message: "the high corner has to be above the low one along every axis" } }
+    }
+    if f.speed <= 0.0 { fail Problem { code: "speed", at: "speed", message: "flakes go down: the speed is larger than 0" } }
+    if f.spread < 0.0 || f.spread >= 1.0 { fail Problem { code: "spread", at: "spread", message: "take a share from 0 up to, but not including, 1" } }
+    if f.sway < 0.0 || f.period <= 0.0 { fail Problem { code: "sway", at: "sway", message: "sway is 0 or more and the period is larger than 0" } }
+    // Beyond this many trips a moment is no longer exact to a thousandth of the box.
+    if std.f64.abs(t) * f.speed * 2.0 / (f.high[1] - f.low[1]) > 1000000000.0 { fail Problem { code: "time", at: "t", message: "begin the clock again: this is more than a billion trips through the box" } }
+}
+
+/// Flake number `i` at time `t`. Nothing is kept between moments, so time may jump or go back.
+/// Check the fall once before the first flake.
+pub fn Fall.flake(f: Fall, i: u32, t: f64) -> Flake {
+    let tall = f.high[1] - f.low[1]
+    let size = dice(i, 0, 0, f.seed)
+    let speed = f.speed * (1.0 + f.spread * (2.0 * size - 1.0))
+    let gone = dice(i, 0, 1, f.seed) + speed * t / tall
+    let whole = std.f64.floor(gone)
+    let part = gone - whole
+    // Trips far apart may share a number, neighbours may not.
+    let trip = (whole - std.f64.floor(whole / 65536.0) * 65536.0).to_u32()
+    let from_middle = (part - 0.5) * tall / speed
+    let turn = 2.0 * std.f64.PI
+    let phase = turn * dice(i, trip, 4, f.seed)
+    let beat = turn * t / (f.period * (0.75 + 0.5 * dice(i, 0, 5, f.seed)))
+    let swing = f.sway * std.f64.sin(beat + phase)
+    let across = f.sway * 0.6 * std.f64.sin(1.37 * beat + 2.4 * phase)
+    let x = f.low[0] + (f.high[0] - f.low[0]) * dice(i, trip, 2, f.seed) + f.wind[0] * from_middle + swing
+    let z = f.low[2] + (f.high[2] - f.low[2]) * dice(i, trip, 3, f.seed) + f.wind[1] * from_middle + across
+    Flake { at: [x, f.high[1] - part * tall, z], size, seen: ease(part / 0.12) * ease((1.0 - part) / 0.12) }
+}
+
+/// For C and the browser. `fall`: low xyz, high xyz, wind x z, speed, spread, sway, period, seed.
+/// `out` takes five numbers a flake: x, y, z, size, seen. 1 means success, and after any other code
+/// `out` is as it was.
+@export("flurry_sample")
+pub fn flurry_sample(fall: [f64], t: f64, mut out: [f32]) -> i32 {
+    if fall.len() != 13 || out.len() % 5 != 0 || out.len() / 5 > 1000000 { return -1 }
+    if !(fall[12] >= 0.0 && fall[12] <= 4294967295.0) { return -2 }
+    let f = Fall {
+        low: [fall[0], fall[1], fall[2]], high: [fall[3], fall[4], fall[5]], wind: [fall[6], fall[7]],
+        speed: fall[8], spread: fall[9], sway: fall[10], period: fall[11], seed: fall[12].to_u32()
+    }
+    try { f.check(t)? } catch { _ => return -2 }
+    for i in 0u64..out.len() / 5 {
+        let s = f.flake(i.to_u32(), t)
+        for k in 0u64..3 { out[5 * i + k] = s.at[k].to_f32() }
+        out[5 * i + 3] = s.size.to_f32()
+        out[5 * i + 4] = s.seen.to_f32()
+    }
+    1
+}
