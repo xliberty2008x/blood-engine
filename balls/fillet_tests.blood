@@ -198,3 +198,35 @@ test "fillet: a narrow entrance pinches once at the two arc centres" {
     near(tr.events[0].state[2], z, 1e-12)
     assert tr.pocketed_at[0] is .None
 }
+
+// Above the cloth the nose line reaches a little farther from the rail than the level jaw.
+test "fillet: a low flying ball that clears the jaw meets the rail where the mouth ends" {
+    for side in [1.0f64, -1.0] {
+        let s = fillet_table(0.010)
+        s.cushion.height = 0.006
+        s.bounce = 0.6
+        let bounds = limits(s, [1.2, 0.03, 0.4], 0, 0.008)?
+        let ms = mouths(s)?
+        // The mouth ends 60 mm from its middle. The centre comes to 29.4 mm from the nose line there.
+        let states: Vec<[f64; 9]> = [[1.2+side*0.05, 0.031, 0.0295, side*1.0, 0.05, -0.01, 0.0, 0.0, 0.0]]
+        let edge = next_boundary(s, [flight(s, states[0])], bounds, ms)?
+        assert edge.impact == .Some(.Rail(2))
+        near(edge.dt, 0.010, 1e-9)
+        states[0] = advance(s, flight(s, states[0]), edge.dt)
+        let events: Vec<ShotEvent> = []
+        resolve(s, bounds, 0, edge.dt, edge, mut states, mut events, ms)?
+        assert states[0][5] > 0.0
+        // One impulse is enough.
+        let after = next_boundary(s, [flight(s, states[0])], bounds, ms)?
+        assert after.dt > 0.001
+    }
+}
+
+test "fillet: a flying ball inside the rail that moves away gets no endless contact" {
+    let s = fillet_table(0.010)
+    s.cushion.height = 0.006
+    s.bounce = 0.6
+    let f = flight(s, [0.5, 0.031, 0.025, 1.0, 0.0, 0.2, 0.0, 0.0, 0.0])
+    let bounds = limits(s, [1.2, 0.03, 0.4], 0, 0.008)?
+    assert next_boundary(s, [f], bounds, mouths(s)?)?.dt > 0.001
+}
