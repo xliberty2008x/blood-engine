@@ -4,7 +4,12 @@ namespace soundfilm
 // or video material. One sample per tick at 4 Hz. A decoder is used
 // separately on complete movies from film.
 priv fn take(lead: u64, second: u64, tag: u8) -> Vec<u8> {
-    let file = atom("mdat",[3u8,5])
+    fixture(lead,second,tag,[3u8,5],[0u64,1,8],[0u64,1,1,2,1],[0u64,0,2,1,1])
+}
+
+priv fn fixture(lead:u64, second:u64, tag:u8, data:[u8], offsets:[u64], runs:[u64], sizes:[u64]) -> Vec<u8> {
+    let file = atom("mdat",data)
+    let n = sizes[2]
     let avc = Vec.filled(78u64,0u8)
     avc[25]=8
     avc[27]=16
@@ -12,16 +17,16 @@ priv fn take(lead: u64, second: u64, tag: u8) -> Vec<u8> {
     let record = words([0u64,1])
     record.push_bytes(atom("avc1",avc))
     let t = atom("stsd",record)
-    t.push_bytes(table("stts",[0u64,1,2,1]))
-    t.push_bytes(table("stco",[0u64,1,8]))
-    t.push_bytes(table("stsc",[0u64,1,1,2,1]))
-    t.push_bytes(table("stsz",[0u64,0,2,1,1]))
+    t.push_bytes(table("stts",[0u64,1,n,1]))
+    t.push_bytes(table("stco",offsets))
+    t.push_bytes(table("stsc",runs))
+    t.push_bytes(table("stsz",sizes))
     t.push_bytes(table("stss",[0u64,1,1]))
     if lead>0 { t.push_bytes(table("ctts",[0u64,2,1,2,1,second])) }
-    let media = table("mdhd",[0u64,0,0,4,2,0])
+    let media = table("mdhd",[0u64,0,0,4,n,0])
     media.push_bytes(table("hdlr",[0u64,0,0x76696465]))
     media.push_bytes(atom("minf",atom("stbl",t)))
-    let tr = atom("edts",table("elst",[0u64,1,500,lead,65536]))
+    let tr = atom("edts",table("elst",[0u64,1,250*n,lead,65536]))
     tr.push_bytes(atom("mdia",media))
     file.push_bytes(atom("moov",atom("trak",tr)))
     file
@@ -121,4 +126,47 @@ test "every incomplete prefix fails without indexing outside its range" {
     let k = find_tag(b,0x7374737a,0)
     b[k+23]=0
     assert error_code([b],p,8)=="sample"
+}
+
+test "two contiguous chunks, constant sizes and faststart" {
+    let split = fixture(0,0,1,[3u8,5],[0u64,2,8,9],[0u64,1,1,1,1],[0u64,1,2])
+    let pcm = [0u8;16]
+    let b = try { assemble([split],pcm,8)? } catch { _ => { assert false; return } }
+    let one = try { assemble([take(0,0,1)],pcm,8)? } catch { _ => { assert false; return } }
+    assert b==one
+    let moov = find_tag(b,0x6d6f6f76,0)
+    let mdat = find_tag(b,0x6d646174,0)
+    assert moov==read(b,0) && moov+read(b,moov)==mdat
+    assert read(b,find_tag(b,0x7374636f,0)+16)==mdat+8
+    assert read(b,find_tag(b,0x7374636f,1)+16)==mdat+10
+}
+
+priv fn multi(offsets:[u64], runs:[u64]) -> Vec<u8> {
+    fixture(0,0,1,[1u8,2,3,4,5,6,7,8,9],offsets,runs,[0u64,0,5,1,2,3,1,2])
+}
+
+test "stsc spans multiple chunks before a shorter final chunk" {
+    let offsets = [0u64,3,8,11,15]
+    let runs = [0u64,2,1,2,1,3,1,1]
+    let pcm = [0u8;40]
+    let b = try { assemble([multi(offsets,runs)],pcm,8)? } catch { _ => { assert false; return } }
+    let start = find_tag(b,0x6d646174,0)+8
+    for i in 0u64..9u64 { assert b[start+i].to_u64()==i+1 }
+    assert read(b,find_tag(b,0x7374737a,0)+16)==5
+    for x in [10u64,12] {
+        assert error_code([multi([0u64,3,8,x,15],runs)],pcm,8)=="chunk"
+    }
+    for i in [1u64,2,3,4,5,6,7] {
+        let invalid = Vec.from_fn(8u64,|k| runs[k])
+        invalid[i]=0
+        assert error_code([multi(offsets,invalid)],pcm,8)=="chunk"
+    }
+    for x in [1u64,2,4,4294967295] {
+        assert error_code([multi(offsets,[0u64,2,1,2,1,x,1,1])],pcm,8)=="chunk"
+    }
+    assert error_code([multi(offsets,[0u64,2,1,2,1,3,2,1])],pcm,8)=="chunk"
+    assert error_code([multi([0u64,3,8,9,11],[0u64,1,1,1,1])],pcm,8)=="chunk"
+    assert error_code([multi(offsets,[0u64,2,1,2,1,3,1,2])],pcm,8)=="chunk"
+    assert error_code([multi([0u64,4,8,11,15],runs)],pcm,8)=="chunk"
+    assert error_code([multi(offsets,[0u64,1,1,4294967295,1])],pcm,8)=="chunk"
 }

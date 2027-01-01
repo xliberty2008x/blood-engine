@@ -108,6 +108,22 @@ fn track(id: u64, hz: u64, total: u64, duration: u64, delay: u64, width: u64, he
     atom("trak",t)
 }
 
+// stco uses fixed-width offsets, so relocating both tracks cannot change moov size.
+fn metadata(v: Movie, hz: u64, count: u64, sizes: [u64], first: u64) -> Vec<u8> fails { Problem } {
+    let duration = v.sizes.len()*v.period
+    let second = first+v.data.len()
+    let w = v.desc[32].to_u64()*256+v.desc[33].to_u64()
+    let h = v.desc[34].to_u64()*256+v.desc[35].to_u64()
+    if w==0 || h==0 { fail bad("video","avc1","use nonzero dimensions") }
+    let master = words([0u64,0,0,hz,count,65536,0x01000000,0,0])
+    master.push_bytes(identity())
+    master.push_bytes(words([0u64,0,0,0,0,0,3]))
+    let info = atom("mvhd",master)
+    info.push_bytes(track(1,v.frequency,duration,count,v.delay,w,h,video(v,first)?))
+    info.push_bytes(track(2,hz,count,count,0,0,0,sound(hz,count,second,sizes)))
+    atom("moov",info)
+}
+
 /// Add synchronous PCM to one or more complete compatible takes of film.
 /// Preserve the AVC packets, including presentation order, without decoding.
 pub fn assemble(takes: [Vec<u8>], pcm: [u8], hz: u64) -> Vec<u8> fails { Problem } {
@@ -123,9 +139,6 @@ pub fn assemble(takes: [Vec<u8>], pcm: [u8], hz: u64) -> Vec<u8> fails { Problem
         fail bad("length","pcm","match the PCM duration to the exact duration of all frames")
     }
     if v.delay>2147483647 { fail bad("delay","elst","use a positive signed 32-bit offset") }
-    let w = v.desc[32].to_u64()*256+v.desc[33].to_u64()
-    let h = v.desc[34].to_u64()*256+v.desc[35].to_u64()
-    if w==0 || h==0 { fail bad("video","avc1","use nonzero dimensions") }
     let ftyp: Vec<u8> = []
     ftyp.push_str("isom")
     ftyp.push_u32_be(512)
@@ -135,19 +148,15 @@ pub fn assemble(takes: [Vec<u8>], pcm: [u8], hz: u64) -> Vec<u8> fails { Problem
     let second = first+v.data.len()
     let n = (count+BLOCK-1)/BLOCK
     if second+pcm.len()+8*n>LIMIT { fail bad("limit","mdat","split the movie into shorter runs") }
-    let master = words([0u64,0,0,hz,count,65536,0x01000000,0,0])
-    master.push_bytes(identity())
-    master.push_bytes(words([0u64,0,0,0,0,0,3]))
-    let info = atom("mvhd",master)
-    info.push_bytes(track(1,v.frequency,duration,count,v.delay,w,h,video(v,first)?))
     let sizes: Vec<u64> = []
     for k in 0u64..n {
         let frames = std.num.min(BLOCK,count-k*BLOCK)
         sizes.push(4*frames + if frames==BLOCK {4u64} else {8u64})
     }
-    info.push_bytes(track(2,hz,count,count,0,0,0,sound(hz,count,second,sizes)))
     let data = v.data.len()+pcm.len()+4*n+if count%BLOCK==0 {0u64} else {4u64}
-    if first+data+8+info.len()>LIMIT { fail bad("limit","moov","shorten the movie or audio") }
+    let length = metadata(v,hz,count,sizes,0)?.len()
+    if first+data+length>LIMIT { fail bad("limit","moov","shorten the movie or audio") }
+    out.push_bytes(metadata(v,hz,count,sizes,first+length)?)
     out.push_u32_be((data+8).to_u32())
     out.push_str("mdat")
     out.push_bytes(v.data)
@@ -155,6 +164,5 @@ pub fn assemble(takes: [Vec<u8>], pcm: [u8], hz: u64) -> Vec<u8> fails { Problem
         let a = k*BLOCK*4
         packet(pcm[a..std.num.min(a+BLOCK*4,pcm.len())],mut out)
     }
-    out.push_bytes(atom("moov",info))
     out
 }

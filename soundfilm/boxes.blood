@@ -160,22 +160,44 @@ fn Movie.add(mut v: Movie, b: [u8]) fails { Problem } {
     let one = sizes.get(b,12)?
     let map = st.child(b,"stsc")?
     let pos = st.child(b,"stco")?
-    if pos.get(b,12)?!=1 || pos.z-pos.a!=20 || pos.get(b,16)?!=data.a+8 || map.get(b,12)?!=1 || map.z-map.a!=28 || map.get(b,16)?!=1
-        || map.get(b,20)?!=n || map.get(b,24)?!=1 || sizes.get(b,16)?!=n || n>data.z-data.a-8
-        || (one==0 && sizes.z-sizes.a!=20+4*n) {
-        fail bad("chunk","stbl","provide a single contiguous video chunk with all its samples")
+    let chunks = pos.get(b,12)?
+    let runs = map.get(b,12)?
+    if pos.get(b,8)?!=0 || map.get(b,8)?!=0 || sizes.get(b,8)?!=0 || st.child(b,"co64",true)?.z!=0
+        || chunks==0 || chunks>n || pos.z-pos.a!=16+4*chunks
+        || runs==0 || runs>chunks || map.z-map.a!=16+12*runs || map.get(b,16)?!=1
+        || sizes.get(b,16)?!=n || n>data.z-data.a-8
+        || sizes.z-sizes.a!=20+if one==0 {4*n} else {0u64} {
+        fail bad("chunk","stbl","check sample count and 32-bit chunk tables")
     }
     if v.sizes.len()+n>LIMIT/dt || v.data.len()+data.z-data.a>LIMIT {
         fail bad("limit","film","split the movie into shorter runs")
     }
     v.timeline(b,st,track,n)?
-    let bytes = 0u64
-    for i in 0u64..n {
-        let value = if one==0 {read(b,sizes.a+20+4*i)} else {one}
-        if value==0 || value>data.z-data.a-8-bytes { fail bad("sample","stsz","check video packet sizes") }
-        v.sizes.push(value)
-        bytes += value
+    // stsc uses one-based chunk numbers. Each run ends just before
+    // the next first_chunk, including repeated chunks of the same size.
+    let cursor = data.a+8
+    let sample = 0u64
+    for i in 0u64..runs {
+        let row = map.a+16+12*i
+        let first = read(b,row)
+        let stop = if i+1==runs {chunks+1} else {read(b,row+12)}
+        let count = read(b,row+4)
+        if stop<=first || stop>chunks+1 || count==0 || read(b,row+8)!=1 || count>(n-sample)/(stop-first) {
+            fail bad("chunk","stsc","check chunk ranges, sample counts and description index")
+        }
+        for j in first..stop {
+            if read(b,pos.a+16+4*(j-1))!=cursor {
+                fail bad("chunk","stco","use contiguous video chunks in decoding order")
+            }
+            for _ in 0u64..count {
+                let value = if one==0 {read(b,sizes.a+20+4*sample)} else {one}
+                if value==0 || value>data.z-cursor { fail bad("sample","stsz","check video packet sizes") }
+                v.sizes.push(value)
+                cursor += value
+                sample += 1
+            }
+        }
     }
-    if bytes!=data.z-data.a-8 { fail bad("chunk","mdat","unexpected bytes after video data") }
+    if sample!=n || cursor!=data.z { fail bad("chunk","mdat","cover every sample and byte exactly once") }
     v.data.push_bytes(b[data.a+8..data.z])
 }
