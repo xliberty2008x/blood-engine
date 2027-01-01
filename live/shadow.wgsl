@@ -105,7 +105,7 @@ fn over(end: vec4f, h: f32, x: vec2f, z: vec2f) -> vec4f {
 const ARC = 8; // corners on each round end
 
 // The outline of a rod while its corners come one after another. Keeping them in an array would be shorter, but on a
-// graphics card any large array slows the whole shader down, also where there is no rod (measured on Apple M3 Pro).
+// graphics card such an array slows the whole shader down, also where there is no rod (measured on Apple M3 Pro).
 struct Pen { t: Outline, first: vec2f, last: vec2f, begun: bool }
 fn draw_to(pen: ptr<function, Pen>, direction: vec3f, h: f32, x: vec2f, z: vec2f) {
   let next = direction.xz * (h / direction.y);
