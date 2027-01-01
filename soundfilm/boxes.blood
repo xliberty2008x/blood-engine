@@ -1,0 +1,203 @@
+namespace soundfilm
+
+@derive(Show, std.Json)
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+fn bad(code: str, at: str, message: str) -> Problem {
+    Problem { code:code.clone(), at:at.clone(), message:message.clone() }
+}
+
+const LIMIT: u64 = 4294967295
+
+// Normal 32-bit ISO BMFF boxes only. The caller supplies byte ranges
+// inside one file. Every returned range includes its eight-byte header.
+@derive(Copy)
+struct Box { a: u64, z: u64 }
+
+fn read(b: [u8], i: u64) -> u64 {
+    (((b[i].to_u64()*256+b[i+1].to_u64())*256+b[i+2].to_u64())*256+b[i+3].to_u64())
+}
+fn Box.get(p: Box, b: [u8], offset: u64) -> u64 fails { Problem } {
+    if p.z-p.a < offset+4 { fail bad("short","box","provide all fields of the movie header") }
+    read(b,p.a+offset)
+}
+fn Box.child(p: Box, b: [u8], name: str, optional: bool=false, skip: u64=8) -> Box fails { Problem } {
+    if skip > p.z-p.a { fail bad("short",name,"missing container prefix") }
+    let i = p.a+skip
+    let found = Box {a:0,z:0}
+    while i<p.z {
+        if p.z-i<8 { fail bad("short",name,"incomplete box header") }
+        let n = read(b,i)
+        if n<8 || n>p.z-i { fail bad("size",name,"provide a complete unfragmented 32-bit movie") }
+        let tag = try { std.text.from_utf8_slice(b[i+4..i+8])? } catch { _ => "" }
+        if tag==name {
+            if found.z!=0 { fail bad("duplicate",name,"use a single silent track and one data box per film") }
+            found = Box {a:i,z:i+n}
+        }
+        i += n
+    }
+    if found.z==0 && !optional { fail bad("missing",name,"use an unmodified video from film") }
+    found
+}
+fn atom(tag: str, payload: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_u32_be((8+payload.len()).to_u32())
+    b.push_str(tag)
+    b.push_bytes(payload)
+    b
+}
+fn words(values: [u64]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for v in values { b.push_u32_be(v.to_u32()) }
+    b
+}
+fn table(tag: str, fields: [u64]) -> Vec<u8> { atom(tag,words(fields)) }
+
+struct Movie {
+    desc: Vec<u8> = []
+    frequency: u64 = 0
+    period: u64 = 0
+    delay: u64 = 0
+    sizes: Vec<u64> = []
+    sync: Vec<u64> = []
+    presentation: Vec<u64> = []
+    data: Vec<u8> = []
+}
+
+// Preserve the visual sample entry and decoder configuration. Omit the
+// optional btrt box: its estimate describes only a particular take.
+fn description(stbl: Box, b: [u8]) -> Vec<u8> fails { Problem } {
+    let sd = stbl.child(b,"stsd")?
+    if sd.get(b,12)?!=1 { fail bad("codec","stsd","use a single AVC configuration") }
+    let avc = sd.child(b,"avc1",false,16)?
+    if avc.z-avc.a<86 { fail bad("codec","avc1","incomplete visual sample entry") }
+    let settings = avc.child(b,"avcC",false,86)?
+    if settings.z-settings.a<=8 { fail bad("codec","avcC","include AVC configuration data") }
+    let rate = avc.child(b,"btrt",true,86)?
+    let end = if rate.z==avc.z {rate.a} else {avc.z}
+    atom("avc1",b[avc.a+8..end])
+}
+
+fn Movie.timeline(mut v: Movie, b: [u8], stbl: Box, trak: Box, n: u64) fails { Problem } {
+    let edits = trak.child(b,"edts",true)?
+    let lead = 0u64
+    if edits.z!=0 {
+        let elst = edits.child(b,"elst")?
+        if elst.get(b,8)?!=0 || elst.get(b,12)?!=1 || elst.get(b,24)?!=65536 {
+            fail bad("edit","elst","use a single unit-rate edit")
+        }
+        lead = elst.get(b,20)?
+    }
+    let offsets = stbl.child(b,"ctts",true)?
+    let seen = Vec.filled(n,false)
+    let runs = if offsets.z==0 {1u64} else {offsets.get(b,12)?}
+    if offsets.z!=0 && (offsets.get(b,8)?!=0 || offsets.z-offsets.a!=16+8*runs) {
+        fail bad("offset","ctts","use unsigned composition offsets")
+    }
+    let k = 0u64
+    for i in 0u64..runs {
+        let count = if offsets.z==0 {n} else {read(b,offsets.a+16+8*i)}
+        let delta = if offsets.z==0 {0u64} else {read(b,offsets.a+20+8*i)}
+        if count==0 || count>n-k || delta>v.period*n+lead { fail bad("offset","ctts","check presentation run bounds") }
+        for _ in 0u64..count {
+            let t = k*v.period+delta
+            if t<lead || (t-lead)%v.period!=0 { fail bad("edit","ctts","align presentation times with frames") }
+            let j = (t-lead)/v.period
+            if j>=n || seen[j] { fail bad("order","ctts","use one presentation time per frame") }
+            seen[j] = true
+            v.presentation.push(v.sizes.len()+j)
+            k += 1
+        }
+    }
+    if k!=n { fail bad("offset","ctts","supply offsets for all frames") }
+    v.delay = std.num.max(lead,v.delay)
+    let sync = stbl.child(b,"stss",true)?
+    if sync.z==0 {
+        for i in 0u64..n { v.sync.push(v.sizes.len()+i+1) }
+    } else {
+        let total = sync.get(b,12)?
+        if total==0 || sync.z-sync.a!=16+4*total { fail bad("sync","stss","incomplete sync table") }
+        let prev = 0u64
+        for i in 0u64..total {
+            let x = read(b,sync.a+16+4*i)
+            if (i==0 && x!=1) || x<=prev || x>n { fail bad("sync","stss","start every take on a sync sample") }
+            v.sync.push(v.sizes.len()+x)
+            prev = x
+        }
+    }
+}
+
+fn Movie.add(mut v: Movie, b: [u8]) fails { Problem } {
+    let file = Box {a:0,z:b.len()}
+    let moov = file.child(b,"moov",false,0)?
+    let data = file.child(b,"mdat",false,0)?
+    if file.child(b,"moof",true,0)?.z!=0 || moov.child(b,"mvex",true)?.z!=0 {
+        fail bad("fragment","moof","use unfragmented film output")
+    }
+    let track = moov.child(b,"trak")?
+    let media = track.child(b,"mdia")?
+    let mh = media.child(b,"mdhd")?
+    let handler = media.child(b,"hdlr")?
+    if mh.get(b,8)?!=0 || handler.get(b,16)?!=0x76696465 { fail bad("track","mdia","expected one video track with a version zero clock") }
+    let hz = mh.get(b,20)?
+    let info = media.child(b,"minf")?
+    let st = info.child(b,"stbl")?
+    let entry = description(st,b)?
+    let ts = st.child(b,"stts")?
+    let n = ts.get(b,16)?
+    let dt = ts.get(b,20)?
+    if hz==0 || dt==0 || n==0 || ts.get(b,12)?!=1 || ts.z-ts.a!=24 || n*dt!=mh.get(b,24)? {
+        fail bad("clock","stts","supply a nonempty constant frame rate movie")
+    }
+    if v.desc.len()==0 {
+        v.desc=entry.clone()
+        v.frequency=hz
+        v.period=dt
+    } else if v.desc!=entry || hz!=v.frequency || dt!=v.period {
+        fail bad("format","stsd","use identical AVC settings, dimensions and clocks for every take")
+    }
+    let sizes = st.child(b,"stsz")?
+    let one = sizes.get(b,12)?
+    let map = st.child(b,"stsc")?
+    let pos = st.child(b,"stco")?
+    let chunks = pos.get(b,12)?
+    let runs = map.get(b,12)?
+    if pos.get(b,8)?!=0 || map.get(b,8)?!=0 || sizes.get(b,8)?!=0 || st.child(b,"co64",true)?.z!=0
+        || chunks==0 || chunks>n || pos.z-pos.a!=16+4*chunks
+        || runs==0 || runs>chunks || map.z-map.a!=16+12*runs || map.get(b,16)?!=1
+        || sizes.get(b,16)?!=n || n>data.z-data.a-8
+        || sizes.z-sizes.a!=20+if one==0 {4*n} else {0u64} {
+        fail bad("chunk","stbl","check sample count and 32-bit chunk tables")
+    }
+    if v.sizes.len()+n>LIMIT/dt || v.data.len()+data.z-data.a>LIMIT {
+        fail bad("limit","film","split the movie into shorter runs")
+    }
+    v.timeline(b,st,track,n)?
+    // stsc uses one-based chunk numbers. Each run ends just before
+    // the next first_chunk, including repeated chunks of the same size.
+    let cursor = data.a+8
+    let sample = 0u64
+    for i in 0u64..runs {
+        let row = map.a+16+12*i
+        let first = read(b,row)
+        let stop = if i+1==runs {chunks+1} else {read(b,row+12)}
+        let count = read(b,row+4)
+        if stop<=first || stop>chunks+1 || count==0 || read(b,row+8)!=1 || count>(n-sample)/(stop-first) {
+            fail bad("chunk","stsc","check chunk ranges, sample counts and description index")
+        }
+        for j in first..stop {
+            if read(b,pos.a+16+4*(j-1))!=cursor {
+                fail bad("chunk","stco","use contiguous video chunks in decoding order")
+            }
+            for _ in 0u64..count {
+                let value = if one==0 {read(b,sizes.a+20+4*sample)} else {one}
+                if value==0 || value>data.z-cursor { fail bad("sample","stsz","check video packet sizes") }
+                v.sizes.push(value)
+                cursor += value
+                sample += 1
+            }
+        }
+    }
+    if sample!=n || cursor!=data.z { fail bad("chunk","mdat","cover every sample and byte exactly once") }
+    v.data.push_bytes(b[data.a+8..data.z])
+}
