@@ -1,0 +1,306 @@
+{
+  "profile": {
+    "names": {"root":"Base","node":"Shell","mesh":"Sample","clip":"Cycle"},
+    "clock": {"frames":12,"fps":12,"rate":48000,"steps":4},
+    "bones": [
+      {"name":"Base","parent":-1,"pivot":{}},
+      {"name":"Case","parent":0,"pivot":{"y":0.49}},
+      {"name":"Socket","parent":1,"pivot":{"y":0.57,"z":0.204}},
+      {"name":"Lens","parent":2,"pivot":{"y":0.72,"z":0.345}},
+      {"name":"Marker","parent":3,"pivot":{"y":0.7,"z":0.383}},
+      {"name":"Flap.L","parent":1,"pivot":{"x":-0.152,"y":0.51,"z":0.105}},
+      {"name":"Flap.R","parent":1,"pivot":{"x":0.152,"y":0.51,"z":0.105}},
+      {"name":"Upper.L","parent":0,"pivot":{"x":-0.085,"y":0.39}},
+      {"name":"Elbow.L","parent":7,"pivot":{"x":-0.085,"y":0.222,"z":-0.108}},
+      {"name":"Pad.L","parent":8,"pivot":{"x":-0.085,"y":0.036}},
+      {"name":"Upper.R","parent":0,"pivot":{"x":0.085,"y":0.39}},
+      {"name":"Elbow.R","parent":10,"pivot":{"x":0.085,"y":0.222,"z":-0.108}},
+      {"name":"Pad.R","parent":11,"pivot":{"x":0.085,"y":0.036}},
+      {"name":"Rack","parent":1,"pivot":{"y":0.51,"z":-0.258}},
+      {"name":"Flag.a","parent":13,"pivot":{"y":0.51,"z":-0.258}},
+      {"name":"Flag.b","parent":13,"pivot":{"y":0.51,"z":-0.258}},
+      {"name":"Flag.c","parent":13,"pivot":{"y":0.51,"z":-0.258}},
+      {"name":"Flag.d","parent":13,"pivot":{"y":0.51,"z":-0.258}},
+      {"name":"Flag.e","parent":13,"pivot":{"y":0.51,"z":-0.258}}
+    ],
+    "layers": [
+      {
+        "name": "Glaze",
+        "roughness": 0.27,
+        "metallic": 0.22,
+        "ovals": [
+          {"skin":{"a":1},"size":{"x":0.175,"y":0.18,"z":0.286},"paint":{"x":0.023,"y":0.29,"z":0.32},"sides":32,"steps":16,"contrast":0.38},
+          {"skin":{"a":3},"size":{"x":0.094,"y":0.098,"z":0.115},"paint":{"x":0.038,"y":0.39,"z":0.418},"sides":24,"steps":14,"contrast":0.32},
+          {
+            "skin": {"a":5},
+            "offset": {"x":-0.02,"z":-0.129},
+            "size": {"x":0.043,"y":0.119,"z":0.169},
+            "paint": {"x":0.037,"y":0.14,"z":0.19},
+            "sides": 20,
+            "steps": 12
+          },
+          {
+            "skin": {"a":6},
+            "offset": {"x":0.02,"z":-0.129},
+            "size": {"x":0.043,"y":0.119,"z":0.169},
+            "paint": {"x":0.037,"y":0.14,"z":0.19},
+            "sides": 20,
+            "steps": 12
+          }
+        ],
+        "rows": [
+          {
+            "count": 18,
+            "surface": {"oval":0,"azimuth":0,"latitude":0.59,"step":0.34906585},
+            "panel": {
+              "skin": {"a":1},
+              "half": 3,
+              "guide": {"root":{"z":0.003},"direction":{"y":1,"z":0.05},"normal":{"z":1},"length":0.143,"arch":0.2,"drop":0.272},
+              "shape": [
+                {"left":0.004,"right":0.004},
+                {"left":0.031,"right":0.025,"rake":0.29,"crown":-0.005},
+                {"left":0.036,"right":0.036,"crown":-0.009},
+                {"left":0.011,"right":0.009}
+              ],
+              "paint": {"x":0.057,"y":0.481,"z":0.448}
+            }
+          },
+          {
+            "count": 17,
+            "surface": {"oval":0,"azimuth":0.17,"latitude":-0.02,"step":0.36959914},
+            "panel": {
+              "skin": {"a":1},
+              "half": 2,
+              "guide": {"root":{"z":0.001},"direction":{"y":1},"normal":{"z":1},"length":0.124,"arch":0.12,"drop":0.242},
+              "shape": [
+                {"left":0.008,"right":0.008},
+                {"left":0.035,"right":0.035,"crown":-0.005},
+                {"left":0.039,"right":0.039,"crown":-0.005},
+                {"left":0.01,"right":0.01}
+              ],
+              "paint": {"x":0.028,"y":0.237,"z":0.266}
+            }
+          }
+        ]
+      },
+      {
+        "name": "Brass",
+        "roughness": 0.27,
+        "metallic": 0.66,
+        "ovals": [
+          {"skin":{"a":3},"offset":{"y":0.011,"z":0.099},"size":{"x":0.072,"y":0.026,"z":0.091},"paint":{"x":0.97,"y":0.414,"z":0.055}},
+          {"skin":{"a":4},"offset":{"y":-0.007,"z":0.069},"size":{"x":0.055,"y":0.021,"z":0.079},"paint":{"x":0.784,"y":0.23,"z":0.026}},
+          {"skin":{"a":5},"size":{"x":0.05,"y":0.054,"z":0.054},"paint":{"x":0.82,"y":0.335,"z":0.049}},
+          {"skin":{"a":6},"size":{"x":0.05,"y":0.054,"z":0.054},"paint":{"x":0.82,"y":0.335,"z":0.049}},
+          {"skin":{"a":8},"size":{"x":0.039,"y":0.035,"z":0.036},"paint":{"x":0.98,"y":0.453,"z":0.039}},
+          {"skin":{"a":11},"size":{"x":0.039,"y":0.035,"z":0.036},"paint":{"x":0.98,"y":0.453,"z":0.039}},
+          {"skin":{"a":13},"size":{"x":0.075,"y":0.081,"z":0.045},"paint":{"x":0.98,"y":0.441,"z":0.07}}
+        ],
+        "pipes": [
+          {
+            "across": {"x":1},
+            "sides": 20,
+            "path": [
+              {"p":{"y":0.531,"z":0.162},"x":0,"z":0,"skin":{"a":1},"color":{"x":0.85,"y":0.42,"z":0.062}},
+              {"p":{"y":0.565,"z":0.198},"x":0.078,"z":0.075,"skin":{"a":1,"b":2,"w":0.45},"color":{"x":0.896,"y":0.366,"z":0.033}},
+              {"p":{"y":0.611,"z":0.254},"x":0.068,"z":0.066,"skin":{"a":2},"color":{"x":0.97,"y":0.53,"z":0.089}},
+              {"p":{"y":0.685,"z":0.301},"x":0.056,"z":0.05,"skin":{"a":2,"b":3,"w":0.35},"color":{"x":0.943,"y":0.585,"z":0.105}},
+              {"p":{"y":0.72,"z":0.345},"x":0,"z":0,"skin":{"a":3},"color":{"x":0.93,"y":0.4,"z":0.052}}
+            ]
+          },
+          {
+            "across": {"x":1},
+            "path": [
+              {"p":{"x":-0.085,"y":0.39},"x":0,"z":0,"skin":{"a":7},"color":{"x":0.91,"y":0.34,"z":0.074}},
+              {"p":{"x":-0.085,"y":0.35,"z":-0.026},"x":0.034,"z":0.034,"skin":{"a":7},"color":{"x":0.754,"y":0.244,"z":0.041}},
+              {"p":{"x":-0.085,"y":0.23,"z":-0.1},"x":0.021,"z":0.021,"skin":{"a":7,"b":8,"w":0.41},"color":{"x":0.98,"y":0.513,"z":0.112}},
+              {"p":{"x":-0.085,"y":0.199,"z":-0.094},"x":0.022,"z":0.02,"skin":{"a":8},"color":{"x":0.686,"y":0.243,"z":0.04}},
+              {"p":{"x":-0.085,"y":0.056,"z":-0.011},"x":0.014,"z":0.014,"skin":{"a":8},"color":{"x":0.935,"y":0.47,"z":0.095}},
+              {"p":{"x":-0.085,"y":0.036},"x":0,"z":0,"skin":{"a":9},"color":{"x":0.92,"y":0.33,"z":0.061}}
+            ]
+          },
+          {
+            "across": {"x":1},
+            "path": [
+              {"p":{"x":0.085,"y":0.39},"x":0,"z":0,"skin":{"a":10},"color":{"x":0.91,"y":0.34,"z":0.074}},
+              {"p":{"x":0.085,"y":0.35,"z":-0.026},"x":0.034,"z":0.034,"skin":{"a":10},"color":{"x":0.754,"y":0.244,"z":0.041}},
+              {"p":{"x":0.085,"y":0.23,"z":-0.1},"x":0.021,"z":0.021,"skin":{"a":10,"b":11,"w":0.41},"color":{"x":0.98,"y":0.513,"z":0.112}},
+              {"p":{"x":0.085,"y":0.199,"z":-0.094},"x":0.022,"z":0.02,"skin":{"a":11},"color":{"x":0.686,"y":0.243,"z":0.04}},
+              {"p":{"x":0.085,"y":0.056,"z":-0.011},"x":0.014,"z":0.014,"skin":{"a":11},"color":{"x":0.935,"y":0.47,"z":0.095}},
+              {"p":{"x":0.085,"y":0.036},"x":0,"z":0,"skin":{"a":12},"color":{"x":0.92,"y":0.33,"z":0.061}}
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Dark",
+        "roughness": 0.22,
+        "metallic": 0.22,
+        "ovals": [
+          {
+            "skin": {"a":3},
+            "offset": {"x":0.081,"y":0.025,"z":0.041},
+            "size": {"x":0.021,"y":0.022,"z":0.022},
+            "paint": {"x":0.009,"y":0.016,"z":0.026}
+          },
+          {
+            "skin": {"a":3},
+            "offset": {"x":-0.081,"y":0.025,"z":0.041},
+            "size": {"x":0.021,"y":0.022,"z":0.022},
+            "paint": {"x":0.009,"y":0.016,"z":0.026}
+          },
+          {
+            "skin": {"a":9},
+            "offset": {"z":0.024},
+            "size": {"x":0.047,"y":0.036,"z":0.096},
+            "paint": {"x":0.009,"y":0.034,"z":0.044},
+            "sides": 20,
+            "steps": 12
+          },
+          {
+            "skin": {"a":12},
+            "offset": {"z":0.024},
+            "size": {"x":0.047,"y":0.036,"z":0.096},
+            "paint": {"x":0.009,"y":0.034,"z":0.044},
+            "sides": 20,
+            "steps": 12
+          }
+        ]
+      },
+      {
+        "name": "Foil",
+        "roughness": 0.4,
+        "metallic": 0.23,
+        "rows": [
+          {
+            "count": 5,
+            "advance": true,
+            "spacing": {"z":-0.008},
+            "panel": {
+              "skin": {"a":14},
+              "half": 4,
+              "guide": {"root":{},"direction":{"y":1,"z":-0.32},"normal":{"z":1},"length":0.39,"arch":0.096},
+              "shape": [
+                {"left":0.009,"right":0.009},
+                {"left":0.029,"right":0.028,"rake":0.47,"crown":-0.01},
+                {"left":0.059,"right":0.062,"crown":-0.017},
+                {"left":0.068,"right":0.069,"crown":-0.012},
+                {"left":0.052,"right":0.054,"crown":-0.011},
+                {"left":0.009,"right":0.01}
+              ],
+              "paint": {"x":0.975,"y":0.159,"z":0.034}
+            }
+          },
+          {
+            "count": 5,
+            "spacing": {"y":-0.041,"z":0.01},
+            "panel": {
+              "skin": {"a":5},
+              "half": 2,
+              "guide": {"root":{"x":-0.061,"y":0.086,"z":-0.036},"direction":{"y":-0.114,"z":-1},"normal":{"x":-1},"length":0.303,"arch":0.106},
+              "shape": [
+                {"left":0.009,"right":0.009},
+                {"left":0.021,"right":0.021,"crown":-0.006},
+                {"left":0.028,"right":0.028,"crown":-0.006},
+                {"left":0.004,"right":0.004}
+              ],
+              "paint": {"x":0.099,"y":0.573,"z":0.53}
+            }
+          },
+          {
+            "count": 5,
+            "spacing": {"y":-0.041,"z":0.01},
+            "panel": {
+              "skin": {"a":6},
+              "half": 2,
+              "guide": {"root":{"x":0.061,"y":0.086,"z":-0.036},"direction":{"y":-0.114,"z":-1},"normal":{"x":1},"length":0.303,"arch":0.106},
+              "shape": [
+                {"left":0.009,"right":0.009},
+                {"left":0.021,"right":0.021,"crown":-0.006},
+                {"left":0.028,"right":0.028,"crown":-0.006},
+                {"left":0.004,"right":0.004}
+              ],
+              "paint": {"x":0.099,"y":0.573,"z":0.53}
+            }
+          }
+        ]
+      }
+    ],
+    "drives": [
+      {"joint":0,"shift":{"z":1},"curve":{"changes":[{"start":0,"end":0.79,"amount":0.13}]}},
+      {
+        "joint": 1,
+        "axis": {"z":1},
+        "curve": {"changes":[{"start":0,"peak":0.19,"end":0.4,"amount":0.085},{"start":0.4,"peak":0.59,"end":0.86,"amount":-0.085}]}
+      },
+      {"joint":2,"axis":{"x":1},"curve":{"changes":[{"start":0.14,"peak":0.48,"end":0.85,"amount":-0.34}]},"hz":2.5,"damping":0.66,"lag":0.65},
+      {"joint":3,"axis":{"y":1},"world":true,"curve":{"base":0.53,"changes":[{"start":0.01,"end":0.88,"amount":-0.8}]}},
+      {"joint":4,"axis":{"x":1},"reaction":{"brief":2,"span":4,"weight":0.65,"low":0,"high":0.27},"gain":0.59},
+      {"joint":5,"count":2,"axis":{"y":1},"spread":true,"curve":{"changes":[{"start":0.07,"peak":0.6,"end":1,"amount":-0.941}]}},
+      {"joint":13,"axis":{"x":1},"curve":{"base":-0.89,"changes":[{"start":0.13,"end":0.69,"amount":0.86}]}},
+      {
+        "joint": 14,
+        "count": 5,
+        "axis": {"z":1},
+        "spread": true,
+        "curve": {"base":-0.176,"changes":[{"start":0.208,"end":0.81,"amount":-1.037}]},
+        "hz": 3.1,
+        "damping": 0.54,
+        "lag": 0.9
+      }
+    ],
+    "contacts": [
+      {
+        "chain": {"start":7,"mid":8,"end":9},
+        "origin": {"x":-0.085,"y":0.036,"z":-0.036},
+        "back": 0.088,
+        "front": 0.134,
+        "strides": [{"land":0.3333333333333333,"duration":0.285,"travel":{"z":0.182},"clearance":{"y":0.067}}],
+        "rolls": [{"from":0.1,"peak":0.46,"to":0.89,"angle":0.21}]
+      },
+      {
+        "chain": {"start":10,"mid":11,"end":12},
+        "origin": {"x":0.085,"y":0.036,"z":0.014},
+        "back": 0.088,
+        "front": 0.134,
+        "strides": [{"land":0.6666666666666666,"duration":0.285,"travel":{"z":0.13},"clearance":{"y":0.079}}],
+        "rolls": [{"from":0.1,"peak":0.46,"to":0.89,"angle":0.21}]
+      }
+    ],
+    "cues": [
+      {"mark":{"event":16000,"source":1},"source":[0,0.38,-0.07,0],"left":0.75,"right":0.5},
+      {"mark":{"event":24000,"source":2},"source":[0,0.128,0.71,-0.16,0],"left":0.88,"right":1},
+      {"mark":{"event":32000,"source":1},"source":[0,0.36,-0.089,0],"left":0.5,"right":0.75}
+    ]
+  },
+  "scene": {
+    "format": "blood.scene/1",
+    "name": "IndicatorA",
+    "models": [{"id":"Unit","glb":"model.glb","at":[-0.084,0,-0.145],"play":[{"clip":"Cycle","loop":false}]}],
+    "materials": [
+      {"id":"Coat","roughness":0.29,"metallic":0.3},
+      {"id":"Axis","roughness":0.23,"metallic":0.7},
+      {"id":"Foot","roughness":0.29,"metallic":0.26},
+      {"id":"Tip","roughness":0.38,"metallic":0.27},
+      {"id":"Stage","recipe":"plaster_lime","color":"#8aabab","roughness":0.76,"contrast":0.22}
+    ],
+    "bind": [
+      {"nodes":"Unit/Shell/Glaze","material":"Coat"},
+      {"nodes":"Unit/Shell/Brass","material":"Axis"},
+      {"nodes":"Unit/Shell/Dark","material":"Foot"},
+      {"nodes":"Unit/Shell/Foil","material":"Tip"}
+    ],
+    "objects": [
+      {"id":"Platform","shape":{"kind":"box","size":[18,0.08,18]},"at":[0,-0.04,0],"material":"Stage"},
+      {"id":"Screen","shape":{"kind":"box","size":[18,7,0.1]},"at":[0,3.42,-3.1],"material":"Stage"},
+      {"id":"Side","shape":{"kind":"box","size":[0.1,7,18]},"at":[-3.52,3.42,0],"material":"Stage"}
+    ],
+    "lights": [
+      {"id":"Main","kind":{"kind":"area","size":[1.6,1.5],"target":[0,0.45,0]},"at":[0.27,1.9,1.08],"color":"#ffe6d1","power":55},
+      {"id":"Edge","kind":{"kind":"area","size":[0.83,1.3],"target":[0,0.445,0]},"at":[-1.1,1.06,-1.081],"color":"#d6ecff","power":43}
+    ],
+    "cameras": [{"id":"Eye","eye":[1.818,0.793,1.279],"target":[0,0.454,0.024],"fov_deg":30.1}],
+    "render": {"width":320,"height":180,"samples":10,"bounces":2,"exposure":1.18,"ambient":"#dae6ff","ambient_power":0.28},
+    "roblox": {"texture_px":256,"max_error_mm":0}
+  }
+}

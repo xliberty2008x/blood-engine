@@ -1,0 +1,13 @@
+Package {
+    name:"analytic"
+    entry:"analytic.main"
+    caps:[.Stdio,.Fs,.Process,.Env]
+    deps:[
+        Dep{name:"skinclip"}
+        Dep{name:"rigglb"}
+        Dep{name:"rig"}
+        Dep{name:"compose"}
+        Dep{name:"action"}
+        Dep{name:"articulation"}
+    ]
+}
