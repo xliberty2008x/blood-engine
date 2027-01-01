@@ -1,0 +1,60 @@
+namespace sectionfan
+
+test "sectionfan: rectangle keeps its area and the two edges lift differently" {
+    let rows=[-1.0f32,-0.5,2.0,0.25,0.125, 1.0,-0.5,2.0,0.25,0.125,
+               1.0,0.5,2.0,0.25,0.125, -1.0,0.5,2.0,0.25,0.125]
+    let out=[0.0f32;8]
+    assert sectionfan_sample(rows,mut out)==1
+    let exact=[-2.0f32,-0.25,2.0,0.75,2.0,1.25,-2.0,0.25]
+    for k in 0u64..8 { assert out[k]==exact[k] }
+    assert (out[2]-out[0])*(out[5]-out[3])==2.0
+    assert (out[4]-out[6])*(out[7]-out[1])==2.0
+}
+
+test "sectionfan: inverse and reflection on compressed and expanded sections" {
+    for k in 1u64..25 {
+        let g=k.to_f32()/8.0f32
+        for j in 0u64..33 {
+            let x=j.to_f32()/16.0f32-1.0f32
+            let y=0.1f32-x*x
+            let p=sectionfan_point(x,y,g,0.23f32,-0.12f32)
+            let q=sectionfan_point(-x,y,g,-0.23f32,-0.12f32)
+            assert p[0]==-q[0] && p[1]==q[1]
+            let u=p[0].to_f64()
+            let back=(p[1].to_f64()+0.12*u*u-0.23*u)*g.to_f64()
+            assert std.f64.abs(u/g.to_f64()-x.to_f64())<1e-6
+            assert std.f64.abs(back-y.to_f64())<1e-6
+        }
+    }
+}
+
+test "sectionfan: finite results despite wide intermediate values" {
+    let large=1.0e30f32
+    let tiny=1.0e-30f32
+    let p=sectionfan_point(large,tiny,tiny,0.0f32,0.0f32)
+    assert std.f32.abs(p[0]-1.0)<1e-6 && p[1]==1.0
+    let q=sectionfan_point(large,0.0f32,1.0f32,0.0f32,tiny)
+    assert std.f32.abs(q[1]/large-1.0)<1e-6
+    let r=sectionfan_point(1.0f32,-large,0.5f32,large,large)
+    assert std.f32.abs(r[1]/large+1.25)<1e-6
+}
+
+test "sectionfan: invalid batches leave every output intact" {
+    let rows=[1.0f32,0.0,1.0,0.0,0.0,1.0,0.0,0.0,1.0,1.0]
+    let out=[-8.0f32;4]
+    let odd=[-8.0f32;1]
+    assert sectionfan_sample(rows,mut odd)==-1 && odd[0]==-8.0
+    assert sectionfan_sample(odd,mut out)==-1
+    try { sectionfan_rows(rows,mut out)?; assert false } catch { e => assert e.code==-3 && e.index==7 }
+    rows[7]=-1.0f32
+    assert sectionfan_sample(rows,mut out)==-3
+    rows[7]=1.0e38f32
+    assert sectionfan_sample(rows,mut out)==-4
+    rows[5]=10.0f32
+    rows[9]=0.0f32
+    rows[8]=0.0f32
+    assert sectionfan_sample(rows,mut out)==-4
+    rows[9]=rows[7]*rows[7]
+    try { sectionfan_rows(rows,mut out)?; assert false } catch { e => assert e.code==-2 && e.index==9 }
+    for k in 0u64..4 { assert out[k]==-8.0 }
+}

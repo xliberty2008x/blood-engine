@@ -1,0 +1,102 @@
+namespace portrait
+
+// The same paired pad compressed at a closed jaw and drawn caudally
+// behind each canine at an open jaw. Angled coordinates follow the
+// bridge of the nose. Offsets vanish near the bridge and rear attachment.
+priv fn cheek_shift(x:f32,y:f32,z:f32,open:f32) -> [f32;3] {
+    let h=0.9781476f32*(y-9.9f32)-0.2079117f32*(z-5.335f32)
+    let f=0.2079117f32*(y-9.9f32)+0.9781476f32*(z-5.335f32)
+    let a=std.f32.abs(x)
+    let front=step(2.38f32,3.35f32,f)
+    let mask=front*(1.0f32-step(-0.91f32,-0.49f32,h))*step(0.0f32,0.35f32,a)
+    let b=a-0.54f32
+    let c=h+1.148f32+0.027f32*x
+    let pad=mask*std.f32.exp(-3.6f32*b*b-6.6f32*c*c)
+    let corner=mask*(1.0f32-step(-1.36f32,-1.04f32,h))*step(0.26f32,0.70f32,a)
+    // The lower fibres of the pad turn over the lateral lip. During
+    // opening, they pull back towards the cheek while the centre lifts.
+    // At rest the furry pad hangs over the dark roll. As the jaw opens
+    // the fold peels away from the front teeth and draws up to the cheek.
+    let rim=step(0.0f32,0.23f32,a)*(1.0f32-step(0.28f32,0.57f32,a))
+            *front*(1.0f32-step(-1.40f32,-1.16f32,h))*(1.0f32-open)
+    let radial=x*(0.078f32*pad+0.030f32*corner-0.062f32*open*corner)
+    let rise=pad*(-0.011f32+0.064f32*open)-corner*(0.046f32+0.105f32*open)-0.015f32*rim
+    let push=pad*(0.129f32+0.015f32*x-0.027f32*open)-corner*(0.021f32+0.159f32*open)+0.024f32*rim
+    // The +X whisker pad sits a little lower at rest. Its fullness is
+    // carried high and outward, clear of the lip seal. Opening the jaw
+    // gathers the low fibres back towards the corner and lifts the pad.
+    // Keep the opposite side softer. Both sides share the median seam.
+    let plane=h+1.12f32+0.21f32*(a-0.55f32)
+    let bundle=mask*std.f32.exp(-6.4f32*b*b-12.0f32*plane*plane)
+    let sweep=step(0.26f32,0.71f32,a)
+    let side=x/(a+0.085f32)
+    let pull=side*open*bundle
+    let flank=step(-1.386f32,-1.215f32,h)
+    radial+=bundle*flank*(0.016f32+0.007f32*sweep-0.017f32*open)
+    rise+=side*bundle*(-0.028f32+0.008f32*sweep)+0.044f32*pull
+    push+=side*bundle*(0.030f32*flank-0.007f32*sweep)-pull*(0.015f32+0.015f32*sweep)
+    // Lift the cheek pad with the rolled lip, leaving the median
+    // cleft and the root of the whisker field in the same frame.
+    let reach=std.f32.clamp(x/0.91f32,-1.0f32,1.0f32)
+    let cheek=labial_fold(reach,1.0f32,open,pad,
+                          [0.101f32,0.0,0.049,0.048,0.0,-0.052])
+    radial+=cheek[0]
+    rise+=cheek[1]
+    push+=cheek[2]
+    [radial,0.9781476f32*rise+0.2079117f32*push,0.9781476f32*push-0.2079117f32*rise]
+}
+
+// Build both displacement modes once. The derivative is column-major,
+// without identity. Interpolation before the cofactor preserves the
+// differential of the actual shape for intermediate jaw angles.
+@export("portrait_cheek_modes")
+pub fn cheek_modes(points:[f32],mut modes:[f32]) -> i32 {
+    if points.len()%3!=0 || modes.len()!=8*points.len() {return -1}
+    for i in 0u64..(points.len()/3) {
+        let x=points[3*i]
+        let y=points[3*i+1]
+        let z=points[3*i+2]
+        let e=0.0025f32
+        for m in 0u64..2u64 {
+            let w=m.to_f32()
+            let k=24*i+12*m
+            let p=cheek_shift(x,y,z,w)
+            let a=cheek_shift(x+e,y,z,w)
+            let b=cheek_shift(x-e,y,z,w)
+            let c=cheek_shift(x,y+e,z,w)
+            let d=cheek_shift(x,y-e,z,w)
+            let g=cheek_shift(x,y,z+e,w)
+            let h=cheek_shift(x,y,z-e,w)
+            for j in 0u64..3u64 {
+                modes[k+j]=p[j]
+                modes[k+j+3]=(a[j]-b[j])/(2.0f32*e)
+                modes[k+j+6]=(c[j]-d[j])/(2.0f32*e)
+                modes[k+j+9]=(g[j]-h[j])/(2.0f32*e)
+            }
+        }
+    }
+    1
+}
+
+test "paired muzzle pad maintains its median seam and responds to tension" {
+    let p=[0.0f32,9.69,9.31,0.58,9.69,9.31,-0.58,9.69,9.31]
+    let modes=[0.0f32;72]
+    assert cheek_modes(p,mut modes)==1
+    assert modes[0]==0.0f32 && modes[2]==0.0f32 && modes[14]==0.0f32
+    assert modes[24]>0.0f32 && modes[48]<0.0f32
+    assert modes[26]>0.07f32 && modes[50]>0.07f32
+    assert modes[37]>modes[25]
+    assert cheek_modes(p,mut modes[0..71])==-1
+}
+
+test "the fuller pad rises as the jaw opens" {
+    let rest=cheek_shift(0.55f32,9.61f32,9.18f32,0.0f32)
+    let opposite=cheek_shift(-0.55f32,9.61f32,9.18f32,0.0f32)
+    let active=cheek_shift(0.55f32,9.61f32,9.18f32,1.0f32)
+    let other=cheek_shift(-0.55f32,9.61f32,9.18f32,1.0f32)
+    let sag=0.9781476f32*(rest[1]-opposite[1])-0.2079117f32*(rest[2]-opposite[2])
+    let lift=0.9781476f32*(active[1]-other[1])-0.2079117f32*(active[2]-other[2])
+    assert sag< -0.015f32 && sag> -0.070f32
+    assert lift>0.010f32 && lift<0.060f32
+    assert rest[0]> -opposite[0] && rest[2]>opposite[2]
+}

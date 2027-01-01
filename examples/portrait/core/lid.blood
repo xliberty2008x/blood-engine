@@ -1,0 +1,17 @@
+namespace portrait
+
+// Three samples of a measured profile. Dimensionless lateral coordinate
+// u in [-1,1]. A quadratic Bezier with a separate middle control value.
+// Apply the offset before closure, scaled by sqrt(1-u^2), so that the ends
+// coincide at both canthi for all values of the controls.
+pub fn lid_profile(u: f32, inner: f32, middle: f32, outer: f32) -> f32 {
+    let a=std.f32.clamp(0.5f32+0.5f32*u,0.0f32,1.0f32)
+    let b=1.0f32-a
+    2.0f32*std.f32.sqrt(a*b)*(b*b*inner+2.0f32*a*b*middle+a*a*outer)
+}
+
+test "profile has pinned endpoints" {
+    assert lid_profile(-1.0f32,0.2f32,0.3f32,0.4f32)==0.0f32
+    assert lid_profile(1.0f32,0.2f32,0.3f32,0.4f32)==0.0f32
+    assert std.f32.abs(lid_profile(0.0f32,0.2f32,0.3f32,0.4f32)-0.3f32)<0.00001f32
+}
