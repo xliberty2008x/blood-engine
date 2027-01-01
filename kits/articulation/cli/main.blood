@@ -1,0 +1,43 @@
+namespace assemble
+
+fn header(bytes:[u8]) -> u64 {
+    if bytes.len()<44 || bytes[0..4]!=b"RIFF" || bytes[8..16]!=b"WAVEfmt " ||
+       bytes[36..40]!=b"data" || bytes[16..24]!=[16u8,0,0,0,1,0,2,0] ||
+       bytes[32..36]!=[4u8,0,16,0] { return 0 }
+    let length=0u64
+    let rate=0u64
+    let riff=0u64
+    let speed=0u64
+    for j in 0u64..4u64 {
+        length=length*256+bytes[43-j].to_u64()
+        rate=rate*256+bytes[27-j].to_u64()
+        riff=riff*256+bytes[7-j].to_u64()
+        speed=speed*256+bytes[31-j].to_u64()
+    }
+    if length==0 || length!=bytes.len()-44 || riff!=bytes.len()-8 || length%4!=0 || speed!=rate*4 {return 0}
+    rate
+}
+
+fn join(args:[str]) -> u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    if args.len()<4 {return 2}
+    let wav=std.sys.Fs.read(args[2])?
+    let hz=header(wav)
+    if hz==0 { std.sys.Stdio.eprintln("wav: supply a 44-byte stereo PCM16 RIFF header followed by complete frames");return 1 }
+    let parts:Vec<Vec<u8>>=[]
+    for i in 3u64..args.len() {parts.push(std.sys.Fs.read(args[i])?)}
+    let movie=try {soundfilm.assemble(parts,wav[44..wav.len()],hz)?}
+        catch {soundfilm.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}}
+    std.sys.Fs.write(args[1],movie)?
+    0
+}
+
+pub fn main() -> u8 needs {std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process} {
+    let args=std.os.args()
+    try {
+        if args.len()>=3 && args[0]=="build" {return build(args[1],args[2],args[3..args.len()])?}
+        if args.len()>=4 && args[0]=="join" {return join(args)?}
+    } catch {std.sys.IoError{path,kind}=>{std.sys.Stdio.eprintln("$kind $path");return 1}}
+    std.sys.Stdio.eprintln("assemble build DOCUMENT.json EXISTING_FOLDER [SURFACES.glb|- [STEREO.wav ...]]")
+    std.sys.Stdio.eprintln("assemble join OUT.mp4 MIX.wav PART.mp4 ...")
+    2
+}
