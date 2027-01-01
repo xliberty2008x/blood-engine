@@ -1,0 +1,138 @@
+namespace contact
+
+/// A box from `lo` to `hi` with its faces outwards.
+fn block(lo: V, hi: V) -> (Vec<f32>, Vec<u32>) {
+    let p: Vec<f32> = []
+    for i in 0u64..8 {
+        p.push((if i & 1 == 0 { lo.x } else { hi.x }).to_f32())
+        p.push((if i & 2 == 0 { lo.y } else { hi.y }).to_f32())
+        p.push((if i & 4 == 0 { lo.z } else { hi.z }).to_f32())
+    }
+    (p, [0u32, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5])
+}
+
+priv fn near(a: V, b: V, by: f64) -> bool { a.sub(b).long() < by }
+
+test "contact: a floor of many faces is one plane, whatever a point is above" {
+    let (p, t): (Vec<f32>, Vec<u32>) = ([], [])
+    for i in 0u64..11 { for j in 0u64..11 { for x in [i.to_f32() * 0.1 - 0.5, 0.0, j.to_f32() * 0.1 - 0.5] { p.push(x) } } }
+    for i in 0u32..10 {
+        for j in 0u32..10 {
+            let a = i * 11 + j
+            // The diagonals go now one way, now the other.
+            let four = if (i + j) % 2 == 0 { [a, a + 1, a + 12, a, a + 12, a + 11] } else { [a, a + 1, a + 11, a + 1, a + 12, a + 11] }
+            for k in four { t.push(k) }
+        }
+    }
+    let s = Shape.build(p, t)?
+    let hits: Vec<collide.Hit> = []
+    for (x, z) in [(0.013f64, 0.027f64), (0.1, 0.05), (0.1, 0.1), (0.05, 0.05), (0.0999999, 0.1000001), (0.2, 0.000001), (-0.31, 0.29)] {
+        for side in [1.0f64, -1.0] {
+            let at = vec(x, side * 0.001, z)
+            let n = s.look(at, 0.15, mut hits)
+            let w = s.walls(n, at, 0.05)
+            assert w.count == 1
+            assert near(w.of[0].out, vec(0.0, side, 0.0), 0.0001)
+        }
+    }
+    // A point that slides a millimetre above the floor never meets the sides of the faces ahead.
+    let was = vec(-0.44, 0.001, -0.37)
+    let n = s.look(was, 0.02, mut hits)
+    for _ in 0u64..800 {
+        let next = was.add(vec(0.001, 0.0, 0.0009))
+        if !n.holds(was, 0.005) { n = s.look(was, 0.02, mut hits) }
+        let w = s.walls(n, was, 0.005)
+        assert w.count == 1
+        assert std.f64.abs(next.sub(w.of[0].at).dot(w.of[0].out) - 0.001) < 0.0000001
+        was = next
+    }
+}
+
+test "contact: a box holds a point outside at a face, an edge and a corner, and inside in three walls" {
+    let (p, t) = block(vec(0.0, 0.0, 0.0), vec(1.0, 1.0, 1.0))
+    let s = Shape.build(p, t)?
+    let hits: Vec<collide.Hit> = []
+    let k = std.f64.sqrt(0.5)
+    let c = std.f64.sqrt(1.0 / 3.0)
+    for (at, out) in [
+        (vec(0.4, 1.01, 0.3), vec(0.0, 1.0, 0.0)), (vec(1.01, 1.01, 0.3), vec(k, k, 0.0)), (vec(1.01, 1.01, 1.01), vec(c, c, c))
+        (vec(0.4, 0.99, 0.3), vec(0.0, -1.0, 0.0))
+    ] {
+        let w = s.walls(s.look(at, 0.1, mut hits), at, 0.05)
+        assert w.count == 1
+        assert near(w.of[0].out, out, 0.0001)
+    }
+    let at = vec(0.99, 0.02, 0.03)
+    let w = s.walls(s.look(at, 0.1, mut hits), at, 0.05)
+    assert w.count == 3
+    assert near(w.of[0].out, vec(-1.0, 0.0, 0.0), 0.0001)
+    assert near(w.of[1].out, vec(0.0, 1.0, 0.0), 0.0001)
+    assert near(w.of[2].out, vec(0.0, 0.0, 1.0), 0.0001)
+    // Far away nothing holds it, and it knows how far it may go before it has to look again.
+    let at = vec(0.5, 4.0, 0.5)
+    let n = s.look(at, 0.1, mut hits)
+    assert s.walls(n, at, 0.05).count == 0
+    assert n.holds(vec(0.5, 1.2, 0.5), 0.05)
+    assert !n.holds(vec(0.5, 1.04, 0.5), 0.05)
+    // In an empty world nothing is near, however far a point goes.
+    let s = Shape.build([], [])?
+    let n = s.look(at, 0.1, mut hits)
+    assert n.holds(vec(1000.0, 0.0, 0.0), 0.05) && s.walls(n, at, 0.05).count == 0
+}
+
+test "contact: edges know how far the surface turns and which side is the outer one" {
+    let (p, t) = block(vec(0.0, 0.0, 0.0), vec(1.0, 0.5, 0.2))
+    let s = Shape.build(p, t)?
+    let sharp = s.sharp(0.5)
+    assert sharp.len() == 12
+    for r in sharp {
+        assert std.f64.abs(r.bend - std.f64.PI * 0.5) < 0.0001
+        // Away from the block and in the middle between its two faces, whatever their sizes.
+        let (away, nose) = (r.a.add(r.b).mul(0.5).sub(vec(0.5, 0.25, 0.1)), r.nose())
+        for (side, x) in [(away.x, nose.x), (away.y, nose.y), (away.z, nose.z)] {
+            let wanted = if std.f64.abs(side) < 0.0001 { 0.0 } else { std.f64.sqrt(0.5) * (if side > 0.0 { 1.0 } else { -1.0 }) }
+            assert std.f64.abs(x - wanted) < 0.0001
+        }
+    }
+    // One triangle by itself has three rims, and a face without an area does not count.
+    let s = Shape.build([0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0], [0u32, 1, 2, 0, 1, 3])?
+    let sharp = s.sharp(3.0)
+    assert sharp.len() == 3
+    assert sharp[0].nose().sub(vec(0.0, 0.0, -1.0)).long() < 0.0001
+}
+
+test "contact: among random faces the first plane is at the nearest point of all" {
+    let rng = 7u64
+    let (p, t): (Vec<f32>, Vec<u32>) = ([], [])
+    for i in 0u32..500 {
+        let middle: [f32; 3] = [0.0; 3]
+        for k in 0u64..3 { rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); middle[k] = (rng >> 40).to_f32() / 16777216.0 }
+        for _ in 0u64..3 {
+            for k in 0u64..3 { rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); p.push(middle[k] + (rng >> 40).to_f32() / 16777216.0 * 0.2) }
+        }
+        for k in 0u32..3 { t.push(3 * i + k) }
+    }
+    let s = Shape.build(p, t)?
+    let hits: Vec<collide.Hit> = []
+    let crowded = 0u64
+    for _ in 0u64..1000 {
+        let at: [f64; 3] = [0.0; 3]
+        for k in 0u64..3 { rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); at[k] = (rng >> 40).to_f64() / 16777216.0 }
+        let q = vec(at[0], at[1], at[2])
+        let n = s.look(q, 0.15, mut hits)
+        // Every face on its own.
+        let best = 1.0e30f64
+        let many = 0u64
+        for f in s.faces {
+            let far = f.nearest(q).at.sub(q).long()
+            best = std.f64.min(best, far)
+            if far <= 0.15 { many += 1 }
+        }
+        if many > FACES { crowded += 1; assert n.free < 0.15 } else { assert many == n.count }
+        let w = s.walls(n, q, 0.15)
+        if best > 0.15 { assert w.count == 0; assert std.f64.abs(n.free - best) < 0.00001; continue }
+        assert std.f64.abs(w.of[0].at.sub(q).long() - best) < 0.000001
+        for i in 0..w.count { assert w.of[i].at.sub(q).long() <= 0.150001 }
+    }
+    assert crowded > 100
+}

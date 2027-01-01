@@ -1,0 +1,16 @@
+/// What a point near still things may not cross.
+namespace contact
+
+/// A place or a direction in metres. Y is up.
+@derive(Copy, Show)
+pub struct V { pub x: f64, pub y: f64, pub z: f64 }
+
+@inline pub fn vec(x: f64, y: f64, z: f64) -> V { V { x, y, z } }
+@inline pub fn V.add(a: V, b: V) -> V { V { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline pub fn V.sub(a: V, b: V) -> V { V { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline pub fn V.mul(a: V, k: f64) -> V { V { x: a.x * k, y: a.y * k, z: a.z * k } }
+@inline pub fn V.dot(a: V, b: V) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V.cross(a: V, b: V) -> V { V { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+@inline pub fn V.long(a: V) -> f64 { std.f64.sqrt(a.dot(a)) }
+/// The same way, one metre long. A zero vector stays as it is.
+@inline pub fn V.unit(a: V) -> V { let long = a.long(); if long > 0.0 { a.mul(1.0 / long) } else { a } }

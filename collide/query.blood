@@ -35,18 +35,23 @@ priv fn lower_bound(b: Bounds, p: V) -> f64 {
     sum
 }
 
-pub fn Mesh.nearest(mesh: Mesh, point: [f32]) -> Hit fails { Problem } {
+pub fn Mesh.nearest(mesh: Mesh, point: [f32]) -> Hit fails { Problem } { mesh.nearest_from(point,0)? }
+
+/// The same, begun at a triangle that is likely to be near, such as the one that was nearest to a point
+/// close by. The answer is the same, whichever it is, but it is found sooner.
+pub fn Mesh.nearest_from(mesh: Mesh, point: [f32], first: u64) -> Hit fails { Problem } {
     let p = vector(point,"point")?
-    let q = closest(face(mesh.positions,mesh.indices,0),p)
+    if first >= mesh.indices.len()/3 { fail problem("index","first","use a zero-based face of the mesh") }
+    let q = closest(face(mesh.positions,mesh.indices,first),p)
     let best = squared(sub(q,p))
-    let id = 0u64
+    let id = first
     let i = 0u64
     while i < mesh.nodes.len() {
         let node = mesh.nodes[i]
         i += 1
         if lower_bound(node.bounds,p) > best {
             i = node.next
-        } else if node.next == i && node.id != 0 {
+        } else if node.next == i && node.id != first {
             let candidate = closest(face(mesh.positions,mesh.indices,node.id),p)
             let dist = squared(sub(candidate,p))
             if dist < best || (dist == best && node.id < id) {
@@ -57,6 +62,28 @@ pub fn Mesh.nearest(mesh: Mesh, point: [f32]) -> Hit fails { Problem } {
         }
     }
     hit(id,p,q,0.0)
+}
+
+/// Every triangle no farther than `radius` metres from the point, each with its nearest point, in the
+/// order of the tree. `out` is emptied first, so it can be used again.
+pub fn Mesh.near(mesh: Mesh, point: [f32], radius: f32, mut out: Vec<Hit>) fails { Problem } {
+    let p = vector(point,"point")?
+    if !std.f32.is_finite(radius) || radius < 0.0 {
+        fail problem("radius","radius","supply a finite nonnegative distance in metres")
+    }
+    out.clear()
+    let most = radius.to_f64()*radius.to_f64()
+    let i = 0u64
+    while i < mesh.nodes.len() {
+        let node = mesh.nodes[i]
+        i += 1
+        if lower_bound(node.bounds,p) > most {
+            i = node.next
+        } else if node.next == i {
+            let q = closest(face(mesh.positions,mesh.indices,node.id),p)
+            if squared(sub(q,p)) <= most { out.push(hit(node.id,p,q,0.0)) }
+        }
+    }
 }
 
 priv fn reaches(b: Bounds, p: V, d: V, limit: f64) -> bool {

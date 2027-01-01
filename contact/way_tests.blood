@@ -1,0 +1,92 @@
+/// Closed things have an outside, and that decides which way something may go.
+namespace contact
+
+/// A bar along Z from 0 to 1 whose section goes round to the left through these corners.
+priv fn bar(ring: [(f64, f64)], caps: [(u32, u32, u32)]) -> (Vec<f32>, Vec<u32>) {
+    let (p, t): (Vec<f32>, Vec<u32>) = ([], [])
+    let n = ring.len().to_u32()
+    for z in [0.0f64, 1.0] { for (x, y) in ring { p.push(x.to_f32()); p.push(y.to_f32()); p.push(z.to_f32()) } }
+    for i in 0u32..n { let k = (i + 1) % n; for q in [i, k, k + n, i, k + n, i + n] { t.push(q) } }
+    for (a, b, c) in caps { for q in [c, b, a, a + n, b + n, c + n] { t.push(q) } }
+    (p, t)
+}
+priv fn hollow(s: Shape) -> bool {
+    for r in s.sharp(0.5) { if r.a.x == 1.0 && r.a.y == 1.0 && r.b.x == 1.0 && r.b.y == 1.0 { return true } }
+    false
+}
+
+test "contact: an edge that goes into something closed is none, whichever way round its faces are" {
+    let ring = [(0.0f64, 0.0f64), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)]
+    let caps = [(0u32, 1u32, 3u32), (1, 2, 3), (0, 3, 4), (0, 4, 5)]
+    let (p, t) = bar(ring, caps)
+    let s = Shape.build(p, t)?
+    // Six along the bar, one of them in the hollow, and six around each end.
+    assert s.sharp(0.5).len() == 17 && !hollow(s)
+    let other: Vec<u32> = []
+    for i in 0..t.len() / 3 { for k in [2u64, 1, 0] { other.push(t[3 * i + k]) } }
+    let s = Shape.build(p, other)?
+    assert s.sharp(0.5).len() == 17 && !hollow(s)
+    // With a hole in it, what lies on it may be on either side.
+    let (p, t) = bar(ring, [caps[0], caps[1], caps[2]])
+    assert hollow(Shape.build(p, t)?)
+}
+
+test "contact: a way knows what it goes into and what it comes out of" {
+    let (p, t) = block(vec(0.0, 0.0, 0.0), vec(1.0, 1.0, 1.0))
+    let s = Shape.build(p, t)?
+    let (up, above, in, below) = (vec(0.0, 1.0, 0.0), vec(0.4, 1.5, 0.3), vec(0.4, 0.5, 0.3), vec(0.4, -0.5, 0.3))
+    assert s.passes(above, in, up) == -1 && s.passes(in, above, up) == 1
+    // The other side of the box doesn't look up.
+    assert s.passes(above, below, up) == -1 && s.passes(below, above, up) == 1
+    let .Some(w) = s.meets(above, below) else { assert false; return }
+    assert w.at.sub(vec(0.4, 1.0, 0.3)).long() < 0.000001 && w.out.sub(up).long() < 0.000001
+    let .Some(w) = s.meets(in, above) else { assert false; return }
+    assert w.out.add(up).long() < 0.000001
+    assert !(s.meets(above, vec(0.4, 1.1, 0.3)) is .Some(_))
+    let .Some(w) = s.goes_in(above, below) else { assert false; return }
+    assert w.at.sub(vec(0.4, 1.0, 0.3)).long() < 0.000001 && w.out.sub(up).long() < 0.000001
+    assert !(s.goes_in(in, above) is .Some(_))
+    // It stops in front of the box, but comes out of it as if nothing were there.
+    assert s.enters(above, below, 0.1, 0.0).sub(vec(0.4, 1.1, 0.3)).long() < 0.000001
+    assert s.enters(in, above, 0.1, 0.0).sub(above).long() == 0.0
+    // A sheet of paper looks both ways, and lets something out only when that begins close to it.
+    let s = Shape.build([0.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0], [0u32, 1, 2, 0, 2, 3])?
+    let (above, below) = (vec(0.4, 0.5, 0.3), vec(0.4, -0.5, 0.3))
+    assert s.passes(above, below, up) == -1 && s.passes(below, above, up) == 1
+    assert s.enters(below, above, 0.1, 0.0).sub(vec(0.4, -0.1, 0.3)).long() < 0.000001
+    let close = vec(0.4, -0.01, 0.3)
+    assert s.enters(close, above, 0.1, 0.02).sub(above).long() == 0.0
+    assert s.enters(close, above, 0.005, 0.0).sub(vec(0.4, -0.005, 0.3)).long() < 0.000001
+}
+
+test "contact: what is just inside comes out, and an edge in or at another thing is shut" {
+    let (p, t) = block(vec(0.0, 0.0, 0.0), vec(1.0, 0.2, 1.0))
+    // A bar goes into the box, and a wall stands 4 cm beside it.
+    let first = (p.len() / 3).to_u32()
+    for (lo, hi) in [(vec(0.4, 0.1, 0.4), vec(0.43, 0.5, 0.43)), (vec(1.04, 0.0, 0.0), vec(1.2, 1.0, 1.0))] {
+        let (q, u) = block(lo, hi)
+        let n = (p.len() / 3).to_u32()
+        for x in q { p.push(x) }
+        for k in u { t.push(n + k) }
+    }
+    assert first == 8
+    let s = Shape.build(p, t)?
+    let gap = 0.001
+    assert s.outside(vec(0.7, 0.198, 0.7), gap).sub(vec(0.7, 0.2 + gap, 0.7)).long() < 0.000001
+    // In the middle of the bar no side is the nearest one. Above the box nothing has to come out.
+    for q in [vec(0.415, 0.4, 0.415), vec(0.7, 0.2005, 0.7)] { assert s.outside(q, gap).sub(q).long() == 0.0 }
+    // Beside the bar's foot it would come out into the bar.
+    let q = vec(0.415, 0.199, 0.415)
+    assert s.outside(q, gap).sub(q).long() == 0.0
+    let slant = std.f64.sqrt(0.5)
+    // The bar's lower edge is in the box. The box's edge has room up to the wall.
+    assert s.shuts(vec(0.43, 0.1, 0.415), vec(slant, -slant, 0.0), 0.0, 0.5)
+    assert !s.shuts(vec(0.43, 0.5, 0.415), vec(slant, slant, 0.0), 0.002, 0.5)
+    assert s.shuts(vec(1.0, 0.2, 0.5), vec(1.0, 0.0, 0.0), 0.05, 0.05)
+    assert !s.shuts(vec(1.0, 0.2, 0.5), vec(1.0, 0.0, 0.0), 0.03, 0.03)
+    // Around a point as far as it has looked there may be something, or there is nothing for sure.
+    let hits: Vec<collide.Hit> = []
+    let n = s.look(vec(0.7, 1.2, 0.7), 0.1, mut hits)
+    assert n.maybe(vec(0.7, 1.2, 0.7), 1.1) && !n.maybe(vec(0.7, 1.2, 0.7), 0.3)
+    assert NOWHERE.maybe(vec(0.0, 0.0, 0.0), 0.0)
+}

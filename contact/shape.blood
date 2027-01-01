@@ -1,0 +1,317 @@
+namespace contact
+
+/// Faces of things that stand still. Thin and open ones work like solid ones, from either side. It may
+/// also be empty.
+pub struct Shape {
+    mesh: Option<collide.Mesh> = .None
+    faces: Vec<Face> = []
+    ridges: Vec<Ridge> = []
+    /// The places of the corners, which of them each face has, and which ridge is at each of its sides,
+    /// counted from 1, or 0 where there is none.
+    points: Vec<V> = []
+    corners: Vec<[u32; 3]> = []
+    sides: Vec<[u32; 3]> = []
+    /// The corners of the faces at each place, from `ways[i]` to `ways[i + 1]`: four times the face and the corner.
+    ways: Vec<u32> = []
+    fans: Vec<u32> = []
+}
+
+/// A triangle and, over each of its sides, the far corner of the face that goes on there. `out` tells on
+/// which side of it is the outside: 1 where its corners go round to the left, -1 on the other one, and 0
+/// if it belongs to something open, where both sides are.
+@derive(Copy)
+struct Face { a: V, b: V, c: V, past: [V; 3], open: [bool; 3] = [true; 3], out: f64 = 0.0 }
+
+/// An edge between two faces, or the rim of one.
+@derive(Copy)
+pub struct Ridge {
+    pub a: V
+    pub b: V
+    /// The ways along its faces, square to the edge. A rim has the same one twice.
+    pub sides: [V; 2]
+    /// How far the surface turns over the edge, in radians. A rim turns all the way round.
+    pub bend: f64
+    /// How wide the narrower of the two faces is, in metres.
+    pub wide: f64
+}
+
+/// The way in which the edge sticks out, halfway between its faces. An edge that doesn't turn has none.
+pub fn Ridge.nose(r: Ridge) -> V { r.sides[0].add(r.sides[1]).mul(-1.0).unit() }
+
+/// Is there nothing at all?
+pub fn Shape.is_empty(s: Shape) -> bool { s.faces.len() == 0 }
+
+/// Is there a face between two points?
+pub fn Shape.between(s: Shape, p: V, q: V) -> bool {
+    let .Some(mesh) = s.mesh else { return false }
+    let d = q.sub(p)
+    let hit = mesh.sweep([p.x.to_f32(), p.y.to_f32(), p.z.to_f32()], [d.x.to_f32(), d.y.to_f32(), d.z.to_f32()], 1.0) catch { _ => return false }
+    hit is .Some(_)
+}
+
+/// Faces closer together than this count as one, in metres.
+const SAME: f64 = 0.000001
+
+/// The first face on the straight way from `p` to `q` that is at least `past` metres from `p`: how far it is and which one.
+fn Shape.next(s: Shape, p: V, q: V, past: f64) -> Option<(f64, Face)> {
+    let .Some(mesh) = s.mesh else { return .None }
+    let long = q.sub(p).long()
+    if !(long > past) { return .None }
+    let way = q.sub(p).mul(1.0 / long)
+    let (o, d) = (p.add(way.mul(past)), way.mul(long - past))
+    let hit = mesh.sweep([o.x.to_f32(), o.y.to_f32(), o.z.to_f32()], [d.x.to_f32(), d.y.to_f32(), d.z.to_f32()], 1.0) catch { _ => return .None }
+    let .Some(h) = hit else { return .None }
+    .Some((past + h.distance, s.faces[h.triangle]))
+}
+
+/// The first face on the straight way from `p` to `q`: where, and square to it on the side of `p`.
+pub fn Shape.meets(s: Shape, p: V, q: V) -> Option<Wall> {
+    let .Some(hit) = s.next(p, q, 0.0) else { return .None }
+    let (way, up) = (q.sub(p).unit(), hit.1.up().unit())
+    .Some(Wall { at: p.add(way.mul(hit.0)), out: if up.dot(way) > 0.0 { up.mul(-1.0) } else { up } })
+}
+
+/// The same, but only if the way goes into something there. From inside of something closed it can only come
+/// out, and that is none.
+pub fn Shape.goes_in(s: Shape, p: V, q: V) -> Option<Wall> {
+    let .Some(hit) = s.next(p, q, 0.0) else { return .None }
+    let (way, up) = (q.sub(p).unit(), hit.1.up().unit())
+    if up.dot(way) * hit.1.out > 0.0 { return .None }
+    .Some(Wall { at: p.add(way.mul(hit.0)), out: if up.dot(way) > 0.0 { up.mul(-1.0) } else { up } })
+}
+
+/// Is there no room for anything at an edge or corner `p`, on the way out from it? The first face there is
+/// nearer than `near` metres, or it is within `far` metres and `p` is inside of the closed thing that it is part of.
+pub fn Shape.shuts(s: Shape, p: V, way: V, near: f64, far: f64) -> bool {
+    let .Some(hit) = s.next(p, p.add(way.mul(far)), LEAVES) else { return false }
+    hit.0 < near || hit.1.up().dot(way) * hit.1.out > 0.0
+}
+
+/// This far from an edge its own faces are left behind, in metres.
+const LEAVES: f64 = 0.00001
+
+/// A point that is just inside of something closed comes out, `gap` metres in front of it. Where the other
+/// side is hardly farther away, as in the middle of a bar, it stays, and so does one that would only get
+/// into the next thing.
+pub fn Shape.outside(s: Shape, p: V, gap: f64) -> V {
+    let .Some(mesh) = s.mesh else { return p }
+    let hit = mesh.nearest([p.x.to_f32(), p.y.to_f32(), p.z.to_f32()]) catch { _ => return p }
+    let foot = vec(hit.point[0].to_f64(), hit.point[1].to_f64(), hit.point[2].to_f64())
+    let deep = foot.sub(p).long()
+    if !(deep > 0.0) { return p }
+    let way = foot.sub(p).mul(1.0 / deep)
+    if !s.shuts(p, way, 0.0, deep * 1.01 + LEAVES) || s.between(p, p.sub(way.mul(SHALLOW * deep))) { return p }
+    let out = foot.add(way.mul(gap))
+    if s.shuts(foot, way, gap, 0.5) { p } else { out }
+}
+
+/// Something is just inside if the other side is this many times farther away.
+const SHALLOW: f64 = 3.0
+
+/// How often the straight way from `p` to `q` goes out through faces that look to `side`, less how often it
+/// goes in through them. Where that is not 0, a face that looks there is between the two. A bump on the way
+/// goes in and out again, and the far side of something thin doesn't look there.
+pub fn Shape.passes(s: Shape, p: V, q: V, side: V) -> i64 {
+    let (way, gone, sum) = (q.sub(p), 0.0f64, 0i64)
+    while s.next(p, q, gone) is .Some(hit) {
+        let up = hit.1.up()
+        // A face of something open looks both ways.
+        if hit.1.out == 0.0 || up.dot(side) * hit.1.out > 0.0 { sum += if (up.dot(way) > 0.0) == (up.dot(side) > 0.0) { 1 } else { -1 } }
+        gone = hit.0 + SAME
+    }
+    sum
+}
+
+/// How far a point gets on the straight way from `from` to `to` before it comes nearer than `gap` metres to
+/// something that it would go into. It may come out of anything: a line inside of a bar is held by the bar.
+/// So does something open let it out within `near` metres, if it looks away from there.
+pub fn Shape.enters(s: Shape, from: V, to: V, gap: f64, near: f64) -> V {
+    let way = to.sub(from)
+    let long = way.long()
+    if !(long > 0.0) { return to }
+    let on = from.add(way.mul((long + gap) / long))
+    let gone = 0.0f64
+    while s.next(from, on, gone) is .Some(hit) {
+        let in = hit.1.up().dot(way) * (if hit.1.out < 0.0 { -1.0 } else { 1.0 }) < 0.0
+        if in || (hit.1.out == 0.0 && hit.0 > near) { return from.add(way.mul(std.f64.max(0.0, std.f64.min(1.0, (hit.0 - gap) / long)))) }
+        gone = hit.0 + SAME
+    }
+    to
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Spot { x: u32, y: u32, z: u32 }
+@derive(Copy, Eq, Hash)
+priv struct Pair { a: u32, b: u32 }
+
+/// `positions` holds x, y, z in metres, `indices` three points of each triangle. Points in the same
+/// place are one. Triangles without an area are left out.
+pub fn Shape.build(positions: [f32], indices: [u32]) -> Shape fails { collide.Problem } {
+    if positions.len() % 3 != 0 || indices.len() % 3 != 0 { fail collide.Problem { code: "layout", at: "mesh", message: "supply complete xyz and index triples" } }
+    for i in 0..indices.len() {
+        if indices[i].to_u64() >= positions.len() / 3 { fail collide.Problem { code: "index", at: "indices[$i]", message: "use a zero-based vertex index within positions" } }
+    }
+    let ids: Map<Spot, u32> = Map.new()
+    let (points, same): (Vec<V>, Vec<u32>) = ([], [])
+    for i in 0..positions.len() / 3 {
+        let (x, y, z) = (positions[3 * i], positions[3 * i + 1], positions[3 * i + 2])
+        // -0 and 0 are one place.
+        let spot = Spot { x: (x + 0.0).to_bits(), y: (y + 0.0).to_bits(), z: (z + 0.0).to_bits() }
+        if ids.get_cloned(spot) is .Some(k) { same.push(k) } else {
+            ids.insert(spot, points.len().to_u32())
+            same.push(points.len().to_u32())
+            points.push(vec(x.to_f64(), y.to_f64(), z.to_f64()))
+        }
+    }
+    let kept: Vec<u32> = Vec.with_capacity(indices.len())
+    let s = Shape {}
+    // Faces that hang together lead to the first of them.
+    let first: Vec<u32> = []
+    // The faces at each edge, four at most.
+    let edges: Map<Pair, [u32; 5]> = Map.new()
+    let order: Vec<Pair> = []
+    for t in 0..indices.len() / 3 {
+        let k = [same[indices[3 * t].to_u64()], same[indices[3 * t + 1].to_u64()], same[indices[3 * t + 2].to_u64()]]
+        let (a, b, c) = (points[k[0].to_u64()], points[k[1].to_u64()], points[k[2].to_u64()])
+        if !(b.sub(a).cross(c.sub(a)).long() > 0.0) { continue }
+        let id = s.faces.len().to_u32()
+        for i in 0u64..3 { kept.push(indices[3 * t + i]) }
+        s.faces.push(Face { a, b, c, past: [c, a, b] })
+        s.corners.push(k)
+        first.push(id)
+        for i in 0u64..3 {
+            let (p, q) = (k[i], k[(i + 1) % 3])
+            let pair = if p < q { Pair { a: p, b: q } } else { Pair { a: q, b: p } }
+            let at = edges.get_cloned(pair) ?? [0u32; 5]
+            if at[0] == 0 { order.push(pair) }
+            if at[0] < 4 { at[0] += 1; at[at[0].to_u64()] = 4u32 * id + i.to_u32() }
+            edges.insert(pair, at)
+        }
+    }
+    if s.faces.len() == 0 { return s }
+    // Something is closed if two faces meet at each of its edges, one after the other the same way round.
+    let closed: Vec<bool> = Vec.filled(s.faces.len(), true)
+    // How far the second face at an edge rises over the first one.
+    let rises: Vec<(u32, f64)> = []
+    let around: Vec<[u32; 5]> = []
+    for pair in order {
+        let at = edges.get_cloned(pair) ?? [0u32; 5]
+        let n = at[0].to_u64()
+        let (a, b) = (points[pair.a.to_u64()], points[pair.b.to_u64()])
+        let along = b.sub(a).unit()
+        let (sides, wide) = ([along; 2], 1.0e30f64)
+        for i in 0..n {
+            let (face, side) = ((at[i + 1] / 4).to_u64(), (at[i + 1] % 4).to_u64())
+            let far = s.faces[face].far(side).sub(a)
+            let up = far.sub(along.mul(far.dot(along)))
+            wide = std.f64.min(wide, up.long())
+            if i < 2 { sides[i] = up.unit() }
+            if i == 0 { sides[1] = sides[0] }
+            if n == 1 { continue }
+            // Where three faces or more meet, each looks at the next.
+            let next = at[(i + 1) % n + 1]
+            s.faces[face].past[side] = s.faces[(next / 4).to_u64()].far((next % 4).to_u64())
+            s.faces[face].open[side] = false
+        }
+        let one = (at[1] / 4).to_u64()
+        for i in 1..n { join(mut first, at[1] / 4, at[i + 1] / 4) }
+        if n != 2 || s.faces[one].runs((at[1] % 4).to_u64(), a) == s.faces[(at[2] / 4).to_u64()].runs((at[2] % 4).to_u64(), a) { closed[one] = false }
+        rises.push((at[1] / 4, if n == 2 { s.faces[(at[2] / 4).to_u64()].far((at[2] % 4).to_u64()).sub(a).dot(s.faces[one].up()) } else { 0.0 }))
+        let bend = if n == 1 { std.f64.PI } else { std.f64.acos(std.f64.max(-1.0, std.f64.min(1.0, -sides[0].dot(sides[1])))) }
+        s.ridges.push(Ridge { a, b, sides, bend, wide })
+        around.push(at)
+    }
+    // How much room each closed thing takes: below 0 if its faces are the wrong way round.
+    let (whole, room): (Vec<bool>, Vec<f64>) = (Vec.filled(first.len(), true), Vec.filled(first.len(), 0.0))
+    let from = s.faces[0].a
+    for i in 0..first.len() {
+        let (k, f) = (root(mut first, i.to_u32()).to_u64(), s.faces[i])
+        if !closed[i] { whole[k] = false }
+        room[k] += f.a.sub(from).dot(f.b.sub(from).cross(f.c.sub(from))) / 6.0
+    }
+    for i in 0..first.len() {
+        let k = root(mut first, i.to_u32()).to_u64()
+        s.faces[i].out = if !whole[k] || std.f64.abs(room[k]) < LEAST { 0.0 } else if room[k] > 0.0 { 1.0 } else { -1.0 }
+    }
+    // Nothing outside of a closed thing can lie on an edge that goes in.
+    let ridges: Vec<Ridge> = []
+    s.sides = Vec.filled(s.faces.len(), [0u32; 3])
+    for i in 0..s.ridges.len() {
+        let (face, rise) = rises[i]
+        if rise * s.faces[face.to_u64()].out > 0.0 { continue }
+        ridges.push(s.ridges[i])
+        for k in 0..around[i][0].to_u64() { let q = around[i][k + 1]; s.sides[(q / 4).to_u64()][(q % 4).to_u64()] = ridges.len().to_u32() }
+    }
+    s.ridges = ridges
+    s.ways = Vec.filled(points.len() + 1, 0)
+    for f in s.corners { for k in 0u64..3 { s.ways[f[k].to_u64() + 1] += 1 } }
+    for i in 0..points.len() { s.ways[i + 1] += s.ways[i] }
+    let next = s.ways.clone()
+    s.fans = Vec.filled(3 * s.faces.len(), 0)
+    for i in 0..s.corners.len() { for k in 0u64..3 {
+        let p = s.corners[i][k].to_u64()
+        s.fans[next[p].to_u64()] = 4u32 * i.to_u32() + k.to_u32()
+        next[p] += 1
+    } }
+    s.points = points
+    s.mesh = .Some(collide.build(positions, kept)?)
+    s
+}
+
+/// Something closed that takes less room than this, in cubic metres, is flat.
+const LEAST: f64 = 1.0e-12
+
+/// The first of the faces that hang together with a face.
+priv fn root(mut first: Vec<u32>, i: u32) -> u32 {
+    let k = i
+    while first[k.to_u64()] != k {
+        first[k.to_u64()] = first[first[k.to_u64()].to_u64()]
+        k = first[k.to_u64()]
+    }
+    k
+}
+priv fn join(mut first: Vec<u32>, a: u32, b: u32) {
+    let (p, q) = (root(mut first, a), root(mut first, b))
+    if p < q { first[q.to_u64()] = p } else { first[p.to_u64()] = q }
+}
+
+/// Square to the face, on the side from which its corners go round to the left.
+fn Face.up(f: Face) -> V { f.b.sub(f.a).cross(f.c.sub(f.a)) }
+/// Does a side of the face begin at `p`?
+priv fn Face.runs(f: Face, side: u64, p: V) -> bool { let q = if side == 0 { f.a } else if side == 1 { f.b } else { f.c }; q.x == p.x && q.y == p.y && q.z == p.z }
+
+priv fn Face.far(f: Face, side: u64) -> V { if side == 0 { f.c } else if side == 1 { f.a } else { f.b } }
+
+/// The edges over which the surface turns by more than `bend` radians. Edges that go into something closed
+/// are left out.
+pub fn Shape.sharp(s: Shape, bend: f64) -> Vec<Ridge> {
+    let out: Vec<Ridge> = []
+    for r in s.ridges { if r.bend > bend { out.push(r) } }
+    out
+}
+
+/// The point of a face that is nearest to another: where it is, and whether that is inside, 0, on
+/// one of the sides, 1 to 3, or in a corner, 4.
+@derive(Copy)
+struct Foot { at: V, part: u64 }
+
+fn Face.nearest(f: Face, p: V) -> Foot {
+    let (ab, ac, ap) = (f.b.sub(f.a), f.c.sub(f.a), p.sub(f.a))
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+    if d1 <= 0.0 && d2 <= 0.0 { return Foot { at: f.a, part: 4 } }
+    let bp = p.sub(f.b)
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp))
+    if d3 >= 0.0 && d4 <= d3 { return Foot { at: f.b, part: 4 } }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return Foot { at: f.a.add(ab.mul(d1 / (d1 - d3))), part: 1 } }
+    let cp = p.sub(f.c)
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp))
+    if d6 >= 0.0 && d5 <= d6 { return Foot { at: f.c, part: 4 } }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return Foot { at: f.a.add(ac.mul(d2 / (d2 - d6))), part: 3 } }
+    let va = d3 * d6 - d5 * d4
+    let (u, w) = (d4 - d3, d5 - d6)
+    if va <= 0.0 && u >= 0.0 && w >= 0.0 { return Foot { at: f.b.add(f.c.sub(f.b).mul(u / (u + w))), part: 2 } }
+    let k = 1.0 / (va + vb + vc)
+    Foot { at: f.a.add(ab.mul(vb * k)).add(ac.mul(vc * k)), part: 0 }
+}

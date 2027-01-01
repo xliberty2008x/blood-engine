@@ -1,0 +1,104 @@
+namespace collide
+
+priv fn drawn(mut seed: u64) -> f64 {
+    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (seed >> 40).to_f64() / 16777216.0
+}
+
+// 120 triangles of all sizes and directions within a cube of 1 m.
+priv fn soup(mut seed: u64) -> Vec<f32> {
+    let points: Vec<f32> = []
+    for _ in 0u64..120 {
+        let middle = [drawn(mut seed), drawn(mut seed), drawn(mut seed)]
+        let size = 0.02 + 0.4 * drawn(mut seed)
+        for _ in 0u64..3 { for q in middle { points.push((q + size * (drawn(mut seed) - 0.5)).to_f32()) } }
+    }
+    points
+}
+
+// Points spread over a triangle, its corners and sides among them.
+priv fn spread(points: [f32], face: u64) -> Vec<V> {
+    let (a, b, c) = (xyz(points, 9 * face), xyz(points, 9 * face + 3), xyz(points, 9 * face + 6))
+    let out: Vec<V> = []
+    for i in 0u64..=9 {
+        for j in 0u64..=9 - i {
+            let (u, v) = (i.to_f64() / 9.0, j.to_f64() / 9.0)
+            let w = 1.0 - u - v
+            out.push(V { x: a.x * u + b.x * v + c.x * w, y: a.y * u + b.y * v + c.y * w, z: a.z * u + b.z * v + c.z * w })
+        }
+    }
+    out
+}
+
+test "collide: no pair of near triangles of two meshes is missed, wherever the one lies" {
+    let seed = 26u64
+    let (one, two) = (soup(mut seed), soup(mut seed))
+    let corners: Vec<u32> = Vec.from_fn(360, |k| k.to_u32())
+    let (a, b) = (build(one, corners)?, build(two, corners)?)
+    // One mesh for each triangle of the second says how far that one is.
+    let alone: Vec<Mesh> = []
+    for i in 0u64..120 { alone.push(build(two[9 * i..9 * i + 9], [0u32, 1, 2])?) }
+    // Turned by 0.7 about a slanted axis, and moved by a third of the cube.
+    let (s, c, t) = (std.f64.sin(0.7), std.f64.cos(0.7), 1.0 - std.f64.cos(0.7))
+    let n = [2.0f64 / 3.0, 1.0 / 3.0, 2.0 / 3.0]
+    let turned = Place {
+        x: [c + t * n[0] * n[0], t * n[0] * n[1] + s * n[2], t * n[0] * n[2] - s * n[1]]
+        y: [t * n[0] * n[1] - s * n[2], c + t * n[1] * n[1], t * n[1] * n[2] + s * n[0]]
+        z: [t * n[0] * n[2] + s * n[1], t * n[1] * n[2] - s * n[0], c + t * n[2] * n[2]]
+        at: [-0.3, 0.4, 0.1]
+    }
+    let (out, again): (Vec<(u32, u32)>, Vec<(u32, u32)>) = ([], [])
+    for place in [Place {}, turned] {
+        for reach in [0.0f64, 0.08] {
+            a.pairs(b, place, reach, mut out)
+            a.pairs(b, place, reach, mut again)
+            assert out == again
+            let got: Vec<bool> = Vec.filled(120 * 120, false)
+            for (i, j) in out {
+                let at = i.to_u64() * 120 + j.to_u64()
+                assert !got[at]
+                got[at] = true
+            }
+            // Points of the one that are within reach of the other prove that the pair belongs to it.
+            let near = 0u64
+            for i in 0u64..120 {
+                let over: Vec<[f32; 3]> = []
+                for p in spread(one, i) { let q = put(place, p); over.push([q.x.to_f32(), q.y.to_f32(), q.z.to_f32()]) }
+                for j in 0u64..120 {
+                    let least = 1.0e30f64
+                    for q in over { least = std.f64.min(least, alone[j].nearest(q)?.distance) }
+                    if least <= reach - 0.000001 { near += 1; assert got[i * 120 + j] }
+                    // What is told without need is not far: its planes are as near as it was asked for.
+                    if got[i * 120 + j] { assert least < reach + 0.25 }
+                }
+            }
+            if reach > 0.0 { assert near > 100 && out.len() >= near && out.len() < 2 * near }
+        }
+    }
+    // Far away from each other there are none.
+    a.pairs(b, Place { at: [3.0, 0.0, 0.0] }, 0.5, mut out)
+    assert out.len() == 0
+}
+
+test "collide: the search for the nearest triangle finds the same one from wherever it begins" {
+    let seed = 38u64
+    let points = soup(mut seed)
+    let mesh = build(points, Vec.from_fn(360, |k| k.to_u32()))?
+    for _ in 0u64..100 {
+        let p = [(1.4 * drawn(mut seed) - 0.2).to_f32(), (1.4 * drawn(mut seed) - 0.2).to_f32(), (1.4 * drawn(mut seed) - 0.2).to_f32()]
+        let right = mesh.nearest(p)?
+        for _ in 0u64..12 {
+            let h = mesh.nearest_from(p, (drawn(mut seed) * 120.0).to_u64())?
+            assert h.triangle == right.triangle && h.point == right.point && h.distance == right.distance
+        }
+    }
+    let code = try { let _ = mesh.nearest_from([0.0f32, 0.0, 0.0], 120)?; "" } catch { Problem { code, .. } => code }
+    assert code == "index"
+    // The box holds every point and touches one on each side.
+    let (lo, hi) = mesh.box()
+    for k in 0u64..3 {
+        let (least, most) = (1.0e30f64, -1.0e30f64)
+        for i in 0u64..360 { least = std.f64.min(least, points[3 * i + k].to_f64()); most = std.f64.max(most, points[3 * i + k].to_f64()) }
+        assert lo[k] == least && hi[k] == most
+    }
+}

@@ -1,0 +1,114 @@
+namespace contact
+
+/// Faces remembered for one point.
+const FACES: u64 = 12
+
+/// The faces around a point, and how far around it there are no others.
+@derive(Copy)
+pub struct Near { at: V, free: f64, count: u64 = 0, faces: [u32; 12] = [0u32; 12] }
+
+/// Nothing is known yet.
+pub const NOWHERE: Near = Near { at: V { x: 0.0, y: 0.0, z: 0.0 }, free: -1.0 }
+
+/// A plane through `at`. A point stays on the side where `out` leads.
+@derive(Copy)
+pub struct Wall { pub at: V = V { x: 0.0, y: 0.0, z: 0.0 }, pub out: V = V { x: 0.0, y: 0.0, z: 0.0 } }
+
+/// Up to three planes at once: a floor, a wall and another wall in a corner.
+@derive(Copy)
+pub struct Walls { pub count: u64 = 0, pub of: [Wall; 3] = [Wall {}; 3] }
+
+/// Look around a point. The faces within `radius` metres are remembered, or the nearest ones if they
+/// are many. `hits` is room to work in.
+pub fn Shape.look(s: Shape, p: V, radius: f64, mut hits: Vec<collide.Hit>) -> Near {
+    let point = [p.x.to_f32(), p.y.to_f32(), p.z.to_f32()]
+    let out = Near { at: p, free: radius }
+    let .Some(mesh) = s.mesh else { out.free = 1.0e30; return out }
+    mesh.near(point, radius.to_f32(), mut hits) catch { _ => return out }
+    if hits.len() == 0 {
+        let hit = mesh.nearest(point) catch { _ => return out }
+        out.free = hit.distance
+        return out
+    }
+    let n = std.num.min(hits.len(), FACES)
+    if hits.len() > FACES {
+        // The nearest ones first; of equal ones the first in the file.
+        hits.sort_by(|a, b| -> std.Ordering {
+            if a.distance < b.distance || (a.distance == b.distance && a.triangle < b.triangle) { .Less } else { .Greater }
+        })
+        out.free = hits[FACES].distance
+    }
+    for i in 0..n { out.faces[i] = hits[i].triangle.to_u32() }
+    out.count = n
+    out
+}
+
+/// Is `Near` still good for a point at `p` that has to know everything within `reach` metres?
+@inline pub fn Near.holds(n: Near, p: V, reach: f64) -> bool {
+    let gone = p.sub(n.at)
+    // Among very many faces the nearest ones are enough, so a little way is always allowed.
+    let free = std.f64.max(n.free - reach, reach * 0.05)
+    n.free >= 0.0 && gone.dot(gone) <= free * free
+}
+
+/// May there be a face within `far` metres of `p`, as far as is known?
+pub fn Near.maybe(n: Near, p: V, far: f64) -> bool { n.count > 0 || p.sub(n.at).long() + far >= n.free }
+
+/// The planes that a point at `from` may not cross, as far as they are within `reach` metres. The
+/// nearest is the first. A point on a floor made of many faces has one plane, not one for each face.
+pub fn Shape.walls(s: Shape, near: Near, from: V, reach: f64) -> Walls {
+    let out = Walls {}
+    if near.count == 0 { return out }
+    let feet = [Foot { at: from, part: 0 }; 12]
+    let far = [1.0e30f64; 12]
+    let least = 1.0e30f64
+    for i in 0..near.count {
+        let foot = s.faces[near.faces[i].to_u64()].nearest(from)
+        let d = from.sub(foot.at)
+        feet[i] = foot
+        far[i] = d.dot(d)
+        least = std.f64.min(least, far[i])
+    }
+    if !(least <= reach * reach) { return out }
+    for _ in 0..near.count {
+        let k = 0u64
+        for i in 1..near.count { if far[i] < far[k] { k = i } }
+        if !(far[k] <= reach * reach) { break }
+        let (foot, d) = (feet[k], from.sub(feet[k].at))
+        let long = std.f64.sqrt(far[k])
+        let first = far[k] <= least
+        far[k] = 1.0e30
+        let f = s.faces[near.faces[k].to_u64()]
+        if !first {
+            // Another face is nearer to a corner, or goes on over the side.
+            if foot.part == 4 { continue }
+            if foot.part > 0 && !f.open[foot.part - 1] {
+                let on = f.past[foot.part - 1].sub(foot.at)
+                if d.dot(on) > 0.000001 * long * on.long() { continue }
+            }
+        }
+        // A point on the face itself is on the side where the corners go round to the left.
+        let n = if long > 1.0e-12 { d.mul(1.0 / long) } else { f.b.sub(f.a).cross(f.c.sub(f.a)).unit() }
+        let known = false
+        for i in 0..out.count { if out.of[i].out.dot(n) > 0.99999 { known = true } }
+        if known { continue }
+        out.of[out.count] = Wall { at: foot.at, out: n }
+        out.count += 1
+        if out.count == 3 { break }
+    }
+    out
+}
+
+/// How far a point gets on the straight way from `from` to `to` before it comes nearer than `gap`
+/// metres to something.
+pub fn Shape.reach(s: Shape, from: V, to: V, gap: f64) -> V {
+    let .Some(mesh) = s.mesh else { return to }
+    let way = to.sub(from)
+    let long = way.long()
+    if !(long > 0.0) { return to }
+    // A little farther, for a point may not stop right at the face either.
+    let on = way.mul((long + gap) / long)
+    let hit = mesh.sweep([from.x.to_f32(), from.y.to_f32(), from.z.to_f32()], [on.x.to_f32(), on.y.to_f32(), on.z.to_f32()], 1.0) catch { _ => return from }
+    let .Some(h) = hit else { return to }
+    from.add(way.mul(std.f64.max(0.0, (h.distance - gap) / long)))
+}
