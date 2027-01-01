@@ -3,6 +3,7 @@
 Package {
     name: "engine"
     entry: "engine.main"
+    ffi: Ffi { symbols: ["setenv"] }
     caps: [.Fs, .Process, .Clock, .Env, .Stdio, .Net, .Scheduler]
     test_caps: [.Fs, .Process, .Clock, .Env, .Stdio, .Net, .Scheduler]
     deps: [
@@ -11,6 +12,7 @@ Package {
         Dep { name: "cloth" }
         Dep { name: "contact" }
         Dep { name: "collide" }
+        Dep { name: "fur" }
         Dep { name: "rig" }
         Dep { name: "rigglb" }
         Dep { name: "ui", allow_ffi: true }

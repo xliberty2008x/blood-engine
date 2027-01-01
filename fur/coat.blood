@@ -1,0 +1,95 @@
+/// Hair on a surface: where each of it grows, and where it lies when the surface has moved.
+namespace fur
+
+/// What the hair of a surface is like. Metres and radians, unless something else is said.
+pub struct Coat {
+    pub length: f64 = 0.01
+    /// Hairs on a square metre.
+    pub density: f64 = 1000000.0
+    /// Where the tips look, laid onto the surface. Without a direction every hair leans its own way.
+    pub lie: contact.V = contact.V { x: 0.0, y: 0.0, z: 0.0 }
+    /// 0 lies on the surface and 1 stands on it: the sine of the angle between them.
+    pub lift: f64 = 0.5
+    /// A hair goes round in waves of this radius, so many of them on the length that the coat has there.
+    pub curl: f64 = 0.0
+    pub waves: f64 = 1.0
+    /// Neighbours turn aside together, up to this angle, and about this far away it is another way.
+    pub flow: f64 = 0.0
+    pub over: f64 = 0.03
+    /// Hairs gather in locks about this wide, and their tips come together: 0 not at all, 1 in one point.
+    /// Short hairs make narrower locks, because they do not reach as far.
+    pub lock: f64 = 0.0
+    pub gather: f64 = 0.0
+    /// Kinds of hair, such as a soft short one below and a few long ones above it.
+    pub layers: Vec<Layer> = [Layer {}]
+    /// Only this share of all hairs, each as much thicker. The coat covers the same and is made faster.
+    pub part: f64 = 1.0
+    pub seed: u64 = 1
+}
+
+/// One kind of hair.
+@derive(Copy)
+pub struct Layer {
+    /// How many of the hairs are of this kind. The shares of all kinds together count as one.
+    pub share: f64 = 1.0
+    /// Compared with the length that the coat or the surface has.
+    pub length: f64 = 1.0
+    /// Thickness at the root, in metres. The tip is a twentieth of it.
+    pub thick: f64 = 0.00008
+    /// How much one hair differs from the next.
+    pub spread: Spread = Spread {}
+}
+
+/// Usual difference from the mean: two hairs of three are closer to it than this.
+@derive(Copy)
+pub struct Spread {
+    /// Shares of the length and of the thickness.
+    pub length: f64 = 0.15
+    pub thick: f64 = 0.1
+    /// Radians over the surface.
+    pub turn: f64 = 0.25
+    /// Of the sine of the angle to the surface.
+    pub lift: f64 = 0.1
+}
+
+/// What a surface says about its hair point by point. An empty list leaves it to the coat.
+pub struct Skin {
+    /// Length in metres, hairs on a square metre, the sine of the angle to the surface, and the radius of
+    /// the waves: one number for each point.
+    pub length: Vec<f32> = []
+    pub density: Vec<f32> = []
+    pub lift: Vec<f32> = []
+    pub curl: Vec<f32> = []
+    /// Where the tips look: x, y, z for each point.
+    pub lie: Vec<f32> = []
+}
+
+/// Why no hair can grow. `code` stays the same, `at` names the field.
+@derive(Show, std.Json)
+pub struct Problem { pub code: str, pub at: str, pub message: str, pub hint: str }
+
+fn problem(code: str, at: str, message: str, hint: str) -> Problem {
+    Problem { code: code.clone(), at: at.clone(), message: message.clone(), hint: hint.clone() }
+}
+
+/// The first thing that is wrong with a coat.
+pub fn Coat.check(c: Coat) fails { Problem } {
+    for (x, name) in [(c.length, "length"), (c.density, "density"), (c.waves, "waves"), (c.over, "over"), (c.part, "part")] { above(x, name)? }
+    for (x, name) in [(c.lift, "lift"), (c.gather, "gather"), (c.part, "part")] {
+        if !(x >= 0.0 && x <= 1.0) { fail problem("range", name, "$x is outside 0 to 1", "give a number from 0 to 1") }
+    }
+    for (x, name) in [(c.curl, "curl"), (c.flow, "flow"), (c.lock, "lock")] { not_below(x, name)? }
+    if !std.f64.is_finite(c.lie.long()) { fail problem("direction", "lie", "the direction is not finite", "give three finite numbers") }
+    if c.layers.len() == 0 { fail problem("empty", "layers", "there is no kind of hair", "name at least one") }
+    for i in 0..c.layers.len() {
+        let l = c.layers[i]
+        for (x, name) in [(l.share, "share"), (l.length, "length"), (l.thick, "thick")] { above(x, "layers[$i].$name")? }
+        for (x, name) in [(l.spread.length, "length"), (l.spread.thick, "thick"), (l.spread.turn, "turn"), (l.spread.lift, "lift")] { not_below(x, "layers[$i].spread.$name")? }
+    }
+}
+priv fn above(x: f64, at: str) fails { Problem } {
+    if !(x > 0.0 && std.f64.is_finite(x)) { fail problem("positive", at, "$x is not a number above zero", "give a finite number above zero") }
+}
+priv fn not_below(x: f64, at: str) fails { Problem } {
+    if !(x >= 0.0 && std.f64.is_finite(x)) { fail problem("negative", at, "$x is not a size", "give a finite number, or 0 for none") }
+}

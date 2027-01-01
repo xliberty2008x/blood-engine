@@ -64,7 +64,7 @@ fn dense(doc: Document, a: Accessor, shape: str, lanes: u64, role: str, at: str)
     }
     let bytes = if c==5121 {1u64} else if c==5123 {2u64} else {4u64}
     let width = bytes*lanes
-    let attribute = role=="joints" || role=="weights" || role=="positions" || role=="normals" || role=="uvs" || role=="colors"
+    let attribute = role=="joints" || role=="weights" || role=="positions" || role=="normals" || role=="uvs" || role=="colors" || role=="hair"
     if !attribute && v.stride is .Some(_) {
         fail issue("stride",at,"use tightly packed data outside vertex attributes")
     }

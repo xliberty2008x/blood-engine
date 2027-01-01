@@ -24,6 +24,8 @@ pub struct Look {
     pub glow: f32
     /// Share of light a thin sheet passes on.
     pub translucency: f32 = 0.0
+    /// The surface itself is not there: it only says where hair grows.
+    pub bare: bool = false
 }
 
 const FLAT_COLOR: bloodshot.V3 = bloodshot.V3 { x: 0.5, y: 0.5, z: 0.5 }
@@ -42,6 +44,7 @@ pub fn tile_pixels(tile_m: f32, limit: u64) -> u64 {
 pub fn Look.new(doc: MaterialDoc, px_limit: u64, seed: u32) -> Option<Look> {
     let .Some(l) = Look.bake(doc, px_limit, seed) else { return .None }
     l.translucency = doc.translucency.to_f32()
+    if doc.fur is .Some(f) { l.bare = f.only }
     if l.translucency > 0.0 {
         // Light goes through the sheet, not around inside it.
         l.finish.subsurface = 0.0

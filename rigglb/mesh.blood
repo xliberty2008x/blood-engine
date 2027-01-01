@@ -45,32 +45,38 @@ priv fn primitive(doc: Document, b: [u8], p: Primitive, order: Order, seat: Seat
         if !(norm>0.0000001f32 && std.f32.is_finite(norm)) {
             fail issue("normal","$at.NORMAL[$i]","expected a finite nonzero normal")
         }
-        let sum=0.0f32
-        for j in 0u64..4u64 {
-            let w=weights.number(b,i,j)
-            if !(w>=0.0f32 && w<=1.0f32) { fail issue("weight","$at.WEIGHTS_0[$i]","expected weights in [0,1]") }
-            sum+=w
-            model.vertices.push(w)
-        }
-        if std.f32.abs(sum-1.0f32)>0.00001f32 {
-            fail issue("weight","$at.WEIGHTS_0[$i]","normalize weights to a sum of one")
-        }
-        for j in 0u64..4u64 {
-            let slot=joints.uint(b,i,j)
-            if slot>=order.slot.len() { fail issue("joint","$at.JOINTS_0[$i]","index outside skin.joints") }
-            if model.vertices[14*(base+i)+6+j]>0.0f32 {
-                for k in 0u64..j {
-                    if model.vertices[14*(base+i)+6+k]>0.0f32 && joints.uint(b,i,k)==slot {
-                        fail issue("joint","$at.JOINTS_0[$i]","combine repeated nonzero influences")
-                    }
-                }
-            }
-            let index=order.slot[slot]
-            if index.to_f32().to_u64()!=index { fail issue("joint",at,"joint index loses precision in f32") }
-            model.vertices.push(index.to_f32())
-        }
+        follow(b,weights,joints,i,order,at,mut model)?
     }
     faces(doc,b,p,count,base,false,at,mut model)?
+}
+
+/// The last eight numbers of a vertex: how much it follows each of four joints, and which they are.
+fn follow(b: [u8], weights: Span, joints: Span, i: u64, order: Order, at: str, mut model: Model) fails { Problem } {
+    let from=model.vertices.len()
+    let sum=0.0f32
+    for j in 0u64..4u64 {
+        let w=weights.number(b,i,j)
+        if !(w>=0.0f32 && w<=1.0f32) { fail issue("weight","$at.WEIGHTS_0[$i]","expected weights in [0,1]") }
+        sum+=w
+        model.vertices.push(w)
+    }
+    if std.f32.abs(sum-1.0f32)>0.00001f32 {
+        fail issue("weight","$at.WEIGHTS_0[$i]","normalize weights to a sum of one")
+    }
+    for j in 0u64..4u64 {
+        let slot=joints.uint(b,i,j)
+        if slot>=order.slot.len() { fail issue("joint","$at.JOINTS_0[$i]","index outside skin.joints") }
+        if model.vertices[from+j]>0.0f32 {
+            for k in 0u64..j {
+                if model.vertices[from+k]>0.0f32 && joints.uint(b,i,k)==slot {
+                    fail issue("joint","$at.JOINTS_0[$i]","combine repeated nonzero influences")
+                }
+            }
+        }
+        let index=order.slot[slot]
+        if index.to_f32().to_u64()!=index { fail issue("joint",at,"joint index loses precision in f32") }
+        model.vertices.push(index.to_f32())
+    }
 }
 
 priv fn faces(doc: Document, b: [u8], p: Primitive, count: u64, base: u64, flip: bool, at: str, mut model: Model) fails { Problem } {
@@ -102,7 +108,7 @@ priv fn faces(doc: Document, b: [u8], p: Primitive, count: u64, base: u64, flip:
 }
 
 /// UVs and colours do not depend on the skeleton. A primitive without them gets 0 and 1.
-priv fn paint(doc: Document, b: [u8], a: Attributes, count: u64, at: str, mut model: Model) fails { Problem } {
+fn paint(doc: Document, b: [u8], a: Attributes, count: u64, at: str, mut model: Model) fails { Problem } {
     if a.uv is .Some(id) {
         let uvs=span(doc,id,"VEC2",2,"uvs")?
         if uvs.count!=count { fail issue("count",at,"all attributes must have the same number of vertices") }
@@ -132,7 +138,7 @@ priv fn paint(doc: Document, b: [u8], a: Attributes, count: u64, at: str, mut mo
     }
 }
 
-priv fn minor(m: [f32;12], r: u64, c: u64) -> f32 {
+fn minor(m: [f32;12], r: u64, c: u64) -> f32 {
     let (r1,r2,c1,c2)=((r+1)%3,(r+2)%3,(c+1)%3,(c+2)%3)
     m[4*r1+c1]*m[4*r2+c2]-m[4*r1+c2]*m[4*r2+c1]
 }
@@ -265,16 +271,21 @@ fn geometry(doc: Document, bin: [u8], skin: u64, mut order: Order, mut model: Mo
         let first=(model.surfaces.len(),model.vertices.len()/14,model.indices.len())
         for j in 0u64..mesh.primitives.len() {
             let p=mesh.primitives[j]
+            let at="meshes[$id].primitives[$j]"
             let (vertex,index)=(model.vertices.len()/14,model.indices.len())
-            primitive(doc,bin,p,order,seat,"meshes[$id].primitives[$j]",mut lengths,mut model)?
+            let along=if p.mode==1 { curves(doc,bin,p,order,seat,at,mut model)? } else { primitive(doc,bin,p,order,seat,at,mut lengths,mut model)?; Along {} }
+            // Lines have no normals, but the shapes count the lengths of a node from its first vertex.
+            if p.mode==1 && p.targets.len()>0 { lengths.append_copy(Vec.filled(model.vertices.len()/14-vertex,1.0f32)) }
             let material=if p.material is .Some(k) {
-                if k>=doc.materials.len() { fail issue("material","meshes[$id].primitives[$j]","invalid material index") }
+                if k>=doc.materials.len() { fail issue("material",at,"invalid material index") }
                 doc.materials[k].name.clone()
             } else { "" }
+            let vertices=model.vertices.len()/14-vertex
             model.surfaces.push(Surface {
                 node: title(node,i), material
-                vertex, vertices: model.vertices.len()/14-vertex, index, indices: model.indices.len()-index
+                vertex, vertices, index, indices: model.indices.len()-index
                 uv: p.attributes.uv.is_some(), color: p.attributes.color.is_some()
+                hair: hair(doc,bin,p.attributes,vertices,seat,along,at)?
             })
         }
         order.shapes[i]=(model.shapes.len(),mesh.primitives[0].targets.len())

@@ -1,0 +1,191 @@
+/// The hairs of one moment: a few points along each, from the root to the tip.
+namespace fur
+
+/// A hair begins steeper than it leans on the whole and ends flatter, by this share of its angle.
+const BENDS: f64 = 0.35
+/// Thickness of the tip, compared with the root.
+const TIP: f64 = 0.05
+/// Half the thickness of a hair at share `far` of its length.
+@inline fn thin(thick: f32, far: f64) -> f64 { 0.5 * thick.to_f64() * (1.0 - (1.0 - TIP) * far * far) }
+
+/// Where the surface has a root now, which way it looks there, and which way the hair goes over it.
+@derive(Copy)
+priv struct Seat { at: contact.V, out: contact.V, way: contact.V }
+
+priv fn Pelt.seat(p: Pelt, r: Root, points: [f32], normals: [f32]) -> Seat {
+    let f = 3 * r.face.to_u64()
+    let (a, b, c) = (p.faces[f].to_u64(), p.faces[f + 1].to_u64(), p.faces[f + 2].to_u64())
+    let (u, v) = (r.u.to_f64(), r.v.to_f64())
+    let from = spot(points, a)
+    let (e, g) = (spot(points, b).sub(from), spot(points, c).sub(from))
+    let out = spot(normals, a).mul(1.0 - u - v).add(spot(normals, b).mul(u)).add(spot(normals, c).mul(v)).unit()
+    let way = e.mul(r.a.to_f64()).add(g.mul(r.b.to_f64()))
+    Seat { at: from.add(e.mul(u)).add(g.mul(v)), out, way: way.sub(out.mul(way.dot(out))).unit() }
+}
+
+/// The points of a hair `long` metres long that grows at `s`. `phase` is where its wave begins.
+priv fn Pelt.curve(p: Pelt, r: Root, s: Seat, long: f64, phase: f64, mut line: Vec<contact.V>) {
+    let links = (p.knots - 1).to_f64()
+    let (up, curl) = (r.up.to_f64(), r.curl.to_f64())
+    // Waves are as long on a short hair as on a long one beside it.
+    let round = 2.0 * std.f64.PI * p.waves * long / r.full.to_f64()
+    // A wave takes a part of the length for the way round, and a hair that is all wave stays half as long.
+    let turns = std.f64.min(0.75, (curl * round / long) * (curl * round / long))
+    let part = long / links * std.f64.sqrt(1.0 - turns)
+    let aside = s.out.cross(s.way)
+    let bend = BENDS * std.f64.cos(up)
+    let q = s.at
+    line.clear()
+    for j in 0..p.knots {
+        let far = j.to_f64() / links
+        if curl == 0.0 { line.push(q) } else {
+            let lean = up * (1.0 + bend * (1.0 - 2.0 * far))
+            let over = s.out.mul(std.f64.cos(lean)).sub(s.way.mul(std.f64.sin(lean)))
+            let angle = phase + r.spin.to_f64() * round * far
+            // At the skin the wave has no width yet.
+            let wide = curl * std.f64.min(1.0, 3.0 * far)
+            line.push(q.add(aside.mul(wide * std.f64.cos(angle))).add(over.mul(wide * std.f64.sin(angle))))
+        }
+        let lean = up * (1.0 + bend * (1.0 - 2.0 * (j.to_f64() + 0.5) / links))
+        q = q.add(s.way.mul(part * std.f64.cos(lean))).add(s.out.mul(part * std.f64.sin(lean)))
+    }
+}
+
+/// Hairs `from` up to `to`, which is not among them, on the surface as it is now: `knots` points for each,
+/// and for each point x, y, z and the radius of the hair there.
+pub fn Pelt.strands(p: Pelt, points: [f32], normals: [f32], from: u64, to: u64) -> Vec<f32> fails { Problem } {
+    if points.len() != 3 * p.points || normals.len() != 3 * p.points { fail problem("count", "points", "${points.len() / 3} points and ${normals.len() / 3} normals, and the hair grew on ${p.points}", "give the same surface in its new place") }
+    if p.reeds.len() > 0 { return p.tufts(points, normals, from, to) }
+    let out: Vec<f32> = Vec.with_capacity(4 * p.knots * (to - from))
+    let links = (p.knots - 1).to_f64()
+    // The hairs in the middle of the locks that are met here, and where each of them begins in the list.
+    let middles: Vec<contact.V> = []
+    let begins: Vec<u32> = Vec.filled(p.locks.len(), NONE)
+    let own: Vec<contact.V> = []
+    for i in from..to {
+        let r = p.roots[i]
+        let s = p.seat(r, points, normals)
+        let long = r.long.to_f64()
+        let phase = r.phase.to_f64()
+        let (first, gather, share) = (0u64, 0.0f64, 0.0f64)
+        if r.lock != NONE {
+            let k = r.lock.to_u64()
+            let l = p.locks[k]
+            if begins[k] == NONE {
+                begins[k] = middles.len().to_u32()
+                p.curve(l.middle, p.seat(l.middle, points, normals), l.middle.full.to_f64(), l.middle.phase.to_f64(), mut own)
+                for q in own { middles.push(q) }
+            }
+            first = begins[k].to_u64()
+            gather = l.gather.to_f64()
+            share = long / l.middle.full.to_f64()
+            // Hairs of a lock wave together.
+            phase += (l.middle.phase.to_f64() - phase) * gather
+        }
+        p.curve(r, s, long, phase, mut own)
+        for j in 0..p.knots {
+            let far = j.to_f64() / links
+            let q = own[j]
+            if gather > 0.0 {
+                // They lean to its middle, the more the farther they are from the skin.
+                let high = far * share
+                let k = std.num.min((high * links).to_u64(), p.knots - 2)
+                let (a, b) = (middles[first + k], middles[first + k + 1])
+                let there = a.add(b.sub(a).mul(high * links - k.to_f64()))
+                high = std.f64.min(1.0, high)
+                q = q.add(there.sub(q).mul(gather * high * std.f64.sqrt(high)))
+            }
+            let wide = thin(r.thick, far)
+            // Nothing grows back into the skin.
+            let high = q.sub(s.at).dot(s.out)
+            if j > 0 && high < wide { q = q.add(s.out.mul(wide - high)) }
+            for x in [q.x, q.y, q.z, wide] { out.push(x.to_f32()) }
+        }
+    }
+    out
+}
+
+/// What the points of the surface say, at every root: `size` numbers for each point give as many for each
+/// hair. A hair along a curve takes them from the first point of the curve.
+pub fn Pelt.at_roots(p: Pelt, values: [f32], size: u64) -> Vec<f32> fails { Problem } {
+    if values.len() != size * p.points { fail problem("count", "values", "${values.len()} numbers for ${p.points} points", "give $size for each point") }
+    let out: Vec<f32> = Vec.with_capacity(size * p.count())
+    for r in p.reeds {
+        let q = p.curves.points[p.curves.first[r.curve.to_u64()].to_u64()].to_u64()
+        for k in 0..size { out.push(values[size * q + k]) }
+    }
+    for r in p.roots {
+        let f = 3 * r.face.to_u64()
+        for k in 0..size {
+            out.push(values[size * p.faces[f].to_u64() + k] * (1.0 - r.u - r.v) + values[size * p.faces[f + 1].to_u64() + k] * r.u + values[size * p.faces[f + 2].to_u64() + k] * r.v)
+        }
+    }
+    out
+}
+
+/// Hairs as thin bodies with three sides, for a picture.
+pub struct Tubes {
+    /// x, y, z of each point, and which way the surface looks there.
+    pub points: Vec<f32> = []
+    pub normals: Vec<f32> = []
+    /// Around the hair, and along it from the root to the tip, both from 0 to 1.
+    pub uvs: Vec<f32> = []
+    /// Three points each, counterclockwise from outside.
+    pub faces: Vec<u32> = []
+}
+
+const SIDES: u64 = 3
+
+/// Bodies for the hairs that `strands` gave, `knots` points each. Every hair has `3 * knots` points, ring
+/// after ring from the root.
+pub fn tubes(strands: [f32], knots: u64) -> Tubes {
+    let out = Tubes {}
+    if knots < 2 { return out }
+    let hairs = strands.len() / (4 * knots)
+    let points = hairs * knots * SIDES
+    out.points = Vec.with_capacity(3 * points)
+    out.normals = Vec.with_capacity(3 * points)
+    out.uvs = Vec.with_capacity(2 * points)
+    out.faces = Vec.with_capacity(6 * SIDES * hairs * (knots - 1))
+    let turn = 2.0 * std.f64.PI / SIDES.to_f64()
+    for h in 0..hairs {
+        let from = 4 * knots * h
+        // Not all hairs show the same edge.
+        let angle = 2.0 * std.f64.PI * chance(7, h, 0)
+        // The plane in which a hair bends goes along with the skin, and so do the sides then.
+        let (root, tip) = (knot(strands, from, 0), knot(strands, from, knots - 1).sub(knot(strands, from, 0)))
+        let side = knot(strands, from, 1).sub(root).unit().cross(tip.unit())
+        side = if side.long() < 0.01 { contact.vec(0.0, 0.0, 0.0) } else { around(side.unit(), tip.unit(), angle) }
+        for j in 0..knots {
+            let at = knot(strands, from, j)
+            let way = knot(strands, from, std.num.min(j + 1, knots - 1)).sub(knot(strands, from, if j > 0 { j - 1 } else { 0 })).unit()
+            // The sides go along without turning around the hair.
+            side = side.sub(way.mul(side.dot(way)))
+            if side.long() < 1.0e-6 {
+                side = around(way.cross(if std.f64.abs(way.x) < 0.8 { contact.vec(1.0, 0.0, 0.0) } else { contact.vec(0.0, 1.0, 0.0) }).unit(), way, angle)
+            }
+            side = side.unit()
+            let over = way.cross(side)
+            let wide = strands[from + 4 * j + 3].to_f64()
+            for k in 0..SIDES {
+                let angle = turn * k.to_f64()
+                let n = side.mul(std.f64.cos(angle)).add(over.mul(std.f64.sin(angle)))
+                let p = at.add(n.mul(wide))
+                for x in [p.x, p.y, p.z] { out.points.push(x.to_f32()) }
+                for x in [n.x, n.y, n.z] { out.normals.push(x.to_f32()) }
+                out.uvs.push(k.to_f32() / SIDES.to_f32())
+                out.uvs.push(j.to_f32() / (knots - 1).to_f32())
+            }
+            if j + 1 == knots { continue }
+            let first = (SIDES * (h * knots + j)).to_u32()
+            for k in 0u32..3 {
+                let (a, b) = (first + k, first + (k + 1) % 3)
+                for q in [a, b, a + 3, a + 3, b, b + 3] { out.faces.push(q) }
+            }
+        }
+    }
+    out
+}
+/// `side`, which stands across `way`, turned around it.
+@inline priv fn around(side: contact.V, way: contact.V, angle: f64) -> contact.V { side.mul(std.f64.cos(angle)).add(way.cross(side).mul(std.f64.sin(angle))) }
+@inline fn knot(strands: [f32], from: u64, j: u64) -> contact.V { contact.vec(strands[from + 4 * j].to_f64(), strands[from + 4 * j + 1].to_f64(), strands[from + 4 * j + 2].to_f64()) }
