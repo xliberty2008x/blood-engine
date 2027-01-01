@@ -229,7 +229,12 @@ priv fn limits(s: Shot, centers: [f64], cue_id: u64, step: f64) -> [f64; 4] fail
 }
 
 @derive(Copy)
-priv struct Boundary { dt: f64, id: u64, impact: Option<ShotKind> }
+priv struct Boundary {
+    dt: f64
+    id: u64
+    impact: Option<ShotKind>
+    air_normal: [f64; 2] = [0.0, 0.0]
+}
 
 priv fn contact(pair: Pair, a: Flight, b: Flight, dt: f64) -> Option<f64> fails { Problem } {
     // Bound relative travel per axis over the entire candidate interval.
@@ -396,7 +401,8 @@ priv fn resolve(s: Shot, bounds: [f64; 4], cue_id: u64, time: f64, edge: Boundar
         inward[rail/2] = if rail % 2 == 0 { 1.0 } else { -1.0 }
         if !flying(s, states[i]) { states[i][rail/2*2] = bounds[rail] }
     } else if edge.impact is .Some(.Jaw(p, side)) {
-        let n = jaw_normal(ms[p].jaws[side], states[i][0], states[i][2])
+        let n = edge.air_normal
+        if n[0] == 0.0 && n[1] == 0.0 { n = jaw_normal(ms[p].jaws[side], states[i][0], states[i][2]) }
         let length = pair_length(n[0], n[1])
         inward = if length > 0.0 { [n[0]/length, n[1]/length] } else { ms[p].jaws[side].normal }
         // When a narrow mouth pinches the centre from both sides, solve

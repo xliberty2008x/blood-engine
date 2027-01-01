@@ -189,22 +189,78 @@ priv fn air_boundary(s: Shot, f: Flight, id: u64, bounds: [f64; 4], ms: [Mouth],
             let limit = std.num.min(next.dt, f.span)
             let d = (f.state[0]-j.tip[0])*j.normal[0] + (f.state[2]-j.tip[1])*j.normal[1]
             let v = f.state[3]*j.normal[0] + f.state[5]*j.normal[1]
-            // The corner where the face meets the rail nose.
-            let tip = PairArc { x: f.state[0]-j.tip[0], z: f.state[2]-j.tip[1], y: f.state[1]-top,
-                                vx: f.state[3], vz: f.state[5], vy: f.state[4], hx: 0.0, hz: 0.0, hy: 0.5*f.acc[1], diameter: r }
-            if pair_length(tip.x, tip.z) - pair_length(tip.vx, tip.vz)*limit <= r {
-                let t = air_time(tip, limit)?
-                if earlier(t, next) && t <= limit { next = Boundary { dt: t, id, impact: .Some(.Jaw(i, side)) } }
-            }
+            let rail = air_jaw(s, f, id, ms[i], i, side, mut next)?
             if d - std.f64.abs(v)*limit > r { continue }
             for (t, kind) in [(air_time(rail_arc(s, f, d, v, 0.0), limit)?, ShotKind.Jaw(i, side)),
-                              (descending(d, v, 0.0), .Off(ms[i].cuts[side].rail))] {
+                              (descending(d, v, 0.0), .Off(rail))] {
                 if !earlier(t, next) || t > limit { continue }
+                // A seam hit has already separated the ball from this plane.
+                if j.radius > 0.0 && t == 0.0 && d*v+(f.state[1]-top)*f.state[4] >= 0.0 { continue }
                 let along = (coord(f, 0, t)-j.tip[0])*j.along[0] + (coord(f, 2, t)-j.tip[1])*j.along[1]
                 if along >= 0.0 && along <= j.length {
-                    next = Boundary { dt: t, id, impact: .Some(if d + v*t < 0.0 { .Off(ms[i].cuts[side].rail) } else { kind }) }
+                    next = Boundary { dt: t, id, impact: .Some(if d + v*t < 0.0 { .Off(rail) } else { kind }) }
                 }
             }
         }
     }
+}
+
+// Test the exposed endpoints and the projection of the arc in flight.
+// Return the adjacent rail for an exit over the face.
+priv fn air_jaw(s: Shot, f: Flight, id: u64, m: Mouth, i: u64, side: u64, mut next: Boundary) -> u64 fails { Problem } {
+    let r = s.pair.radius
+    let top = nose(s)
+    let limit = std.num.min(next.dt, f.span)
+    let j = m.jaws[side]
+    let rail = m.cuts[side].rail
+    // The rounded profile uses a point at mid-arc and the ends of
+    // both finite straight segments. A sharp tip needs only itself.
+    let points = [j.air_tip; 5]
+    let count = 1u64
+    let descent = 5u64
+    if j.radius > 0.0 {
+        let x = f.state[0]-j.center[0]
+        let z = f.state[2]-j.center[1]
+        let vx = f.state[3]
+        let vz = f.state[5]
+        if std.f64.abs(j.rail_tip[0]-j.center[0]) > std.f64.abs(j.rail_tip[1]-j.center[1]) {
+            rail = m.cuts[1].rail
+        } else { rail = m.cuts[0].rail }
+        // Crossing the nose in plan from above is an exit, just as on a rail.
+        let over = descending(0.5*(x*x+z*z-j.radius*j.radius), x*vx+z*vz, vx*vx+vz*vz)
+        if earlier(over, next) && over <= limit && coord(f, 1, over) > top {
+            next = Boundary { dt: over, id, impact: .Some(.Off(rail)) }
+        }
+        points[1] = j.rail_tip
+        count = 2
+        if j.length >= 0.0 {
+            points[2] = j.tip
+            points[3] = [j.tip[0]+j.length*j.along[0], j.tip[1]+j.length*j.along[1]]
+            count = 4
+        }
+        // If the descent would end inside the level profile, test its
+        // nearest point at the transition before switching models.
+        let end_x = coord(f, 0, f.span)
+        let end_z = coord(f, 2, f.span)
+        let gap = jaw_normal(j, end_x, end_z)
+        if pair_length(gap[0], gap[1]) < nose_reach(s.cushion) {
+            points[count] = [end_x-gap[0], end_z-gap[1]]
+            descent = count
+            count += 1
+        }
+    }
+    for k in 0..count {
+        let point = points[k]
+        let tip = PairArc { x: f.state[0]-point[0], z: f.state[2]-point[1], y: f.state[1]-top,
+                            vx: f.state[3], vz: f.state[5], vy: f.state[4], hx: 0.0, hz: 0.0, hy: 0.5*f.acc[1], diameter: r }
+        if pair_length(tip.x, tip.z) - pair_length(tip.vx, tip.vz)*limit > r { continue }
+        let t = air_time(tip, limit)?
+        // Recomputing the landing point after a bounce cannot cause another impulse at that instant.
+        if k == descent && t == 0.0 { continue }
+        if earlier(t, next) && t <= limit {
+            next = Boundary { dt: t, id, impact: .Some(.Jaw(i, side)) }
+            if j.radius > 0.0 { next.air_normal = [tip.x+t*tip.vx, tip.z+t*tip.vz] }
+        }
+    }
+    rail
 }
