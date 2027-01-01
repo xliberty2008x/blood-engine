@@ -1,0 +1,44 @@
+namespace bedstep
+
+priv fn status(code: str) -> i32 {
+    if code=="grid" { -2 }
+    else if code=="material" { -3 }
+    else if code=="depth" { -4 }
+    else if code=="load" { -5 }
+    else if code=="pad" { -6 }
+    else if code=="outside" { -7 }
+    else if code=="rim" { -8 }
+    else { -9 }
+}
+
+@export("bedstep_advance")
+pub fn ffi_advance(width: u64, passes: u32, halo: u32, dt: f64, b: [f64], points: [f64],
+        pads: [f64], ends: [u32], mut height: [f32], mut gaps: [f64]) -> i32 {
+    if b.len()!=12 || points.len()%9!=0 || points.len()/9!=ends.len() ||
+        pads.len()%6!=0 || gaps.len()!=ends.len() { return -1 }
+    let bed = Bed { width, passes, halo, x0:b[0], z0:b[1],pitch:b[2],rest:b[3],reference:b[4],
+        slow:b[5],fast:b[6],threshold:b[7],dead:b[8],limit:b[9],slope:b[10].to_f32(),span:b[11] }
+    let start = 0u64
+    let loads: Vec<Load> = []
+    for i in 0u64..ends.len() {
+        let end = ends[i].to_u64()
+        if end<=start || end>pads.len()/6 { return -1 }
+        let parts: Vec<Pad> = []
+        for j in start..end {
+            let k = j*6
+            parts.push(Pad { along:pads[k],across:pads[k+1],radius:pads[k+2],
+                target:pads[k+3],rate:pads[k+4],tilt:pads[k+5] })
+        }
+        let k = i*9
+        loads.push(Load { x:points[k],z:points[k+1],gap:points[k+2],force:points[k+3],
+            radius:points[k+4],travel:points[k+5],direction:[points[k+6],points[k+7],points[k+8]],pads:parts })
+        start = end
+    }
+    if start!=pads.len()/6 { return -1 }
+    try {
+        let (h,g) = advance(bed,loads,dt,height)?
+        for i in 0u64..height.len() { height[i] = h[i] }
+        for i in 0u64..g.len() { gaps[i] = g[i] }
+    } catch { e => return status(e.code) }
+    1
+}

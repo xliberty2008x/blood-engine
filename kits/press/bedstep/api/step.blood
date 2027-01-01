@@ -1,0 +1,162 @@
+namespace bedstep
+
+pub struct Problem { pub code: str, pub at: str, pub message: str }
+
+priv fn why(code: str, at: str, msg: str) -> Problem {
+    Problem { code:code.clone(), at:at.clone(), message:msg.clone() }
+}
+
+@derive(std.Json)
+pub struct Bed {
+    pub width: u64
+    pub pitch: f64
+    pub x0: f64
+    pub z0: f64
+    pub rest: f64
+    pub reference: f64
+    pub slow: f64
+    pub fast: f64
+    pub threshold: f64
+    pub dead: f64
+    pub limit: f64
+    pub slope: f32
+    pub passes: u32
+    pub span: f64 = 1.6
+    pub halo: u32 = 2
+}
+
+@derive(std.Json)
+pub struct Pad {
+    pub along: f64 = 0.0
+    pub across: f64 = 0.0
+    pub radius: f64
+    pub target: f64 = 1.0
+    pub rate: f64 = 1.0
+    pub tilt: f64 = 2.0
+}
+
+@derive(std.Json)
+pub struct Load {
+    pub x: f64
+    pub z: f64
+    pub gap: f64
+    pub force: f64
+    pub radius: f64
+    pub travel: f64
+    pub direction: Vec<f64>
+    pub pads: Vec<Pad>
+}
+
+priv fn finite(x: f64) -> bool { std.f32.is_finite(x.to_f32()) }
+
+priv fn valid(b: Bed, dt: f64, h: [f32]) fails { Problem } {
+    if b.width<2 || h.len()/b.width<2 || h.len()%b.width!=0 {
+        fail why("grid","width","передай щонайменше два повні рядки та два стовпці")
+    }
+    for a in [b.pitch,b.x0,b.z0,b.rest,b.reference,b.slow,b.fast,b.threshold,b.dead,b.limit,b.span,dt] {
+        if !finite(a) { fail why("material","bed","вкажи скінченні числа у діапазоні f32") }
+    }
+    if b.pitch.to_f32()<=0.0 || b.reference.to_f32()<=0.0 || b.rest<0.0 || b.slow<0.0 ||
+        b.fast<0.0 || b.threshold<0.0 || b.limit<0.0 || b.dead<0.0 || dt<0.0 ||
+        !std.f32.is_finite(b.slope) || b.slope<0.0 || b.slope>=90.0 || b.span<1.6 || b.halo<2 {
+        fail why("material","bed","перевір крок, тиск, швидкості, час, кут укосу та вікно осипання")
+    }
+    for i in 0u64..h.len() {
+        if !std.f32.is_finite(h[i]) || h[i]<0.0 { fail why("depth","h[$i]","передай невід’ємну товщину") }
+    }
+}
+
+priv fn cell(b: Bed, rows: u64, x: f64, z: f64) -> (f64,f64) fails { Problem } {
+    let inv = 1.0/b.pitch
+    let xmax = (b.width-1).to_f64()
+    let zmax = (rows-1).to_f64()
+    // Спершу звіряємо кінець у вихідних координатах. Після віднімання
+    // далекого початку похибка в одиницях кроку може перевищити кілька ULP.
+    let u = if x!=b.x0 && x==b.x0+xmax*b.pitch { xmax } else { (x-b.x0)*inv }
+    let v = if z!=b.z0 && z==b.z0+zmax*b.pitch { zmax } else { (z-b.z0)*inv }
+    // Наприклад, (0.4−0.1)·10 може дати сусіднє число після 3.
+    let eps = 8.0*2.220446049250313e-16
+    if !std.f64.is_finite(u) || !std.f64.is_finite(v) || u<0.0 || v<0.0 ||
+        u>xmax*(1.0+eps) || v>zmax*(1.0+eps) {
+        fail why("outside","x,z","розшир сітку до всіх опор і активних відбитків")
+    }
+    (std.num.min(u,xmax),std.num.min(v,zmax))
+}
+
+// Висота відносно незміненого шару, з інтерполяцією до останньої лінії включно.
+priv fn offset(b: Bed, h: [f32], u: f64, v: f64) -> f64 {
+    let i = std.num.min(u.to_u64(),b.width-2)
+    let j = std.num.min(v.to_u64(),h.len()/b.width-2)
+    let a = u-i.to_f64()
+    let z = v-j.to_f64()
+    let q = j*b.width+i
+    let t = q+b.width
+    (1.0-z)*((1.0-a)*h[q].to_f64()+a*h[q+1].to_f64()) +
+        z*((1.0-a)*h[t].to_f64()+a*h[t+1].to_f64())-b.rest
+}
+
+priv fn imprint(b: Bed, u: f64, v: f64, radius: f64, cut: f64, mut h: Vec<f32>) fails { Problem } {
+    let rows = h.len()/b.width
+    let extent = std.f64.ceil(b.span*radius*(1.0/b.pitch))+b.halo.to_f64()
+    let r = std.num.min(extent,std.num.max(rows,b.width).to_f64()).to_u64()
+    let left = u.to_u64()-std.num.min(u.to_u64(),r)
+    let top = v.to_u64()-std.num.min(v.to_u64(),r)
+    let cols = std.num.min(b.width,u.to_u64()+r+2)-left
+    let lines = std.num.min(rows,v.to_u64()+r+2)-top
+    let buf = Vec.filled(cols*lines,0.0f32)
+    for i in 0u64..buf.len() { buf[i] = h[(top+i/cols)*b.width+left+i%cols] }
+    let x = ((u-left.to_f64())*b.pitch).to_f32()
+    let z = ((v-top.to_f64())*b.pitch).to_f32()
+    try {
+        sand.stamp(cols,b.pitch.to_f32(),x,z,radius.to_f32(),cut.to_f32(),mut buf)?
+        sand.settle(cols,b.pitch.to_f32(),b.slope,b.passes,mut buf)?
+    } catch { e => fail why(e.code,e.at,e.message) }
+    for i in 0u64..buf.len() { h[(top+i/cols)*b.width+left+i%cols] = buf[i] }
+}
+
+/// Обробляє опори послідовно. Зазори вимірюються після всіх відбитків.
+/// За відмови попередній стан залишається незмінним.
+pub fn advance(b: Bed, loads: [Load], dt: f64, prior: [f32]) -> (Vec<f32>,Vec<f64>) fails { Problem } {
+    valid(b,dt,prior)?
+    let h = Vec.filled(prior.len(),0.0f32)
+    for j in 0u64..h.len() { h[j] = prior[j] }
+    let rows = h.len()/b.width
+    for j in 0u64..loads.len() {
+        let a = loads[j]
+        let d = a.direction
+        if d.len()!=3 { fail why("load","loads[$j].direction","передай три компоненти осі") }
+        for x in [a.x,a.z,a.gap,a.force,a.radius,a.travel,d[0],d[1],d[2]] {
+            if !finite(x) { fail why("load","loads[$j]","передай скінченні параметри опори") }
+        }
+        if a.radius.to_f32()<=0.0 || a.force<0.0 || a.travel<0.0 || a.pads.len()==0 {
+            fail why("load","loads[$j]","зазнач додатний радіус, силу від нуля, хід і відбитки")
+        }
+        let pressure = a.force/(std.f64.PI*(a.radius*a.radius))
+        let response = -std.f64.expm1(-pressure/b.reference)
+        // Додатна сила засвідчує опору. За відсутності заглиблення ціль — рівень спокою.
+        let travel = std.num.min(std.num.max(0.0,-a.gap),a.travel*std.f64.sqrt(response))
+        let follow = -std.f64.expm1(-(b.slow+b.fast*response)*dt)
+        for pad in a.pads {
+            for x in [pad.along,pad.across,pad.target,pad.rate,pad.tilt,pad.radius] {
+                if !finite(x) { fail why("pad","loads[$j].pads","вкажи скінченні розміри та коефіцієнти") }
+            }
+            if pad.radius.to_f32()<=0.0 || pad.target<0.0 || pad.rate<0.0 || pad.rate>1.0 || pad.tilt<0.0 {
+                fail why("pad","loads[$j].pads","перевір радіус, хід, частку зближення і межу нахилу")
+            }
+            if dt==0.0 || a.force<=b.threshold || std.f64.abs(d[1])>=pad.tilt || pad.rate==0.0 { continue }
+            let x = a.x+pad.along*d[0]-pad.across*d[2]
+            let z = a.z+pad.along*d[2]+pad.across*d[0]
+            let (u,v) = cell(b,rows,x,z)?
+            let cut = follow*pad.rate*(travel*pad.target+offset(b,h,u,v))
+            if cut>b.dead && b.limit>0.0 {
+                imprint(b,u,v,pad.radius,std.num.min(cut,b.limit),mut h)?
+            }
+        }
+    }
+    let gaps = Vec.filled(loads.len(),0.0f64)
+    for i in 0u64..loads.len() {
+        let (u,v) = cell(b,rows,loads[i].x,loads[i].z)?
+        gaps[i] = loads[i].gap-offset(b,h,u,v)
+    }
+    (h,gaps)
+}
