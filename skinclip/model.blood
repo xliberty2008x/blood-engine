@@ -60,7 +60,11 @@ fn Hair.check(h: Hair, at: str, n: u64) fails { Problem } {
             if !std.f32.is_finite(x) || (x < 0.0f32 && c.0 != "_HAIR_LIE") { fail issue("hair","$at.hair","use finite numbers of zero or more in ${c.0}") }
         }
     }
-    for x in h.lift { if x > 1.0f32 { fail issue("hair","$at.hair","lift is a sine: use numbers in [0,1]") } }
+    // What the reader in rigglb takes, so that no file is written which it refuses.
+    for c in [("_HAIR_LIFT",h.lift.clone(),1.0f32), ("_HAIR_ROOT",h.root.clone(),1.0f32), ("_HAIR_TIP",h.tip.clone(),1.0f32),
+              ("_HAIR_LENGTH",h.length.clone(),1.0e6f32), ("_HAIR_CURL",h.curl.clone(),1.0e6f32), ("_HAIR_DENSITY",h.density.clone(),1.0e12f32)] {
+        for x in c.1 { if x > c.2 { fail issue("hair","$at.hair","use numbers of at most ${c.2} in ${c.0}") } }
+    }
     for i in 0u64..h.lie.len()/3 {
         if !unit(h.lie[3*i..3*i+3]) { fail issue("hair","$at.hair","normalize each direction of lie") }
     }
