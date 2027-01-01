@@ -100,3 +100,50 @@ test "план не приймає відсутнього індексу змі�
         catch { e => e.code=="pull" }
     assert refused
 }
+
+priv fn turn_test(v:[f32],c:f32,s:f32) -> Vec<f32> {
+    let dst:Vec<f32>=[]
+    for i in 0u64..v.len()/3 {
+        let x=v[3*i]
+        let y=v[3*i+1]
+        let z=v[3*i+2]
+        dst.append_copy([c*x+s*z,y,c*z-s*x])
+    }
+    dst
+}
+
+priv fn expect_turn(a:[f32],b:[f32],c:f32,s:f32) {
+    assert a.len()==b.len()
+    let dst=turn_test(a,c,s)
+    for i in 0u64..a.len() { assert std.f32.abs(dst[i]-b[i])<0.000002 }
+}
+
+test "перенесення бічної дії, її відступу та шару за обертанням опори" {
+    let a=triangle("foil",0.0,2.0)
+    let cfg=profile(2.0)
+    cfg.pull.points=[0,1,2]
+    cfg.pull.radius=2.3
+    cfg.pull.gaussian=true
+    cfg.pull.offset=[0.25,0.0,-0.35]
+    cfg.pull.shift=[0.125,0.09,0.21]
+    cfg.pull.grips=[tether.Grip{points:[1],span:0.2}]
+    cfg.layer.links[0].direction=[0.6,0.8,0.0]
+    let plan=bind(cfg,[a.clone()])?
+    let ref=compose(plan,[a.clone()])?
+    assert ref.motion.touched>0 && ref.parts[0].positions!=a.positions
+    for trig in [[0.93969262f32,0.34202014],[0.0,1.0],[-1.0,0.0]] {
+        let c=trig[0]
+        let s=trig[1]
+        let plate=a.clone()
+        plate.positions=turn_test(a.positions,c,s)
+        plate.normals=turn_test(a.normals,c,s)
+        let q=compose(plan,[plate])?
+        assert q.motion.touched==ref.motion.touched
+        expect_turn(ref.lines,q.lines,c,s)
+        for i in 0u64..2 {
+            expect_turn(ref.parts[i].positions,q.parts[i].positions,c,s)
+            expect_turn(ref.parts[i].normals,q.parts[i].normals,c,s)
+            assert q.parts[i].colors==ref.parts[i].colors && q.parts[i].indices==ref.parts[i].indices
+        }
+    }
+}
