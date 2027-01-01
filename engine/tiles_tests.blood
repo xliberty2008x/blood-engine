@@ -28,6 +28,9 @@ test "engine: tiles cover a picture and are no bigger than asked" {
         }
         assert right == wide && down == high
     }
+    // None can be so small: eight across and five down, 256 pixels apart or more.
+    let all = tiles(2560, 1440, 1000, 128)
+    assert all.len() == 40 && all[0].wide == 432 && all[0].high == 392
 }
 
 test "engine: nobody sees where tiles meet, and what is beside a tile does not count" {

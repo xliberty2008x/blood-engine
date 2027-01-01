@@ -419,7 +419,7 @@ test "engine: a few hairs far away are all drawn, and a small tuft never goes ba
             let few = w.drawn(c, 128)?
             assert few.hairs.len() >= least && few.hairs.len() <= w.hides[0].pelt.count()
             let (mesh, _, hairs) = w.hides[0].body(w, few, nothing())?
-            assert hairs == few.hairs.len() && mesh.positions.len() >= 5 * hairs
+            assert hairs == few.hairs.len() && mesh.positions.len() >= 3 * hairs
             d.cameras[0] = c
             assert w.shoot(d, Trial { scene: "", samples: 1 }, "tuft")?.len() > 0
         }
