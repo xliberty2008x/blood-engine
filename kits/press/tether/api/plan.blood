@@ -1,0 +1,143 @@
+namespace tether
+
+@derive(Show)
+pub struct Problem { pub code:i32, pub at:u64, pub message:str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Grip {
+    pub points:Vec<u32>
+    pub enabled:bool = true
+    pub minimum:f64 = 0.0
+    pub margin:f64 = 0.0
+    pub span:f64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Profile {
+    pub points:Vec<u32>
+    pub offset:Vec<f64>
+    pub shift:Vec<f64>
+    pub radius:f64
+    pub gaussian:bool = false
+    pub grips:Vec<Grip> = []
+}
+
+pub struct Plan {
+    field:Vec<f64>
+    gates:Vec<f64>
+}
+
+fn issue(code:i32,at:u64,message:str) -> Problem {
+    Problem{code,at,message:message.clone()}
+}
+
+priv fn finite(x:f64) -> bool { std.f32.is_finite(x.to_f32()) }
+
+// Центр описаної коробки не залежить від порядку чи густини точок.
+priv fn center(xyz:[f32],ids:[u32],group:u64) -> [f64;3] fails {Problem} {
+    if ids.len()==0 { fail issue(-11,group,"вкажи точки групи") }
+    let lo=[0.0f64;3]
+    let hi=[0.0f64;3]
+    for j in 0u64..ids.len() {
+        let at=ids[j].to_u64()*3
+        if at>=xyz.len() { fail issue(-11,group,"перевір індекси у поточній позі") }
+        for k in 0u64..3 {
+            let x=xyz[at+k].to_f64()
+            if !finite(x) { fail issue(-11,group,"потрібні скінченні точки") }
+            if j==0 || x<lo[k] { lo[k]=x }
+            if j==0 || x>hi[k] { hi[k]=x }
+        }
+    }
+    for k in 0u64..3 { lo[k]=(lo[k]+hi[k])*0.5 }
+    lo
+}
+
+priv fn cover(xyz:[f32],ids:[u32],p:[f64;3]) -> f64 {
+    let square=0.0f64
+    for i in ids {
+        let r=0.0f64
+        for k in 0u64..3 {
+            let d=xyz[3*i.to_u64()+k].to_f64()-p[k]
+            r+=d*d
+        }
+        if r>square { square=r }
+    }
+    // Компенсуємо округлення різниць, квадратів, суми та кореня вгору.
+    // Інакше при надвузькому переході крайня точка може опинитися зовні.
+    std.f64.sqrt(square)*1.000000000000002
+}
+
+pub fn bind(p:Profile,xyz:[f32]) -> Plan fails {Problem} {
+    if xyz.len()%3!=0 || p.offset.len()!=3 || p.shift.len()!=3 || p.grips.len()>4294967295u64 {
+        fail issue(-10,0,"потрібні трійки координат, відступ і зсув xyz та кількість затисків u32")
+    }
+    let c=center(xyz,p.points,0)?
+    let field:Vec<f64>=[]
+    for k in 0u64..3 {
+        let x=c[k]+p.offset[k]
+        if !finite(p.offset[k]) || !finite(x) || !finite(p.shift[k]) {
+            fail issue(-12,0,"перевір відступ, зсув та центр")
+        }
+        field.push(x)
+    }
+    for x in p.shift { field.push(x) }
+    if !finite(p.radius) || p.radius.to_f32()<=0.0 { fail issue(-12,0,"збільш радіус впливу") }
+    field.push(p.radius)
+    field.push(if p.gaussian {1.0f64} else {0.0f64})
+    let gates:Vec<f64>=[]
+    for j in 0u64..p.grips.len() {
+        let grip=p.grips[j]
+        let q=center(xyz,grip.points,j+1)?
+        let radius=std.num.max(grip.minimum,cover(xyz,grip.points,q)+grip.margin)
+        if !finite(grip.minimum) || grip.minimum<0.0 || !finite(grip.margin) || grip.margin<0.0 ||
+           !finite(grip.span) || grip.span.to_f32()<=0.0 || !finite(radius) {
+            fail issue(-13,j+1,"перевір мінімальний радіус, припуск і ширину переходу")
+        }
+        if grip.enabled {
+            for x in q { gates.push(x) }
+            for _ in 0u64..3 { gates.push(0.0) }
+            gates.push(radius)
+            gates.push(grip.span)
+        }
+    }
+    Plan{field,gates}
+}
+
+pub fn apply(plan:Plan,steps:u32,min_det:f64,tolerance:f64,stride:u64,
+             mut data:[f32]) -> warp.Report fails {Problem} {
+    let n=(plan.gates.len()/8).to_u32()
+    try { warp.apply(plan.field,[n],plan.gates,steps,min_det,tolerance,stride,mut data)? }
+    catch { e => { fail issue(e.code,e.row,e.message) } }
+}
+
+pub struct Surface {
+    pub positions:Vec<f32>
+    pub normals:Vec<f32>
+    pub report:warp.Report
+}
+
+// Для шарів із роздільними каналами, зокрема у meshframe.Part.
+pub fn surface(plan:Plan,positions:[f32],normals:[f32],steps:u32,min_det:f64,
+               tolerance:f64) -> Surface fails {Problem} {
+    let count=positions.len()/3
+    if count==0 || positions.len()%3!=0 || normals.len()!=positions.len() {
+        fail issue(-10,0,"на кожну позицію xyz дай одну нормаль xyz")
+    }
+    let joined:Vec<f32>=[]
+    for i in 0u64..count {
+        for j in 0u64..3 { joined.push(positions[i*3+j]) }
+        for j in 0u64..3 { joined.push(normals[i*3+j]) }
+    }
+    let report=apply(plan,steps,min_det,tolerance,6,mut joined)?
+    let xyz:Vec<f32>=[]
+    let dirs:Vec<f32>=[]
+    for i in 0u64..count {
+        for j in 0u64..3 {
+            xyz.push(joined[i*6+j])
+            dirs.push(joined[i*6+3+j])
+        }
+    }
+    Surface{positions:xyz,normals:dirs,report}
+}
