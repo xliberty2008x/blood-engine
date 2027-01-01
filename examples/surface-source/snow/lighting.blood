@@ -1,0 +1,103 @@
+namespace stagekit
+
+/// Локальне ослаблення розсіяного заповнення. Тінь від джерел
+/// рахує трасувальник. Ця оцінка не враховує повторні відбиття.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Cover {
+    pub joint:u64
+    pub radius:f64
+    pub gain:f64
+    pub offset:Vec<f64>=[]
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Falloff {pub point:Vec<f64>,pub axis:Vec<f64>,pub width:f64,pub amount:f64}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Fill {
+    pub limit:f64
+    pub slope:f64
+    pub floor:f64
+    pub weight:f64
+    pub reach:f64
+    pub bodies:Vec<Cover>
+    pub ramps:Vec<Falloff>=[]
+}
+
+@derive(std.Json)
+pub struct Shading {pub touched:u64,pub minimum:f64,pub attenuation:f64}
+
+priv fn place_light(world:[f32],c:Cover) -> [f64;3] fails {Problem} {
+    if c.joint>=world.len()/12 || !(c.radius>0.0) || c.gain<0.0 || c.gain>1.0 ||
+        (c.offset.len()!=0 && c.offset.len()!=3) {fail Problem{code:"cover",row:c.joint}}
+    let center=[0.0f64;3]
+    for j in 0u64..3 {
+        let at=12*c.joint+4*j
+        center[j]=world[at+3].to_f64()
+        for k in 0u64..c.offset.len() {center[j]+=world[at+k].to_f64()*c.offset[k]}
+    }
+    center
+}
+
+priv fn shade(mut m:meshframe.Part,world:[f32],q:Fill) -> Shading fails {Problem} {
+    let n=m.positions.len()/3
+    if m.colors.len()!=m.positions.len() || m.normals.len()!=m.positions.len() ||
+        !(q.limit>0.0 && q.limit<=1.0 && q.reach>1.0 && q.slope>=0.0 && q.weight>=0.0) {
+        fail Problem{code:"fill",row:0}
+    }
+    let exposure=Vec.filled(n,1.0f64)
+    for a in q.bodies {
+        let c=place_light(world,a)?
+        let r2=a.radius*a.radius
+        let range=a.radius*q.reach
+        for i in 0u64..n {
+            let j=i*3
+            if std.f64.abs(m.positions[j].to_f64()-c[0])>=range ||
+               std.f64.abs(m.positions[j+2].to_f64()-c[2])>=range {continue}
+            let ray=minus3(c,point3(m.positions,i))
+            let d2=std.num.max(r2,dot3(ray,ray))
+            if d2>=range*range {continue}
+            let d=std.f64.sqrt(d2)
+            let cos=std.num.max(0.0f64,dot3(ray,point3(m.normals,i))/d)
+            let w=std.num.min(1.0f64,3.0*(1.0-d/range))
+            let drop=a.gain*cos*r2/d2*w*w*(3.0-2.0*w)
+            exposure[i]*=1.0-drop
+        }
+    }
+    for r in q.ramps {
+        if r.point.len()!=3 || r.axis.len()!=3 || !(r.width>0.0 && r.amount>=0.0 && r.amount<=1.0) {
+            fail Problem{code:"ramp",row:0}
+        }
+        let axis=[r.axis[0],r.axis[1],r.axis[2]]
+        let scale=size3(axis)*r.width
+        if !positive(scale) {fail Problem{code:"falloff",row:0}}
+        for i in 0u64..n {
+            let delta=minus3(point3(m.positions,i),[r.point[0],r.point[1],r.point[2]])
+            let w=std.num.max(0.0f64,std.num.min(1.0f64,0.5+dot3(axis,delta)/scale))
+            exposure[i]*=1.0-r.amount*w*w*(3.0-2.0*w)
+        }
+    }
+    let minimum=1.0f64
+    let touched=0u64
+    let total=0.0f64
+    for i in 0u64..n {
+        let j=3*i
+        let dip=std.num.max(0.0f64,q.floor-m.positions[j+1].to_f64())
+        let slope=std.num.max(0.0f64,1.0-m.normals[j+1].to_f64())
+        let factor=std.num.max(q.limit,exposure[i]*std.f64.exp(-q.slope*slope-q.weight*dip))
+        if factor>=1.0 {continue}
+        touched+=1
+        total+=1.0-factor
+        minimum=std.num.min(minimum,factor)
+        for k in 0u64..3 {m.colors[j+k]=(m.colors[j+k].to_f64()*factor).to_f32()}
+    }
+    Shading{touched,minimum,attenuation:total/n.to_f64()}
+}
+
+pub fn lighting(mut s:Stage,p:Profile,g:Ground,world:[f32]) -> Shading fails {Problem} {
+    if p.fill is .Some(q) {return shade(mut s.parts[g.id],world,q)?}
+    Shading{touched:0,minimum:1.0,attenuation:0.0}
+}

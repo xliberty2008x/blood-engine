@@ -1,0 +1,278 @@
+namespace stagekit
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Probe {
+    pub point:trackdeck.Slot
+    pub force:trackdeck.Slot
+    pub axis:Option<trackdeck.Slot>=.None
+    pub radius:f64
+    pub travel:f64
+    pub pads:Vec<bedstep.Pad>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Field {
+    pub mesh:str
+    pub bed:bedstep.Bed
+    pub rows:u64
+    pub preload:f64
+    pub transfers:Vec<Transfer>=[]
+    pub probes:Vec<Probe>
+    pub step:f64=1.0
+    pub tint:Vec<f64>
+    pub scale:f64
+    pub dark:f64
+    pub light:f64
+}
+
+pub struct Ground {
+    pub id:u64
+    pub forces:Vec<Vec<f64>>
+    pub cfg:Field
+    start:meshframe.Part
+    coordinates:Vec<u64>
+    collision:collide.Mesh
+    ceiling:f32
+}
+
+@derive(std.Json)
+pub struct Trace {
+    pub i:u64
+    pub tick:u64
+    pub forces:Vec<f64>
+    pub before:Vec<f64>
+    pub gaps:Vec<f64>
+    pub cells:u64
+    pub minimum:f64
+    pub maximum:f64
+    pub drift:f64
+}
+
+pub struct BedState {
+    pub next:u64
+    pub h:Vec<f32>
+}
+
+priv fn get32(a:[u8],i:u64) -> u32 {
+    a[i].to_u32() | (a[i+1].to_u32()<<8u32) |
+    (a[i+2].to_u32()<<16u32) | (a[i+3].to_u32()<<24u32)
+}
+
+priv fn get_float(a:[u8],i:u64) -> f32 fails {Problem} {
+    let v=std.f32.from_bits(get32(a,i))
+    if !std.f32.is_finite(v) {fail Problem{code:"field number",row:i}}
+    v
+}
+
+/// Канали вихідної поверхні у порядку xyz, нормалі, RGB з однаковою
+/// нумерацією. Якщо окремого файла немає, беремо дані з основної моделі.
+pub fn ground(s:Stage,cfg:Field,raw:[u8]) -> Ground fails {Problem} {
+    let b=cfg.bed
+    if cfg.rows<2 || b.width<2 || cfg.rows>4294967295u64/b.width || cfg.step<=0.0 ||
+       cfg.tint.len()!=3 || cfg.dark>cfg.light || b.pitch<=0.0 || cfg.preload<0.0 {
+        fail Problem{code:"field",row:0}
+    }
+    let id=s.parts.len()
+    for j in 0u64..s.parts.len() {
+        if s.parts[j].name==cfg.mesh {id=j;break}
+    }
+    if id==s.parts.len() {fail Problem{code:"field mesh",row:id}}
+    for q in s.items {if q.id==id {fail Problem{code:"moving field",row:id}}}
+    let m=s.parts[id].clone()
+    let n=m.positions.len()
+    if (raw.len()!=0 && raw.len()!=12*n) || (m.colors.len()!=0 && m.colors.len()!=n) {
+        fail Problem{code:"field channels",row:n}
+    }
+    if raw.len()>0 {
+        m.colors=Vec.filled(n,0.0f32)
+        for i in 0u64..n {
+            let x=get_float(raw,4*i)?
+            if i%3!=1 && m.positions[i]!=x {fail Problem{code:"field order",row:i}}
+            m.positions[i]=x
+            m.normals[i]=get_float(raw,4*(n+i))?
+            m.colors[i]=get_float(raw,4*(2*n+i))?
+        }
+    }
+    let ceiling=m.positions[1]
+    let inside:Vec<u64>=[]
+    for k in 0u64..n/3 {
+        let x=m.positions[3*k].to_f64()
+        let z=m.positions[3*k+2].to_f64()
+        ceiling=std.num.max(ceiling,m.positions[3*k+1])
+        if x>=b.x0 && x<=b.x0+b.pitch*(b.width-1).to_f64() &&
+           z>=b.z0 && z<=b.z0+b.pitch*(cfg.rows-1).to_f64() {inside.push(3*k)}
+    }
+    let scene=try {collide.build(m.positions,m.indices)?}
+        catch {e=>fail Problem{code:e.code.clone(),row:id}}
+    let forces=reactions(s,cfg)?
+    Ground{id,forces,cfg:cfg.clone(),start:m,coordinates:inside,collision:scene,ceiling:ceiling+b.pitch.to_f32()}
+}
+
+pub fn initialize(g:Ground) -> BedState {
+    BedState{next:0,h:Vec.filled(g.cfg.rows*g.cfg.bed.width,g.cfg.bed.rest.to_f32())}
+}
+
+priv fn probe_loads(g:Ground,d:trackdeck.Deck,i:u64) -> Vec<bedstep.Load> fails {Problem} {
+    let loads:Vec<bedstep.Load>=[]
+    for j in 0u64..g.cfg.probes.len() {
+        let a=g.cfg.probes[j]
+        let force=g.forces[i][j]
+        let (v,direction)=try {
+            let dir:Vec<f64>=[0.0,0.0,1.0]
+            if a.axis is .Some(u) {dir=d.xyz(u,i)?}
+            (d.xyz(a.point,i)?,dir)
+        } catch {e=>fail Problem{code:e.code.clone(),row:e.at}}
+        let q=try {g.collision.ray([v[0].to_f32(),g.ceiling,v[2].to_f32()],[0.0f32,-1.0,0.0])?}
+            catch {e=>fail Problem{code:e.code.clone(),row:i}}
+        let .Some(hit)=q else {fail Problem{code:"field coverage",row:i}}
+        loads.push(bedstep.Load{x:v[0],z:v[2],gap:v[1]-hit.point[1].to_f64(),force,
+            radius:a.radius,travel:a.travel,direction,pads:a.pads.clone()})
+    }
+    loads
+}
+
+/// Кожний запис описує цілий стан у рідкому форматі. Перезапуск рендера
+/// не вимагає повторного відтворення решти руху. Нульовий крок — переднатяг.
+pub fn advance(g:Ground,s:Stage,mut t:BedState,hz:u32) -> (Vec<u8>,Trace) fails {Problem} {
+    let i=t.next
+    if i>=s.view.pts.len() || hz==0 {fail Problem{code:"end",row:i}}
+    let tick=s.view.pts[i]
+    let dt=if i==0 {g.cfg.preload} else {(tick-s.view.pts[i-1]).to_f64()/hz.to_f64()}
+    let loads=probe_loads(g,s.deck,i)?
+    let before:Vec<f64>=[]
+    for one in loads {before.push(one.gap)}
+    let b=g.cfg.bed
+    let (h,gaps)=try {bedstep.advance(b,loads,dt,t.h)?}
+        catch {e=>fail Problem{code:"${e.code} ${e.at}",row:i}}
+    let rest=b.rest.to_f32()
+    let raw:Vec<u8>=[]
+    raw.push_u32_le(b.width.to_u32())
+    raw.push_u32_le(g.cfg.rows.to_u32())
+    raw.push_u32_le(i.to_u32())
+    raw.push_u32_le(rest.to_bits())
+    let lo=0.0f64
+    let hi=0.0f64
+    let sum=0.0f64
+    for j in 0u64..h.len() {
+        if h[j]==rest {continue}
+        let delta=h[j].to_f64()-rest.to_f64()
+        sum+=delta
+        lo=std.num.min(lo,delta)
+        hi=std.num.max(hi,delta)
+        raw.push_u32_le(j.to_u32())
+        raw.push_u32_le(h[j].to_bits())
+    }
+    let data=Trace{i,tick,forces:g.forces[i].clone(),before,gaps,cells:(raw.len()-16)/8,minimum:lo,maximum:hi,drift:sum*b.pitch*b.pitch}
+    t.h=h
+    t.next+=1
+    (raw,data)
+}
+
+pub fn recover(g:Ground,raw:[u8],i:u64) -> BedState fails {Problem} {
+    let b=g.cfg.bed
+    if raw.len()<16 || raw.len()%8!=0 || get32(raw,0).to_u64()!=b.width ||
+       get32(raw,4).to_u64()!=g.cfg.rows || get32(raw,8).to_u64()!=i ||
+       get32(raw,12)!=b.rest.to_f32().to_bits() {fail Problem{code:"field key",row:i}}
+    let st=initialize(g)
+    st.next=i+1
+    let next=0u64
+    for j in 2u64..raw.len()/8 {
+        let k=get32(raw,8*j).to_u64()
+        let x=get_float(raw,8*j+4)?
+        if k<next || k>=st.h.len() || x<0.0 {fail Problem{code:"field index",row:k}}
+        st.h[k]=x
+        next=k+1
+    }
+    st
+}
+
+// Значення на межі та поза нею повертаються до товщини спокою.
+priv fn delta_at(b:bedstep.Bed,rows:u64,h:[f32],u:f64,v:f64) -> f64 {
+    if u<0.0 || v<0.0 || u>=(b.width-1).to_f64() || v>=(rows-1).to_f64() {return 0.0}
+    let x=u.to_u64()
+    let z=v.to_u64()
+    let j=z*b.width+x
+    let a=u-x.to_f64()
+    let c=v-z.to_f64()
+    let r=h[j].to_f64()*(1.0-a)+h[j+1].to_f64()*a
+    let t=h[j+b.width].to_f64()*(1.0-a)+h[j+b.width+1].to_f64()*a
+    r*(1.0-c)+t*c-b.rest.to_f32().to_f64()
+}
+
+pub fn sculpt(mut s:Stage,g:Ground,t:BedState) fails {Problem} {
+    let b=g.cfg.bed
+    let rows=g.cfg.rows
+    if t.h.len()!=rows*b.width {fail Problem{code:"field size",row:t.next}}
+    let out=g.start.clone()
+    let step=g.cfg.step
+    let denom=2.0*step*b.pitch
+    for j in g.coordinates {
+        let u=(g.start.positions[j].to_f64()-b.x0)/b.pitch
+        let v=(g.start.positions[j+2].to_f64()-b.z0)/b.pitch
+        let h=delta_at(b,rows,t.h,u,v)
+        let dx=(delta_at(b,rows,t.h,u+step,v)-delta_at(b,rows,t.h,u-step,v))/denom
+        let dz=(delta_at(b,rows,t.h,u,v+step)-delta_at(b,rows,t.h,u,v-step))/denom
+        out.positions[j+1]=(g.start.positions[j+1].to_f64()+h).to_f32()
+        let ny=g.start.normals[j+1].to_f64()
+        let nx=g.start.normals[j].to_f64()-dx*ny
+        let nz=g.start.normals[j+2].to_f64()-dz*ny
+        let len=std.f64.sqrt(nx*nx+ny*ny+nz*nz)
+        if len==0.0 {fail Problem{code:"field normal",row:j}}
+        out.normals[j]=(nx/len).to_f32()
+        out.normals[j+1]=(ny/len).to_f32()
+        out.normals[j+2]=(nz/len).to_f32()
+        if out.colors.len()>0 {
+            let t=std.num.max(g.cfg.dark,std.num.min(g.cfg.light,g.cfg.scale*h))
+            for k in 0u64..3 {
+                let c=g.start.colors[j+k].to_f64()+t*g.cfg.tint[k]
+                out.colors[j+k]=std.num.max(0.0f64,std.num.min(1.0f64,c)).to_f32()
+            }
+        }
+    }
+    s.parts[g.id]=out
+}
+/// Перерозподіл навантаження між двома активними опорами за командою
+/// режисури. Відлік в абсолютних мітках. Сума сил не змінюється.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Transfer {
+    pub donor:u64, pub receiver:u64
+    pub start:u64, pub full:u64, pub release:u64, pub stop:u64
+    pub fraction:f64=1.0
+}
+
+priv fn redistribution(tick:u64,r:Transfer) -> f64 {
+    if tick<r.start || tick>=r.stop {return 0.0}
+    let w=1.0f64
+    if tick<r.full {w=(tick-r.start).to_f64()/(r.full-r.start).to_f64()}
+    if tick>r.release {w=(r.stop-tick).to_f64()/(r.stop-r.release).to_f64()}
+    r.fraction*w*w*(3.0-2.0*w)
+}
+
+priv fn reactions(s:Stage,cfg:Field) -> Vec<Vec<f64>> fails {Problem} {
+    let table:Vec<Vec<f64>>=[]
+    for tr in cfg.transfers {
+        if tr.donor>=cfg.probes.len() || tr.receiver>=cfg.probes.len() || tr.donor==tr.receiver ||
+           tr.full<tr.start || tr.release<tr.full || tr.release>tr.stop || tr.stop<=tr.start ||
+           !(tr.fraction>=0.0 && tr.fraction<=1.0) {fail Problem{code:"transfer",row:tr.start}}
+    }
+    for i in 0u64..s.view.pts.len() {
+        let vec:Vec<f64>=[]
+        for probe in cfg.probes {
+            let x=try {s.deck.at(probe.force,i,0)?}
+                catch {e=>fail Problem{code:e.code.clone(),row:i}}
+            if x<0.0 {fail Problem{code:"force",row:i}}
+            vec.push(x)
+        }
+        for tr in cfg.transfers {
+            if vec[tr.receiver]<=0.0 {continue}
+            let amount=vec[tr.donor]*redistribution(s.view.pts[i],tr)
+            vec[tr.donor]-=amount
+            vec[tr.receiver]+=amount
+        }
+        table.push(vec)
+    }
+    table
+}

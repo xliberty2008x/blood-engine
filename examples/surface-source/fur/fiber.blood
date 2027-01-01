@@ -1,0 +1,190 @@
+namespace stagekit
+
+/// Смуги з парами вершин на кожному перерізі й однією на вістрі.
+/// Вхідні нормалі та поперечники повертаються разом із середньою лінією.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Strips {
+    pub mesh:str
+    pub links:u64
+    pub drive:u64
+    pub scale:f64
+    pub normal:f32
+    pub tangent:f32
+    pub limit:f32
+    pub height:f64=0.0
+    pub reach:f64=0.0
+    pub band:f32=0.0
+}
+
+@derive(std.Json)
+pub struct StrandReport {
+    pub mesh:str,pub count:u64,pub links:u64,pub buried:u64,pub probes:u64
+    pub worst_length:f64,pub max_move:f64,pub max_depth:f64,pub unmoved:u64
+}
+
+priv fn point3(v:[f32],j:u64) -> [f64;3] {
+    [v[3*j].to_f64(),v[3*j+1].to_f64(),v[3*j+2].to_f64()]
+}
+
+priv fn plus3(x:[f64;3],y:[f64;3]) -> [f64;3] {
+    [x[0]+y[0],x[1]+y[1],x[2]+y[2]]
+}
+
+priv fn minus3(x:[f64;3],y:[f64;3]) -> [f64;3] {
+    [x[0]-y[0],x[1]-y[1],x[2]-y[2]]
+}
+
+priv fn times3(x:[f64;3],k:f64) -> [f64;3] {
+    [x[0]*k,x[1]*k,x[2]*k]
+}
+
+priv fn dot3(x:[f64;3],y:[f64;3]) -> f64 {
+    x[0]*y[0]+x[1]*y[1]+x[2]*y[2]
+}
+
+priv fn size3(x:[f64;3]) -> f64 {std.f64.sqrt(dot3(x,x))}
+
+priv fn crossed(x:[f64;3],y:[f64;3]) -> [f64;3] {
+    [x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]]
+}
+
+priv fn transport(x:[f64;3],y:[f64;3],a:[f64;3]) -> [f64;3] {
+    let u=size3(x)
+    let v=size3(y)
+    if u==0.0 || v==0.0 {return a}
+    let left=times3(x,1.0/u)
+    let right=times3(y,1.0/v)
+    let c=dot3(left,right)
+    if c< -0.999999999 {
+        let k=0u64
+        for j in 1u64..3 {if std.f64.abs(left[j])<std.f64.abs(left[k]) {k=j}}
+        let guide=[0.0f64;3]
+        guide[k]=1.0
+        let axis=crossed(left,guide)
+        return minus3(times3(axis,2.0*dot3(a,axis)/dot3(axis,axis)),a)
+    }
+    let axis=crossed(left,right)
+    let first=crossed(axis,a)
+    plus3(plus3(a,first),times3(crossed(axis,first),1.0/(1.0+c)))
+}
+
+priv fn centerline(v:[f32],j:u64,tip:bool) -> [f64;3] {
+    let start=point3(v,j)
+    if tip {start} else {times3(plus3(start,point3(v,j+1)),0.5)}
+}
+
+priv fn surface_level(g:Ground,t:BedState,root:[f64;3],id:u64) -> f64 fails {Problem} {
+    let b=g.cfg.bed
+    let q=try {g.collision.ray([root[0].to_f32(),g.ceiling,root[2].to_f32()],[0.0f32,-1.0,0.0])?}
+          catch {e=>fail Problem{code:e.code.clone(),row:id}}
+    let .Some(hit)=q else {fail Problem{code:"coverage",row:id}}
+    hit.point[1].to_f64()+delta_at(b,g.cfg.rows,t.h,(root[0]-b.x0)/b.pitch,(root[2]-b.z0)/b.pitch)
+}
+
+priv fn bend_strips(mut m:meshframe.Part,q:Strips,g:Ground,t:BedState,d:Drift) -> StrandReport fails {Problem} {
+    if q.links==0 || q.links>256 || !(q.scale>0.0) || q.limit<0.0 || q.reach<0.0 {
+        fail Problem{code:"strip settings",row:0}
+    }
+    let stride=2*q.links+1
+    if m.positions.len()%(stride*3)!=0 || m.normals.len()!=m.positions.len() {
+        fail Problem{code:"strip layout",row:0}
+    }
+    let n=m.positions.len()/(stride*3)
+    if n*q.links>4294967295 {fail Problem{code:"capacity",row:n}}
+    let roots=Vec.with_capacity(14*n)
+    let links=Vec.with_capacity(7*n*q.links)
+    let ends=Vec.with_capacity(n)
+    let buried=0u64
+    let probes=0u64
+    let unmoved=0u64
+    let heights=Vec.with_capacity(n)
+    for j in 0u64..n {
+        let start=j*stride
+        let root=centerline(m.positions,start,false)
+        let at=q.height
+        if q.reach>0.0 && root[1]<q.height+q.reach {
+            at=surface_level(g,t,root,j)?
+            probes+=1
+        }
+        let h=root[1]-at
+        if h<0.0 {buried+=1}
+        heights.push(h)
+        // Працюємо у метрах від кореня, щоб коротка ланка не
+        // зникла через округлення далеко від початку координат.
+        for x in [0.0f32,0.0,0.0,0.0,1.0,0.0,std.num.max(0.0f64,h).to_f32(),0.0,
+                  d.offset[0].to_f32(),d.offset[1].to_f32(),d.offset[2].to_f32(),
+                  q.normal,q.tangent,q.limit] {roots.push(x)}
+        let prev=root
+        for l in 1u64..q.links+1 {
+            let next=centerline(m.positions,start+2*l,l==q.links)
+            let delta=minus3(next,prev)
+            let span=size3(delta)*q.scale
+            let gain=0.0f64
+            if span>0.0 {
+                gain=l.to_f64()/q.links.to_f64()
+                if q.limit.to_f64()*gain>=0.9*span && q.limit>0.0 {
+                    gain=0.9*span/q.limit.to_f64()
+                }
+            } else {unmoved+=1}
+            for k in 0u64..3 {links.push((delta[k]*q.scale).to_f32())}
+            links.push(gain.to_f32())
+            links.push(span.to_f32())
+            links.push(-1.0f32)
+            links.push(q.band)
+            prev=next
+        }
+        ends.push(((j+1)*q.links).to_u32())
+    }
+    let (points,_)=try {filament.step(roots,ends,links,[],[])?}
+        catch {e=>fail Problem{code:"filament ${q.mesh} ${e.message}",row:e.at}}
+    let max_length=0.0f64
+    let max_move=0.0f64
+    let max_depth=0.0f64
+    for j in 0u64..n {
+        let start=j*stride
+        let root=centerline(m.positions,start,false)
+        let prev=root
+        let last=root
+        for l in 1u64..q.links+1 {
+            let tip=l==q.links
+            let at=start+2*l
+            let x=centerline(m.positions,at,tip)
+            let y=plus3(root,point3(points,j*q.links+l-1))
+            let a=minus3(x,prev)
+            let b=minus3(y,last)
+            let count=if tip {1u64} else {2u64}
+            for index in at..at+count {
+                let p=point3(m.positions,index)
+                let destination=plus3(y,transport(a,b,minus3(p,x)))
+                let norm=transport(a,b,point3(m.normals,index))
+                for k in 0u64..3 {
+                    m.positions[index*3+k]=destination[k].to_f32()
+                    m.normals[index*3+k]=norm[k].to_f32()
+                }
+                max_move=std.num.max(max_move,size3(minus3(p,destination)))
+            }
+            let current=centerline(m.positions,at,tip)
+            let error=std.f64.abs(size3(minus3(current,last))-size3(a)*q.scale)
+            max_length=std.num.max(max_length,error)
+            if heights[j]>=0.0 {max_depth=std.num.max(max_depth,root[1]-heights[j]-current[1])}
+            prev=x
+            last=current
+        }
+    }
+    StrandReport{mesh:q.mesh.clone(),count:n,links:q.links,probes,buried,
+                 worst_length:max_length,max_depth,max_move,unmoved}
+}
+
+pub fn groom(mut s:Stage,p:Profile,g:Ground,t:BedState,i:u64) -> Vec<StrandReport> fails {Problem} {
+    let reports:Vec<StrandReport>=[]
+    for q in p.ribbons {
+        if q.drive>=s.sway.len() || i>=s.sway[q.drive].len() || t.next!=i+1 {
+            fail Problem{code:"links",row:i}
+        }
+        let id=animated_id(s,q.mesh)?
+        let drive=s.sway[q.drive][i]
+        reports.push(bend_strips(mut s.parts[id],q,g,t,drive)?)
+    }
+    reports
+}
