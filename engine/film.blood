@@ -43,42 +43,64 @@ priv struct Worst { value: f64, frame: u64 }
 
 priv fn Worst.name(x: Worst, camera: str, what: str, fine: bool) -> str { if fine { "$camera.$what" } else { "$camera.$what in frame ${x.frame}" } }
 
-/// Draw the frames of one camera into `DIR/<camera>.mp4`. With `keep` they also stay as pictures in
-/// `DIR/<camera>/`, each named by its number.
+/// Make a film of one camera in `DIR/<camera>.mp4`: its frames are drawn, or taken from where `opt.drawn` says, and
+/// averaged with their neighbours. With `keep` they also stay as pictures in `DIR/<camera>/`, each named by its number.
 pub fn World.film(mut w: World, d: SceneDoc, camera: u64, k: Reel, opt: FrameOptions, keep: bool, dir: str, mut r: Report)
 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error, std.sys.IoError } {
     let name = d.cameras[camera].id
     let folder = std.path.join(dir, name)
+    let drawn = opt.drawn.len() > 0
+    if drawn {
+        let missing: Vec<str> = []
+        for n in k.first..k.end { let x = frame_name(n); if !std.sys.Fs.exists(std.path.join(opt.drawn, x))? { missing.push(x) } }
+        if missing.len() > 0 { r.error("no_picture", opt.drawn, "${missing.len()} of ${k.end - k.first} pictures are not here, the first is ${missing[0]}"); return }
+    }
     std.sys.Fs.make_dir_all(if keep { folder } else { dir })?
     let path = std.path.join(dir, "$name.mp4")
-    let stage = Stage.new(w, d, opt)?
-    let video = bloodshot.Encoder.open(path, bloodshot.CanvasSpec { fps: bloodshot.Fps(k.fps.to_u32()), ..stage.canvas }, [], bloodshot.RenderOptions {})?
+    let stages: Vec<Stage> = []
+    if !drawn { stages.push(Stage.new(w, d, opt)?) }
+    let steady = Steady.new(w, d.render.width, d.render.height, opt.around)?
+    let video = bloodshot.Encoder.open(path, bloodshot.CanvasSpec { fps: bloodshot.Fps(k.fps.to_u32()), ..d.canvas() }, [], bloodshot.RenderOptions {})?
     let hash = std.crypto.Sha256.new()
     let bytes = 0u64
+    let given = k.first
     let (dark, clipped, crushed) = (Worst { value: 1.0, frame: 0 }, Worst { value: -1.0, frame: 0 }, Worst { value: -1.0, frame: 0 })
     try {
         for n in k.first..k.end {
             let t = k.time(n)
             w.pose(t)
             let now = w.motion.freeze(d, t)
-            let picture = if keep { std.path.join(folder, frame_name(n)) } else { std.path.join(dir, "$name.part.png") }
-            if n > k.first { stage.let_go(w, now.cameras[camera], HEAVY)? }
-            stage.shoot(w, now, now.cameras[camera], picture)?
-            let rgb = bloodshot.load_rgb_image(picture)?.rgb.clone()
-            let s = frame_stats(rgb)
-            if s.mean < dark.value { dark = Worst { value: s.mean, frame: n } }
-            if s.clipped > clipped.value { clipped = Worst { value: s.clipped, frame: n } }
-            if s.crushed > crushed.value { crushed = Worst { value: s.crushed, frame: n } }
-            let bgra: Vec<u8> = Vec.with_capacity(rgb.len() / 3 * 4)
-            for i in 0..rgb.len() / 3 { for x in [rgb[3 * i + 2], rgb[3 * i + 1], rgb[3 * i], 255u8] { bgra.push(x) } }
-            video.write_frame(bgra)?
-            if keep {
-                let data = std.sys.Fs.read(picture)?
-                hash.update(data)
-                bytes += data.len()
-            } else { std.sys.Fs.remove(picture)? }
-            // Drawing takes long, and only stdout is kept for the report.
-            std.sys.Stdio.eprintln("$name ${n + 1 - k.first}/${k.end - k.first}")
+            let picture = if drawn { std.path.join(opt.drawn, frame_name(n)) } else { std.path.join(dir, "$name.part.png") }
+            if !drawn {
+                if n > k.first { stages[0].let_go(w, now.cameras[camera], HEAVY)? }
+                stages[0].shoot(w, now, now.cameras[camera], picture)?
+            }
+            let image = bloodshot.load_rgb_image(picture)?
+            if !drawn { std.sys.Fs.remove(picture)? }
+            if image.width.to_u64() != d.render.width || image.height.to_u64() != d.render.height {
+                fail bloodshot.err(bloodshot.ErrorKind.Verify, "$picture is ${image.width} by ${image.height} pixels, and the scene ${d.render.width} by ${d.render.height}")
+            }
+            steady.take(w, now.cameras[camera], image.rgb)?
+            loop {
+                let .Some(rgb) = steady.give(n + 1 == k.end) else { break }
+                let s = frame_stats(rgb)
+                if s.mean < dark.value { dark = Worst { value: s.mean, frame: given } }
+                if s.clipped > clipped.value { clipped = Worst { value: s.clipped, frame: given } }
+                if s.crushed > crushed.value { crushed = Worst { value: s.crushed, frame: given } }
+                let bgra: Vec<u8> = Vec.with_capacity(rgb.len() / 3 * 4)
+                for i in 0..rgb.len() / 3 { for x in [rgb[3 * i + 2], rgb[3 * i + 1], rgb[3 * i], 255u8] { bgra.push(x) } }
+                video.write_frame(bgra)?
+                if keep {
+                    let file = std.path.join(folder, frame_name(given))
+                    bloodshot.save_rgb_png(file, bloodshot.measure.RgbImage { width: image.width, height: image.height, rgb })?
+                    let data = std.sys.Fs.read(file)?
+                    hash.update(data)
+                    bytes += data.len()
+                }
+                given += 1
+                // Drawing takes long, and only stdout is kept for the report.
+                std.sys.Stdio.eprintln("$name ${given - k.first}/${k.end - k.first}")
+            }
         }
     } catch { e => { video.abort(); fail e } }
     video.close()?
@@ -86,7 +108,11 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     r.at_most(clipped.name(name, "clipped_share", clipped.value <= 0.05), clipped.value, 0.05)
     r.at_most(crushed.name(name, "crushed_share", crushed.value <= 0.35), crushed.value, 0.35)
     r.note("$name.frames", (k.end - k.first).to_f64())
-    stage.tell(name, mut r)
+    if !drawn { stages[0].tell(name, mut r) }
+    for (hair, what) in [(false, "flicker"), (true, "hair_flicker")] {
+        if steady.drawn.steps(hair) is .Some(x) { r.note("$name.${what}_drawn", x) }
+        if steady.given.steps(hair) is .Some(x) { r.note("$name.$what", x) }
+    }
     r.write(path, std.sys.Fs.read(path)?)?
     if !keep { return }
     r.record(folder, bytes, hash.finish())

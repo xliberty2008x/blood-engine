@@ -29,6 +29,9 @@ struct Args {
     to: f64 = 0.0
     fps: u64 = 30
     frames: bool = false
+    /// Where the pictures of a film are, when they were drawn before.
+    drawn: str = ""
+    around: u64 = 3
     hair: f64 = 1.0
 }
 
@@ -52,6 +55,11 @@ fn parse_args(argv: [str]) -> Option<Args> {
         let value = argv[i + 1]
         if name == "--out" { a.out = value.clone() }
         else if name == "--camera" { a.camera = value.clone() }
+        else if name == "--drawn" { a.drawn = value.clone() }
+        else if name == "--steady" {
+            a.around = std.num.parse_u64(value) ?? 99
+            if a.around > 8 { return .None }
+        }
         else if name == "--time" || name == "--from" { let .Some(t) = parse_time(value) else { return .None }; a.time = t }
         else if name == "--to" { let .Some(t) = parse_time(value) else { return .None }; a.to = t }
         else if name == "--fps" {
@@ -178,7 +186,7 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     for i in 0..names.len() {
         if names[i] != a.camera && !(a.camera.len() == 0 && names.len() == 1) { continue }
         let samples = if a.samples > 0 { a.samples } else { doc.render.samples }
-        world.film(doc, i, reel, FrameOptions { samples }, a.frames, a.out, mut r)?
+        world.film(doc, i, reel, FrameOptions { samples, around: a.around, drawn: a.drawn.clone() }, a.frames, a.out, mut r)?
         return
     }
     r.error("unknown_camera", "--camera", "a film needs one of the cameras: ${std.text.join(names, ", ")}")
@@ -205,9 +213,9 @@ needs { std.sys.Fs, ui.WindowHost, bloodshot.Host } fails { bloodshot.Error, std
         r.at_most("${c.id}.crushed_share", s.crushed, 0.35)
         if a.noise {
             let again = std.path.join(a.out, "${c.id}.seed2.png")
-            stage.scene.rig.trace.sample_key = .Some(opt.seed + 1)
+            stage.seed = opt.seed + 1
             stage.shoot(world, doc, c, again)?
-            stage.scene.rig.trace.sample_key = .Some(opt.seed)
+            stage.seed = opt.seed
             r.at_most("${c.id}.noise_steps", frame_noise(img.rgb, bloodshot.load_rgb_image(again)?.rgb), 6.0)
         }
         r.write(path, std.sys.Fs.read(path)?)?

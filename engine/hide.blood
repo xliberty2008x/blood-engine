@@ -240,7 +240,7 @@ priv fn Part.goes_with(p: Part, q: Part) -> bool {
 /// The hairs of a part where the part is now, as `fur` gives them, and the room that they can reach. They lie
 /// down on the things that they meet. The part itself and what moves with it are nothing to meet: the hair
 /// already grows as it lies there.
-priv fn Hide.strands(h: Hide, pelt: fur.Pelt, w: World) -> (Vec<f32>, (contact.V, contact.V)) fails { bloodshot.Error } {
+fn Hide.strands(h: Hide, pelt: fur.Pelt, w: World) -> (Vec<f32>, (contact.V, contact.V)) fails { bloodshot.Error } {
     let p = w.parts[h.part]
     let strands = try { pelt.strands(numbers(p.mesh.positions), numbers(p.mesh.normals), 0, pelt.count())? } catch {
         fur.Problem { message, .. } => fail bloodshot.err(bloodshot.ErrorKind.Verify, message)
