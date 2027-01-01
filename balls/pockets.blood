@@ -11,13 +11,23 @@ pub struct Pocket {
     pub width: f64
     pub depth: f64
     pub slope: f64
+    /// Radius in the table plane, in metres. Zero keeps a sharp junction.
+    pub fillet: f64 = 0.0
 }
 
 @derive(Copy)
 priv struct Gap { rail: u64, lo: f64, hi: f64 }
 
-@derive(Copy)
-priv struct Jaw { tip: [f64; 2], along: [f64; 2], normal: [f64; 2], length: f64 }
+priv struct Jaw {
+    tip: [f64; 2]
+    along: [f64; 2]
+    normal: [f64; 2]
+    length: f64
+    radius: f64
+    center: [f64; 2]
+    air_tip: [f64; 2]
+    rail_tip: [f64; 2]
+}
 
 priv struct Mouth {
     cuts: [Gap; 2]
@@ -31,16 +41,42 @@ priv fn pocket_problem(i: u64) -> Problem {
     Problem { code: "pocket", at: "pockets[$i]", message: "Перевір номери бортів, розміщення та скінченні розміри лузи. Глибина й обидві ширини мають бути додатні." }
 }
 
-priv fn jaw(center: [f64; 2], n: [f64; 2], p: Pocket, side: f64) -> Jaw {
+// Distance from the intersection of the two lines to either tangency.
+// tan(turn/2) = sin(turn)/(1+cos(turn)). A corner rotates the rail by 45°.
+priv fn setback(p: Pocket) -> f64 {
+    if p.fillet == 0.0 { return 0.0 }
+    let a = p.slope
+    let k = pair_length(1.0, a)
+    if p.site is .Corner(_, _) {
+        return p.fillet * (1.0+a) / (std.f64.sqrt(2.0)*k + 1.0-a)
+    }
+    if a < 0.0 { p.fillet / (k-a) } else { p.fillet * (k+a) }
+}
+
+priv fn jaw(center: [f64; 2], n: [f64; 2], p: Pocket, side: f64, trim: f64) -> Jaw {
     let scale = pair_length(1.0, p.slope)
     let tx = -side*n[1]
     let tz = side*n[0]
-    Jaw {
-        tip: [center[0] + 0.5*p.width*tx, center[1] + 0.5*p.width*tz],
+    let tip = [center[0] + 0.5*p.width*tx, center[1] + 0.5*p.width*tz]
+    let j = Jaw {
+        tip, center: tip, air_tip: tip, rail_tip: tip, radius: p.fillet,
         along: [(n[0]+p.slope*tx)/scale, (n[1]+p.slope*tz)/scale],
         normal: [(p.slope*n[0]-tx)/scale, (p.slope*n[1]-tz)/scale],
-        length: p.depth*scale
+        length: p.depth*scale - trim
     }
+    if p.fillet == 0.0 { return j }
+    // The centre lies one radius behind the face at its new start.
+    // The arc midpoint is on the bisector from the original sharp tip.
+    let outward = n
+    if p.site is .Corner(_, _) { outward = [(n[0]+tx)/std.f64.sqrt(2.0), (n[1]+tz)/std.f64.sqrt(2.0)] }
+    let ratio = 1.0/pair_length(trim/p.fillet, 1.0)
+    for k in 0u64..2 {
+        j.tip[k] += trim*j.along[k]
+        j.center[k] = j.tip[k] - p.fillet*j.normal[k]
+        j.rail_tip[k] = j.center[k] - p.fillet*outward[k]
+        j.air_tip[k] = j.center[k] + (tip[k]-j.center[k])*ratio
+    }
+    j
 }
 
 priv fn mouths(s: Shot) -> Vec<Mouth> fails { Problem } {
@@ -51,30 +87,36 @@ priv fn mouths(s: Shot) -> Vec<Mouth> fails { Problem } {
         let exit = half + p.slope*p.depth
         if !(half > 0.0 && p.depth > 0.0 && exit > 0.0 && std.f64.is_finite(exit)
              && std.f64.is_finite(p.depth*pair_length(1.0, p.slope))) { fail pocket_problem(i) }
+        if !std.f64.is_finite(p.fillet*p.fillet) || p.fillet < 0.0
+           || (p.fillet > 0.0 && p.site is .Corner(_, _) && p.slope <= -1.0) {
+            fail Problem { code: "fillet", at: "pockets[$i].fillet", message: "Задай скінченний невід’ємний радіус. Для заокруглення кута нахил має бути більшим за −1." }
+        }
+        let trim = setback(p)
         let center = s.origin
         let n: [f64; 2] = [0.0, 0.0]
         let cuts = [Gap { rail: 0, lo: 0.0, hi: 0.0 }; 2]
         match p.site {
             .Side(rail, at) => {
                 let k = rail/2
-                if rail >= 4 || !(at > half && at+half < s.size[1-k]) { fail pocket_problem(i) }
+                if rail >= 4 || !(at > half+trim && at+half+trim < s.size[1-k]) { fail pocket_problem(i) }
                 n[k] = if rail%2 == 0 { -1.0 } else { 1.0 }
                 if rail%2 == 1 { center[k] += s.size[k] }
                 center[1-k] += at
-                cuts = [Gap { rail, lo: center[1-k]-half, hi: center[1-k]+half }; 2]
+                cuts = [Gap { rail, lo: center[1-k]-half-trim, hi: center[1-k]+half+trim }; 2]
             }
             .Corner(x, z) => {
                 if x > 1 || z < 2 || z > 3 || p.slope > 1.0 { fail pocket_problem(i) }
                 let diagonal = 1.0 / std.f64.sqrt(2.0)
                 let extent = p.width*diagonal
                 for k in 0u64..2 {
-                    if extent >= s.size[k] { fail pocket_problem(i) }
+                    if extent+trim >= s.size[k] { fail pocket_problem(i) }
                     let rail = if k == 0 { z } else { x }
                     let high = if k == 0 { x == 1 } else { z == 3 }
                     n[k] = if high { diagonal } else { -diagonal }
                     let lo = if high { s.origin[k]+s.size[k]-extent } else { s.origin[k] }
                     cuts[k] = Gap { rail, lo, hi: lo+extent }
                     center[k] = lo + 0.5*extent
+                    if high { cuts[k].lo -= trim } else { cuts[k].hi += trim }
                 }
             }
         }
@@ -89,8 +131,16 @@ priv fn mouths(s: Shot) -> Vec<Mouth> fails { Problem } {
         }
         let drop = [center[0]+p.depth*n[0], center[1]+p.depth*n[1]]
         for v in drop { if !std.f64.is_finite(v) { fail pocket_problem(i) } }
+        let jaws = [jaw(center, n, p, -1.0, trim), jaw(center, n, p, 1.0, trim)]
+        // A shallow shelf ends on the arc, before the straight face starts.
+        if jaws[1].length < 0.0 {
+            let x = jaws[1].center[0]-drop[0]
+            let z = jaws[1].center[1]-drop[1]
+            let d = x*n[0]+z*n[1]
+            exit = z*n[0]-x*n[1] - std.f64.sqrt(std.num.max(0.0f64, p.fillet*p.fillet-d*d))
+        }
         result.push(Mouth {
-            cuts, jaws: [jaw(center, n, p, -1.0), jaw(center, n, p, 1.0)],
+            cuts, jaws,
             drop, outward: n, half_exit: exit
         })
     }
@@ -113,8 +163,22 @@ priv fn open_rail(ms: [Mouth], rail: u64, coordinate: f64) -> bool {
 priv fn jaw_normal(j: Jaw, x: f64, z: f64) -> [f64; 2] {
     let dx = x-j.tip[0]
     let dz = z-j.tip[1]
-    let at = std.num.max(0.0, std.num.min(j.length, dx*j.along[0] + dz*j.along[1]))
+    let along = dx*j.along[0] + dz*j.along[1]
+    if j.radius > 0.0 && (along <= 0.0 || j.length < 0.0) {
+        let u = x-j.center[0]
+        let v = z-j.center[1]
+        let d = pair_length(u, v)
+        if d <= j.radius { return [0.0, 0.0] }
+        let scale = (d-j.radius)/d
+        return [scale*u, scale*v]
+    }
+    let at = std.num.max(0.0, std.num.min(j.length, along))
     [dx-at*j.along[0], dz-at*j.along[1]]
+}
+
+// Horizontal section of the ball at the common rail and jaw nose height.
+priv fn nose_reach(c: Cushion) -> f64 {
+    std.f64.sqrt((c.radius - c.height) * (c.radius + c.height))
 }
 
 priv fn check_start(s: Shot, ms: [Mouth], bounds: [f64; 4], b: [f64; 9], i: u64) fails { Problem } {
@@ -133,21 +197,21 @@ priv fn check_start(s: Shot, ms: [Mouth], bounds: [f64; 4], b: [f64; 9], i: u64)
         }
         for j in m.jaws {
             let n = jaw_normal(j, b[0], b[2])
-            if pair_length(n[0], n[1]) < s.pair.radius - CONTACT_GAP {
-                fail Problem { code: "jaw", at: "centers[$i]", message: "Відсунь кулю від губки лузи щонайменше на радіус." }
+            if pair_length(n[0], n[1]) < nose_reach(s.cushion) - CONTACT_GAP {
+                fail Problem { code: "jaw", at: "centers[$i]", message: "Відсунь центр кулі від губки з урахуванням висоти носика." }
             }
         }
     }
 }
 
 // A moving centre meets a finite jaw either on its offset line or on
-// an endpoint circle. A fixed point and the ball have contact distance R,
-// so reuse the quartic root finder with two radii R/2, without an impulse.
+// an endpoint circle. Solve for r + fillet at the entrance and r at
+// the far end. A neighbouring straight segment masks the unused arc.
 priv fn jaw_time(s: Shot, f: Flight, j: Jaw, limit: f64) -> f64 fails { Problem } {
-    let r = s.pair.radius
+    let r = nose_reach(s.cushion)
     for k in 0u64..2 {
         let span = (std.f64.abs(f.state[2*k+3]) + 0.5*std.f64.abs(f.acc[2*k])*limit)*limit
-        if std.f64.abs(f.state[2*k]-j.tip[k]) > span+j.length+r+CONTACT_GAP { return std.f64.INFINITY }
+        if std.f64.abs(f.state[2*k]-j.tip[k]) > span+std.num.max(0.0, j.length)+r+2.0*j.radius+CONTACT_GAP { return std.f64.INFINITY }
     }
     let best = std.f64.INFINITY
     let d = (f.state[0]-j.tip[0])*j.normal[0] + (f.state[2]-j.tip[1])*j.normal[1] - r
@@ -161,10 +225,24 @@ priv fn jaw_time(s: Shot, f: Flight, j: Jaw, limit: f64) -> f64 fails { Problem 
         if along >= 0.0 && along <= j.length { best = t }
     }
     let pair = s.pair
-    pair.radius = 0.5*r
-    for end in [0.0f64, j.length] {
-        let fixed = flight(s, [j.tip[0]+end*j.along[0], f.state[1], j.tip[1]+end*j.along[1],
+    for far in [false, true] {
+        if far && j.length <= 0.0 { break }
+        let point = if far {
+            [j.tip[0]+j.length*j.along[0], j.tip[1]+j.length*j.along[1]]
+        } else { j.center }
+        let distance = if far { r } else { r+j.radius }
+        pair.radius = 0.5*distance
+        let fixed = flight(s, [point[0], f.state[1], point[1],
                                0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        // Rolling flush along a rail only grazes its tip. A double root
+        // rounded into two crossings must not trigger a separation impulse.
+        let clear = false
+        for k in [0u64, 2] {
+            if f.state[k+3] != 0.0 || f.acc[k] != 0.0 { continue }
+            let scale = std.f64.abs(f.state[k])+std.f64.abs(fixed.state[k])+distance
+            if std.f64.abs(f.state[k]-fixed.state[k]) >= distance - 4.0*std.f64.EPSILON*scale { clear = true }
+        }
+        if clear { continue }
         if contact(pair, f, fixed, std.num.min(limit, best))? is .Some(hit) {
             best = hit
         }

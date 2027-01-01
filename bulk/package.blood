@@ -1,0 +1,5 @@
+Package {
+    name: "bulk"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["bulk_*"] }
+}

@@ -1,0 +1,105 @@
+namespace conform
+
+// Лише для порівняння поблизу порогу. Зберігаємо значення
+// Σ digit[i] · B^(start+i), B=2²⁶. Цифри зі знаком, |digit[i]|<B.
+// Добуток двох цифр, доданок і перенесення разом менші від 2⁵³.
+// Після прибирання нулів старша цифра визначає знак усієї суми.
+priv struct Terms { start: i64, digit: Vec<i64> }
+
+priv fn trim_terms(start: i64, digits: [i64]) -> Terms {
+    let end=digits.len()
+    let lo=0u64
+    while end>0 && digits[end-1]==0 { end-=1 }
+    while lo<end && digits[lo]==0 { lo+=1 }
+    let t=Terms { start:start+lo.to_i64(), digit:[] }
+    for j in lo..end { t.digit.push(digits[j]) }
+    t
+}
+
+// Скінченне число f64 має не більше 53 бітів мантиси. Зсув на 42
+// розряди робить ділення показника невід'ємним включно з субнормалями.
+priv fn binary(x: f64) -> Terms {
+    let raw=x.to_bits()
+    let e=((raw>>52u64)&2047u64).to_i64()
+    let m=raw & 0xfffffffffffffu64
+    if e>0 { m=m | 0x10000000000000u64 } else { e=1 }
+    let power=e-1075+42*26
+    let sign=if x<0.0 { -1i64 } else { 1i64 }
+    let shift=(1u64 << (power%26).to_u64()).to_i64()
+    let d=[0i64;3]
+    let carry=0i64
+    for j in 0u64..3 {
+        let part=(m & 67108863u64).to_i64()*shift+carry
+        d[j]=sign*(part%67108864)
+        carry=part/67108864
+        m=m>>26u64
+    }
+    trim_terms(power/26-42,d)
+}
+
+priv fn plus(a: Terms, b: Terms) -> Terms {
+    if a.digit.len()==0 { return trim_terms(b.start,b.digit) }
+    if b.digit.len()==0 { return trim_terms(a.start,a.digit) }
+    let lo=std.num.min(a.start,b.start)
+    let left=(a.start-lo).to_u64()
+    let right=(b.start-lo).to_u64()
+    let n=std.num.max(left+a.digit.len(),right+b.digit.len())
+    let d=Vec.filled(n+1,0i64)
+    for i in 0u64..a.digit.len() { d[left+i]=a.digit[i] }
+    for i in 0u64..b.digit.len() { d[right+i]+=b.digit[i] }
+    for i in 0u64..n {
+        d[i+1]+=d[i]/67108864
+        d[i]=d[i]%67108864
+    }
+    trim_terms(lo,d)
+}
+
+priv fn times(a: Terms, b: Terms) -> Terms {
+    let d=Vec.filled(a.digit.len()+b.digit.len(),0i64)
+    for i in 0u64..a.digit.len() {
+        let carry=0i64
+        for j in 0u64..b.digit.len() {
+            let total=a.digit[i]*b.digit[j]+d[i+j]+carry
+            d[i+j]=total%67108864
+            carry=total/67108864
+        }
+        d[i+b.digit.len()]=carry
+    }
+    trim_terms(a.start+b.start,d)
+}
+
+// Знак (1−поріг) |A| − Σ 20 w (r−d)³ (A·Δ)/r⁵ визначає відповідь.
+// Зводимо дроби до спільного знаменника без округлення після обчислення
+// відстані d та довжини осі у f64. За межами опори знаменник не росте.
+priv fn permits(v: [f64;3], axis: [f64;3], length: f64, sites: [f32],
+                weights: [f64], threshold: f64) -> bool {
+    let top=times(plus(binary(1.0),binary(-threshold)),binary(length))
+    let den=binary(1.0)
+    for j in 0u64..sites.len()/5 {
+        if weights[j]==0.0 { continue }
+        let radius=sites[5*j+3].to_f64()
+        let square=0.0f64
+        for k in 0u64..3 {
+            let delta=v[k]-sites[5*j+k].to_f64()
+            square+=delta*delta
+        }
+        if square>=radius*radius { continue }
+        // Добутки двох вхідних f32 точно представні у f64.
+        let projected=binary(0.0)
+        for k in 0u64..3 {
+            let center=sites[5*j+k].to_f64()
+            projected=plus(projected,binary(axis[k]*v[k]))
+            projected=plus(projected,binary(-axis[k]*center))
+        }
+        if projected.digit.len()==0 { continue }
+        let r=binary(radius)
+        let gap=plus(r,binary(-std.f64.sqrt(square)))
+        let effect=times(times(projected,binary(-20.0)),binary(weights[j]))
+        for k in 0u64..3 { effect=times(effect,gap) }
+        let rr=times(r,r)
+        let fifth=times(times(rr,rr),r)
+        top=plus(times(top,fifth),times(den,effect))
+        den=times(den,fifth)
+    }
+    top.digit.len()==0 || top.digit[top.digit.len()-1]>0
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "twist"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["twist_*"] }
+}

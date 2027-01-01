@@ -1,0 +1,40 @@
+namespace seatspan
+
+@derive(Show, std.Json)
+pub struct SeatspanProblem {
+    pub code:i32
+    pub index:u64
+    pub message:str
+}
+
+// For finite inputs with slope >= 0. Resolve in support coordinates.
+// The products and squares of products fit f64 for the entire f32 domain.
+pub fn seatspan_offset(request:f32, free:f32, slope:f32) -> f32 {
+    if free<=0.0 || slope==0.0 { return 0.0f32 }
+    let x=request.to_f64()
+    let cap=free.to_f64()*slope.to_f64()
+    return (x*cap/std.f64.sqrt(x*x+cap*cap)).to_f32()
+}
+
+pub fn seatspan_rows(rows:[f32], mut out:[f32]) fails { SeatspanProblem } {
+    if rows.len()%3!=0 || out.len()!=rows.len()/3 {
+        fail SeatspanProblem {code:-1,index:out.len(),message:"Supply (request,free,slope) triples and one result per triple."}
+    }
+    for i in 0u64..rows.len() {
+        if !std.f32.is_finite(rows[i]) {
+            fail SeatspanProblem {code:-2,index:i,message:"Supply a finite scalar."}
+        }
+        if i%3==2 && rows[i]<0.0 {
+            fail SeatspanProblem {code:-3,index:i,message:"Use a nonnegative displacement ratio."}
+        }
+    }
+    for j in 0u64..out.len() {
+        let i=3*j
+        out[j]=seatspan_offset(rows[i],rows[i+1],rows[i+2])
+    }
+}
+
+@export("seatspan_sample")
+pub fn seatspan_sample(rows:[f32],mut out:[f32]) -> i32 {
+    try { seatspan_rows(rows,mut out)?; 1 } catch { e => e.code }
+}

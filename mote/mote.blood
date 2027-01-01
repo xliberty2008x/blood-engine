@@ -1,0 +1,149 @@
+namespace mote
+
+@derive(Show, std.Json)
+pub struct MoteProblem {
+    pub code: i32
+    pub at: str
+    pub index: u64
+    pub message: str
+}
+
+// As in particles/motion, integrate exp(-k*t) once and twice. Preserve the
+// second integral for weak drag. Wind displacement then uses k*fall.
+priv fn mote_travel(k: f64, t: f64) -> (f64, f64) {
+    if k == 0.0 { return (t, 0.5*t*t) }
+    let s = k*t
+    let travel = -std.f64.expm1(-s)/k
+    let fall = if s < 0.0001 { t*t*(0.5 - s/6.0 + s*s/24.0) } else { (t-travel)/k }
+    (travel, fall)
+}
+
+// As the downward trajectory approaches its asymptote, h+vy*A can
+// round to zero while the residual exp(-k*t) still prevents contact.
+priv fn mote_height(h: f64, vy: f64, g: f64, k: f64, t: f64, a: f64, b: f64, d: f64) -> f64 {
+    if k*t > 1.0 && vy < 0.0 { return ((h*k+vy) - vy*d)/k - g*b }
+    h + vy*a - g*b
+}
+
+// Called only when the descending crossing lies in [0, end].
+priv fn mote_hit(h: f64, vy: f64, g: f64, k: f64, end: f64) -> f64 {
+    if h == 0.0 && vy <= 0.0 { return 0.0 }
+    if k == 0.0 {
+        let speed = std.f64.sqrt(vy*vy + 2.0*g*h)
+        if vy <= 0.0 { return 2.0*h/(speed-vy) }
+        return (vy+speed)/g
+    }
+    let lo = 0.0
+    let hi = end
+    loop {
+        let mid = (lo+hi)*0.5
+        if mid == lo || mid == hi { return hi }
+        let (a,b) = mote_travel(k, mid)
+        if mote_height(h, vy, g, k, mid, a, b, std.f64.exp(-k*mid)) > 0.0 { lo = mid } else { hi = mid }
+    }
+}
+
+priv fn mote_fade(x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    x*x*(3.0-2.0*x)
+}
+
+priv fn mote_row(row: [f32], j: u64) -> [f64; 8] {
+    let x = row[j].to_f64()
+    let z = row[j+2].to_f64()
+    let vx = row[j+3].to_f64()
+    let vy = row[j+4].to_f64()
+    let vz = row[j+5].to_f64()
+    let age = row[j+6].to_f64()
+    let wx = row[j+7].to_f64()
+    let wz = row[j+8].to_f64()
+    let g = row[j+9].to_f64()
+    let k = row[j+10].to_f64()
+    let e = row[j+12].to_f64()
+    let retention = row[j+13].to_f64()
+    let radius = row[j+14].to_f64()
+    let life = row[j+15].to_f64()
+    let floor = row[j+11].to_f64() + radius
+    let h = row[j+1].to_f64() - floor
+    if h < 0.0 { h = 0.0 }
+    let left = if age < 0.0 { 0.0 } else if age > life { life } else { age }
+    let u = left/life
+    let fade = mote_fade(u/0.06)*mote_fade((1.0-u)/0.35)
+    loop {
+        // Contact at rest sticks, so a constant breeze cannot revive dust.
+        if h == 0.0 && vy == 0.0 {
+            return [x, floor, z, 0.0, 0.0, 0.0, fade, u]
+        }
+        let (a,b) = mote_travel(k, left)
+        let d = std.f64.exp(-k*left)
+        let y = mote_height(h, vy, g, k, left, a, b, d)
+        let speed = vy*d - g*a
+        let asymptote = g == 0.0 && k > 0.0 && vy < 0.0 && h*k >= -vy
+        if y > 0.0 || (y == 0.0 && (speed >= 0.0 || asymptote)) {
+            return [x + vx*a + wx*(k*b), floor+y, z + vz*a + wz*(k*b),
+                    vx*d + wx*(k*a), speed, vz*d + wz*(k*a), fade, u]
+        }
+        let rebound = h == 0.0 && vy > 0.0
+        let t = mote_hit(h, vy, g, k, left)
+        if t > left { t = left }
+        let (p,q) = mote_travel(k, t)
+        let damping = std.f64.exp(-k*t)
+        x += vx*p + wx*(k*q)
+        z += vz*p + wz*(k*q)
+        vx = retention*(vx*damping + wx*(k*p))
+        vz = retention*(vz*damping + wz*(k*p))
+        vy = e*(g*p - vy*damping)
+        // Sub-resolution hops cannot rise by 0.1% of a radius in vacuum.
+        // Also stop when another full flight no longer advances the clock.
+        if vy*vy <= 0.002*g*radius || (rebound && left-t == left) { vy = 0.0 }
+        h = 0.0
+        left -= t
+    }
+}
+
+/// Sixteen floats per launch, eight per sample. See README for units.
+/// Inputs and outputs must be disjoint. Failed batches leave output intact.
+pub fn sample_by_age(input: [f32], mut output: [f32]) fails { MoteProblem } {
+    if input.len() == 0 || input.len()%16 != 0 {
+        fail MoteProblem { code: -1, at: "input", index: input.len(), message: "Supply one or more complete rows of 16 floats." }
+    }
+    if output.len() != input.len()/2 {
+        fail MoteProblem { code: -1, at: "output", index: output.len(), message: "Allocate eight output floats per launch." }
+    }
+    let count = input.len()/16
+    let limit = std.f32.MAX.to_f64()
+    for i in 0u64..count {
+        let j = i*16
+        for c in 0u64..16 {
+            let x = input[j+c]
+            if !std.f32.is_finite(x) {
+                fail MoteProblem { code: -2, at: "input", index: j+c, message: "Use a finite value." }
+            }
+            if (c == 9 || c == 10) && x < 0.0 {
+                fail MoteProblem { code: -2, at: "input", index: j+c, message: "Use nonnegative gravity and drag." }
+            }
+            if (c == 12 && (x < 0.0 || x >= 1.0)) || (c == 13 && (x < 0.0 || x > 1.0)) {
+                fail MoteProblem { code: -2, at: "input", index: j+c, message: "Use restitution in [0,1) and retention in [0,1]." }
+            }
+            if c >= 14 && x <= 0.0 {
+                fail MoteProblem { code: -2, at: "input", index: j+c, message: "Use positive radius and lifetime." }
+            }
+        }
+        let row = mote_row(input, j)
+        for c in 0u64..8 {
+            if !(row[c] >= -limit && row[c] <= limit) {
+                fail MoteProblem { code: -3, at: "output", index: 8*i+c, message: "Rescale the inputs to keep results within f32 range." }
+            }
+        }
+    }
+    for i in 0u64..count {
+        let row = mote_row(input, 16*i)
+        for c in 0u64..8 { output[8*i+c] = row[c].to_f32() }
+    }
+}
+
+@export("mote_sample")
+pub fn ffi_mote_sample(input: [f32], mut output: [f32]) -> i32 {
+    try { sample_by_age(input, mut output)?; 1 } catch { e => e.code }
+}

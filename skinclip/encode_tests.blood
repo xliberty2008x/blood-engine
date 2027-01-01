@@ -1,0 +1,141 @@
+namespace skinclip
+
+priv fn hinge() -> Skeleton {
+    Skeleton { name:"hinge", names:["base","bar\"\\\n"], parents:[-1,0], centers:[1.0,0.0,0.0, 1.5,0.0,0.0] }
+}
+
+priv fn triangle() -> Surface {
+    Surface { name:"plane", roughness:0.6, indices:[0,1,2], vertices:[
+        1.0,0.0,0.0, 0.0,0.0,1.0, 1.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0,
+        2.0,0.0,0.0, 0.0,0.0,1.0, 0.25,0.75,0.0,0.0, 0.0,1.0,0.0,0.0,
+        1.5,0.5,0.0, 0.0,0.0,1.0, 1.0,0.0,0.0,0.0, 1.0,0.0,0.0,0.0
+    ] }
+}
+
+priv fn turn() -> Clip {
+    Clip { name:"turn", times:[0.0,2.5], keys:[
+        1.0,0.0,0.0, 0.0,0.0,0.0,1.0, 1.0,1.0,1.0,
+        0.5,0.0,0.0, 0.0,0.0,0.0,1.0, 1.0,1.0,1.0,
+        1.0,0.0,0.0, 0.0,0.0,0.0,1.0, 1.0,1.0,1.0,
+        0.5,0.0,0.0, 0.0,0.0,0.70710678,0.70710678, 1.0,1.0,1.0
+    ] }
+}
+
+priv fn word(b: [u8], i: u64) -> u64 {
+    b[i].to_u64() + b[i+1].to_u64()*256 + b[i+2].to_u64()*65536 + b[i+3].to_u64()*16777216
+}
+
+@derive(std.Json)
+priv struct View { byteOffset: u64, byteLength: u64 }
+@derive(std.Json)
+priv struct Node { name: str, translation: Vec<f64> = [], children: Vec<u64> = [] }
+@derive(std.Json)
+priv struct Meta { nodes: Vec<Node>, bufferViews: Vec<View> }
+
+test "two pivots, one turn, little-endian columns and exact geometry" {
+    let b = try { encode("node","mesh",hinge(),[triangle()],turn())? } catch { _ => { assert false; return } }
+    assert word(b,0) == 0x46546c67 && word(b,4) == 2 && word(b,8) == b.len()
+    let start = 20+word(b,12)
+    assert start%4 == 0 && word(b,16) == 0x4e4f534a
+    assert word(b,start+4) == 0x004e4942 && word(b,start)+start+8 == b.len()
+    let text = try { std.text.from_utf8_slice(b[20..start])? } catch { _ => { assert false; return } }
+    let doc = try { std.json.decode<Meta>(text)? } catch { _ => { assert false; return } }
+    assert doc.nodes.len() == 3 && doc.nodes[0].children[0] == 1
+    assert doc.nodes[1].name == "bar\"\\\n" && doc.nodes[1].translation[0] == 0.5
+    let bin = start+8
+    let offset = 0u64
+    for v in doc.bufferViews {
+        assert v.byteOffset == offset && offset%4 == 0
+        offset += v.byteLength
+    }
+    assert bin+offset == b.len()
+    // xyz 36, normals 36, joints 12, weights 48, faces 12.
+    assert word(b,bin+12) == 2.0f32.to_bits().to_u64()
+    assert word(b,bin+76) == 256
+    assert word(b,bin+104) == 0.75f32.to_bits().to_u64()
+    assert word(b,bin+140) == 2
+    // Two inverse translation matrices, then two times and two quaternions.
+    assert word(b,bin+144+48) == (-1.0f32).to_bits().to_u64()
+    assert word(b,bin+208+48) == (-1.5f32).to_bits().to_u64()
+    assert word(b,bin+276) == 2.5f32.to_bits().to_u64()
+    assert word(b,bin+304) == 0.70710678f32.to_bits().to_u64()
+    assert bin+312 == b.len()
+}
+
+test "two surfaces, optional attributes and a stationary clock" {
+    let m = triangle()
+    m.colors = [1.0,0.0,0.0, 0.0,1.0,0.0, 0.0,0.0,1.0]
+    m.uvs = [0.0,0.0, 1.0,0.0, 0.0,1.0]
+    let c = turn()
+    c.keys[35] = 0.0f32
+    c.keys[36] = 1.0f32
+    let b = try { encode("node","mesh",hinge(),[m,triangle()],c)? } catch { _ => { assert false; return } }
+    let start = 20+word(b,12)
+    // Additional RGB, UV, and second surface. Keep a nonempty animation.
+    assert word(b,start) == 312+36+24+144
+    assert word(b,b.len()-4) == 1.0f32.to_bits().to_u64()
+    assert word(b,start+8+72) == 1.0f32.to_bits().to_u64()
+}
+
+test "joint 256 uses unsigned shorts without truncation" {
+    let s = hinge()
+    let c = turn()
+    c.times = [0.0]
+    c.keys = []
+    for i in 0u64..257u64 {
+        if i > 1 {
+            s.parents.push(0)
+            s.names.push("link$i")
+            for j in 0u64..3u64 { s.centers.push(if j == 0 {1.0} else {0.0}) }
+        }
+        for x in [0.0f32,0.0,0.0, 0.0,0.0,0.0,1.0, 1.0,1.0,1.0] { c.keys.push(x) }
+    }
+    let m = triangle()
+    m.vertices[10] = 256.0f32
+    let b = try { encode("node","mesh",s,[m],c)? } catch { _ => { assert false; return } }
+    assert word(b,28+word(b,12)+72) == 256
+}
+
+priv fn why(s: Skeleton, m: Surface, c: Clip) -> str {
+    try { let _ = encode("node","mesh",s,[m.clone()],c)?; "" } catch { e => e.code.clone() }
+}
+
+test "reject broken hierarchy or clip, including late bad keys" {
+    let s = hinge()
+    s.parents[1] = 1
+    assert why(s,triangle(),turn()) == "parent"
+    s.parents[1] = 0
+    s.centers[1] = 1.0e100
+    assert why(s,triangle(),turn()) == "pivot"
+    let c = turn()
+    c.times[1] = 0.0f32
+    assert why(hinge(),triangle(),c) == "time"
+    c.times[1] = 1.0f32
+    c.keys[39] = 0.0f32
+    assert why(hinge(),triangle(),c) == "scale"
+    c.keys[39] = 1.0f32
+    c.keys[35] = 0.0f32
+    assert why(hinge(),triangle(),c) == "rotation"
+    c.keys.push(1.0f32)
+    assert why(hinge(),triangle(),c) == "keys"
+}
+
+test "reject invalid indices, attributes, repeated joints and bad weights" {
+    let m = triangle()
+    m.indices[0] = 3
+    assert why(hinge(),m,turn()) == "index"
+    m.indices[0] = 0
+    m.vertices[25] = 0.0f32
+    assert why(hinge(),m,turn()) == "joint"
+    m.vertices[25] = 0.5f32
+    assert why(hinge(),m,turn()) == "joint"
+    m.vertices[25] = 1.0f32
+    m.vertices[20] = 0.5f32
+    assert why(hinge(),m,turn()) == "weight"
+    m.vertices[5] = 0.0f32
+    assert why(hinge(),m,turn()) == "normal"
+    m.uvs = [0.0,0.0]
+    assert why(hinge(),m,turn()) == "vertices"
+    m.roughness = std.f64.sqrt(-1.0)
+    assert why(hinge(),m,turn()) == "material"
+}

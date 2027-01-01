@@ -2,8 +2,8 @@ namespace balls
 
 // A whole shot as one flat call for WebAssembly and C. The arrays belong to the caller, see web.md.
 
-priv fn web_shot(table: [f64], pockets: [f64]) -> Option<Shot> {
-    if table.len() != 22 || pockets.len()%6 != 0 { return .None }
+priv fn web_shot(table: [f64], pockets: [f64], stride: u64 = 6) -> Option<Shot> {
+    if table.len() != 22 || pockets.len()%stride != 0 { return .None }
     let shot = Shot {
         origin: [table[0], table[1]], size: [table[2], table[3]],
         pair: Pair { radius: table[4], mass: table[5], restitution: table[6],
@@ -15,12 +15,12 @@ priv fn web_shot(table: [f64], pockets: [f64]) -> Option<Shot> {
         line: if table[20] == 0.0 && table[21] == 0.0 { .None }
             else { .Some(ShotLine { point: [table[18], table[19]], normal: [table[20], table[21]] }) }
     }
-    for i in 0..pockets.len()/6 {
-        let p = pockets[6*i..6*i+6]
+    for i in 0..pockets.len()/stride {
+        let p = pockets[stride*i..stride*i+stride]
         // Rails are 0 to 3. The second is -1 for a pocket in the middle of a rail.
         if !(p[0] >= 0.0 && p[0] <= 3.0 && p[1] >= -1.0 && p[1] <= 3.0) || p[0] != std.f64.floor(p[0]) || p[1] != std.f64.floor(p[1]) { return .None }
         let site: PocketSite = if p[1] < 0.0 { .Side(p[0].to_u64(), p[2]) } else { .Corner(p[0].to_u64(), p[1].to_u64()) }
-        shot.pockets.push(Pocket { site: site, width: p[3], depth: p[4], slope: p[5] })
+        shot.pockets.push(Pocket { site: site, width: p[3], depth: p[4], slope: p[5], fillet: if stride == 7 { p[6] } else { 0.0 } })
     }
     .Some(shot)
 }
@@ -29,8 +29,20 @@ priv fn web_shot(table: [f64], pockets: [f64]) -> Option<Shot> {
 @export("balls_shot")
 pub fn ffi_balls_shot(table: [f64], pockets: [f64], centers: [f64], cue: u32, stick: [f64], step: f64,
     mut frames: [f64], mut events: [f64], mut sizes: [u32]) -> u32 {
+    web_run(table, pockets, 6, centers, cue, stick, step, mut frames, mut events, mut sizes)
+}
+
+/// Seven numbers per pocket, including the radius. Never infer the format from the length.
+@export("balls_shot_v2")
+pub fn ffi_balls_shot_v2(table: [f64], pockets: [f64], centers: [f64], cue: u32, stick: [f64], step: f64,
+    mut frames: [f64], mut events: [f64], mut sizes: [u32]) -> u32 {
+    web_run(table, pockets, 7, centers, cue, stick, step, mut frames, mut events, mut sizes)
+}
+
+priv fn web_run(table: [f64], pockets: [f64], stride: u64, centers: [f64], cue: u32, stick: [f64], step: f64,
+    mut frames: [f64], mut events: [f64], mut sizes: [u32]) -> u32 {
     if stick.len() != 8 || sizes.len() != 2 { return 0 }
-    let shot = match web_shot(table, pockets) { .Some(s) => s, .None => { return 0 } }
+    let shot = match web_shot(table, pockets, stride) { .Some(s) => s, .None => { return 0 } }
     let hit = Cue {
         speed: stick[0], direction: [stick[1], stick[2]], tip: [stick[3], stick[4]],
         max_offset: if stick[5] < 0.0 { .None } else { .Some(stick[5]) }, elevation: stick[6], grip: stick[7]

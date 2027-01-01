@@ -1,0 +1,144 @@
+namespace cushion
+
+// Variable scales can make a cofactor much larger than the radius.
+priv fn cushion_unit(x:f64,y:f64,z:f64) -> [f32;3] {
+    let m=std.num.max(std.f64.abs(x),std.num.max(std.f64.abs(y),std.f64.abs(z)))
+    if m==0.0 {return [0.0f32,-1.0,0.0]}
+    let a=x/m
+    let b=y/m
+    let c=z/m
+    let n=std.f64.sqrt(a*a+b*b+c*c)
+    [(a/n).to_f32(),(b/n).to_f32(),(c/n).to_f32()]
+}
+
+// Shape = width radius, depth radius, height, taper, arch, lateral shear.
+// Angles in radians. The pole faces -Y and angle zero points along +Z.
+// This pure scalar version expects a validated shape.
+pub fn cushion_point(shape:[f32;6], a:f64, phi:f64) -> [f32;6] {
+    let w=shape[0].to_f64()
+    let d=shape[1].to_f64()
+    let h=shape[2].to_f64()
+    let t=shape[3].to_f64()
+    let b=shape[4].to_f64()
+    let s=shape[5].to_f64()
+    let r=std.f64.sin(phi)
+    let u=r*std.f64.sin(a)
+    let v=r*std.f64.cos(a)
+    let y= -std.f64.cos(phi)
+    let k=1.0-t*v
+    let z=d*(v-b*u*u)
+    let x=w*u*k+s*z
+    // Cofactor of the planar warp, then the shear, applied to the
+    // sphere normal. No division by the polar area at the pole.
+    let det=k-2.0*t*b*u*u
+    let nx=h*d*(u+2.0*b*u*v)
+    let nz=h*w*(t*u*u+k*v)-s*nx
+    let normal=cushion_unit(nx,w*d*det*y,nz)
+    [x.to_f32(),(h*y).to_f32(),z.to_f32(),normal[0],normal[1],normal[2]]
+}
+
+// One output row per vertex. The first ring repeats the pole. Join
+// the first two rows with a fan, then connect successive rings.
+@export("cushion_mesh")
+pub fn cushion_mesh(shape:[f32], sides:u64, rings:u64, mut out:[f32]) -> i32 {
+    if shape.len()!=7 || sides<3 || rings<2 || sides>out.len()/6
+        || rings!=out.len()/(6*sides) || out.len()!=6*sides*rings {return -1}
+    for i in 0u64..7 {if !std.f32.is_finite(shape[i]) {return -2}}
+    if shape[0]<=0.0 || shape[1]<=0.0 || shape[2]<=0.0 || shape[6]<=0.0
+        || shape[6].to_f64()>=3.141592653589793 {return -3}
+    let t=shape[3].to_f64()
+    let b=shape[4].to_f64()
+    // Largest t*v + 2*t*b*u^2 on the unit disk. For t*b>0 the
+    // boundary parabola's interior maximum may dominate its endpoints.
+    let peak=if t*b>0.0 && std.f64.abs(b)>0.25 {2.0*t*b+t/(8.0*b)} else {std.f64.abs(t)}
+    if peak>=1.0 {return -3}
+    let q=[shape[0],shape[1],shape[2],shape[3],shape[4],shape[5]]
+    for pass in 0u64..2 {
+        for j in 0u64..rings {
+            let phi=shape[6].to_f64()*j.to_f64()/(rings-1).to_f64()
+            for i in 0u64..sides {
+                let p=cushion_point(q,6.283185307179586*i.to_f64()/sides.to_f64(),phi)
+                for c in 0u64..6 {
+                    if pass==0 {
+                        if !std.f32.is_finite(p[c]) {return -4}
+                    } else {out[6*(sides*j+i)+c]=p[c]}
+                }
+            }
+        }
+    }
+    1
+}
+
+// Reapply to a fresh pose each frame. For y -> f(y), the cofactor
+// affecting the normal is diag(f',1,f'). A horizontal normal on a
+// fully collapsed strip has no unique image. Choose the lower face.
+@export("cushion_press")
+pub fn cushion_press(floor:f32, band:f32, mut rows:[f32]) -> i32 {
+    if rows.len()%6!=0 {return -1}
+    if !std.f32.is_finite(floor) || !std.f32.is_finite(band) {return -2}
+    if band<=0.0 {return -3}
+    for i in 0u64..rows.len() {if !std.f32.is_finite(rows[i]) {return -2}}
+    for j in 0u64..rows.len()/6 {
+        let i=6*j
+        if rows[i+3]==0.0 && rows[i+4]==0.0 && rows[i+5]==0.0 {return -3}
+    }
+    for j in 0u64..rows.len()/6 {
+        let i=6*j
+        let d=rows[i+1].to_f64()-floor.to_f64()
+        if d<band.to_f64() {
+            let u=std.num.max(0.0f64,d/band.to_f64())
+            let g=u*(4.0-3.0*u)
+            let n=cushion_unit(g*rows[i+3].to_f64(),rows[i+4].to_f64(),g*rows[i+5].to_f64())
+            rows[i+1]=(floor.to_f64()+d*u*(2.0-u)).to_f32()
+            for c in 0u64..3 {rows[i+3+c]=n[c]}
+        }
+    }
+    1
+}
+
+test "cushion: normal agrees with tangents of the warped surface" {
+    let s=[0.87f32,1.31,0.45,0.33,0.55,-0.39]
+    for a in [0.0f64,0.56,1.8,2.9,5.1] {
+        for phi in [0.17f64,0.55,1.24,1.73] {
+            let p=cushion_point(s,a,phi)
+            let da=cushion_point(s,a+0.001,phi)
+            let db=cushion_point(s,a-0.001,phi)
+            let pa=cushion_point(s,a,phi+0.001)
+            let pb=cushion_point(s,a,phi-0.001)
+            let x=0.0f32
+            let y=0.0f32
+            let n=0.0f32
+            for i in 0u64..3 {
+                x+=p[3+i]*(da[i]-db[i])
+                y+=p[3+i]*(pa[i]-pb[i])
+                n+=p[3+i]*p[3+i]
+            }
+            assert std.f32.abs(x)<2e-7 && std.f32.abs(y)<2e-7 && std.f32.abs(n-1.0f32)<2e-6
+        }
+    }
+}
+
+test "cushion: contact changes height and shading together" {
+    let p=[0.0f32,-1.0,2.0,3.0,-4.0,0.0, 1.0,0.5,2.0,1.0,-1.0,0.0, 3.0,4.0,5.0,0.0,-1.0,0.0]
+    assert cushion_press(0.0f32,1.0f32,mut p)==1
+    assert p[1]==0.0 && p[3]==0.0 && p[4]== -1.0
+    assert p[7]==0.375 && std.f32.abs(p[9]+1.25f32*p[10])<1e-6
+    assert p[13]==4.0 && p[16]== -1.0
+}
+
+test "cushion: reject folded warp and invalid normal before writing" {
+    let out=[1.0f32;36]
+    let shape=[1.0f32,2.0,3.0,0.7,1.0,0.0,1.7]
+    assert cushion_mesh(shape,3,2,mut out)== -3
+    assert cushion_mesh(shape,4,2,mut out)== -1
+    assert out[1]==1.0
+    let bad=[1.0f32,-1.0,0.0,0.0,-1.0,0.0, 0.0,0.0,0.0,0.0,0.0,0.0]
+    assert cushion_press(0.0f32,0.1f32,mut bad)== -3 && bad[1]== -1.0
+}
+
+test "cushion: primitive pole and equator" {
+    let out=[0.0f32;48]
+    assert cushion_mesh([2.0f32,1.0,3.0,0.0,0.0,0.0,1.57079637],4,2,mut out)==1
+    assert out[1]== -3.0 && out[4]== -1.0
+    assert out[26]==1.0 && out[29]==1.0 && out[30]==2.0 && out[33]==1.0
+}

@@ -1,0 +1,145 @@
+namespace mote
+
+test "mote: exact impact then apex and second impact with tangential loss" {
+    let x = [0.0f32,1.125,1.0, 4.0,0.0,-2.0, 0.5, 2.0,3.0, 8.0,0.0,0.0, 0.5,0.25,0.125,4.0]
+    let y = [0.0f32; 8]
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] == 2.0 && y[1] == 0.125 && y[2] == 0.0
+    assert y[3] == 1.0 && y[4] == 2.0 && y[5] == -0.5
+    x[6] = 0.75
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] == 2.25 && y[1] == 0.375 && y[2] == -0.125 && y[4] == 0.0
+    x[6] = 1.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] == 2.5 && y[1] == 0.125 && y[4] == 1.0 && y[3] == 0.25
+}
+
+test "mote: drop and wind match independent one-second reference values" {
+    let x = [0.0f32,10.0,0.0, 0.0,0.0,0.0, 1.0, 3.0,-1.5, 9.81,2.0,0.0, 0.3,1.0,0.001,2.0,
+             0.0,10.0,0.0, 0.0,0.0,0.0, 1.0, 3.0,-1.5, 9.81,0.0,0.0, 0.3,1.0,0.001,2.0]
+    let y = [0.0f32; 16]
+    assert ffi_mote_sample(x, mut y) == 1
+    assert std.f32.abs(y[0]-1.7030029) < 0.000002
+    assert std.f32.abs(y[3]-2.5939941) < 0.000002
+    assert y[2] == -0.5*y[0] && y[5] == -0.5*y[3]
+    assert std.f32.abs(y[1]-7.2155902) < 0.000002
+    assert std.f32.abs(y[4]+4.2411804) < 0.000002
+    assert y[6] == 1.0 && y[7] == 0.5
+    assert y[8] == 0.0 && y[10] == 0.0 && y[11] == 0.0 && y[13] == 0.0
+    assert std.f32.abs(y[9]-5.095) < 0.000001 && y[12] == -9.81
+}
+
+test "mote: contact on a raised floor at high speed and stable rest" {
+    let x = [0.0f32,1.002,0.0, 0.0,-100.0,0.0, 0.016, 1.0,2.0, 9.81,0.1,0.5, 0.5,0.9,0.002,8.0]
+    let y = [0.0f32; 8]
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[1] > 1.0 && y[4] > 49.0
+    x[12] = 0.1
+    x[6] = 3.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[1] == 0.502 && y[3] == 0.0 && y[4] == 0.0 && y[5] == 0.0
+    let settled = y
+    x[6] = 7.0
+    assert ffi_mote_sample(x, mut y) == 1
+    for i in 0u64..6 { assert settled[i] == y[i] }
+}
+
+test "mote: initial overlap, launch from support and approach from below" {
+    let x = [1.0f32,-1.0,2.0, 4.0,-8.0,2.0, 0.0, 1.0,1.0, 8.0,0.0,0.25, 0.5,0.25,0.125,2.0]
+    let y = [0.0f32; 8]
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[1] == 0.375 && y[3] == 1.0 && y[4] == 4.0 && y[5] == 0.5
+    x[4] = 4.0
+    x[6] = 0.5
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[1] == 1.375 && y[3] == 4.0 && y[4] == 0.0 && y[5] == 2.0
+    x[4] = 0.0
+    x[10] = 1.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] == 1.0 && y[1] == 0.375 && y[2] == 2.0 && y[3] == 0.0
+}
+
+test "mote: timeline scrub, smooth endpoints and bounded lifetime" {
+    let x = [0.0f32,2.0,0.0, 0.0,1.0,0.0, 0.03, 1.0,2.0, 0.0,0.0,0.0, 0.5,0.25,0.125,1.0]
+    let y = [0.0f32; 8]
+    assert ffi_mote_sample(x, mut y) == 1
+    assert std.f32.abs(y[6]-0.5) < 0.000001 && y[7] == 0.03
+    let start = y
+    x[6] = 2.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[1] == 3.0 && y[6] == 0.0 && y[7] == 1.0
+    x[6] = -3.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[1] == 2.0 && y[6] == 0.0 && y[7] == 0.0
+    x[6] = 0.825
+    assert ffi_mote_sample(x, mut y) == 1
+    assert std.f32.abs(y[6]-0.5) < 0.000001
+    x[6] = 0.03
+    assert ffi_mote_sample(x, mut y) == 1
+    for i in 0u64..8 { assert y[i] == start[i] }
+}
+
+test "mote: weak drag retains displacement and strong drag reaches terminal speed" {
+    let x = [0.0f32,12.0,0.0, 0.0,0.0,0.0, 1.0, 1e20,-1e20, 8.0,1e-20,0.0, 0.5,1.0,0.002,8.0]
+    let y = [0.0f32; 8]
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[1] == 8.0 && y[4] == -8.0 && y[0] == 0.5 && y[2] == -0.5
+    x[7] = 2.0
+    x[8] = -3.0
+    x[10] = 1024.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[3] == 2.0 && y[4] == -0.0078125 && y[5] == -3.0
+}
+
+test "mote: failed batches preserve every output and identify the bad field" {
+    let x = [1.0f32,4.0,0.0, 0.0,0.0,0.0, 1.0, 3.0,1.0, 4.0,0.0,0.0, 0.3,1.0,0.001,4.0,
+             0.0,10.0,0.0, 0.0,0.0,0.0, 2.0, 3.0,1.0, 4.0,0.0,0.0, 0.3,1.0,0.001,4.0]
+    let y = [17.0f32; 16]
+    let short = [0.0f32; 11]
+    assert ffi_mote_sample(short, mut y) == -1
+    assert ffi_mote_sample(x, mut short) == -1
+    for c in [25u64,26,28,29,30,31] {
+        let saved = x[c]
+        x[c] = -1.0
+        assert ffi_mote_sample(x, mut y) == -2
+        x[c] = saved
+    }
+    x[30] = 0.0
+    try { sample_by_age(x, mut y)?; assert false } catch {
+        e => { assert e.code == -2 && e.index == 30 && e.at == "input" }
+    }
+    x[30] = 0.001
+    x[19] = std.f32.MAX
+    assert ffi_mote_sample(x, mut y) == -3
+    for i in 0u64..16 { assert y[i] == 17.0 }
+}
+
+test "mote: an impact at ln(2) changes both horizontal and normal velocity" {
+    // With g=0, k=1, h=1, vy=-2 the incident speed is 1. At time 1
+    // vy=1/exp(1), vx=2-1/exp(1) and the centre clears the floor by 1/2-1/exp(1).
+    let x = [0.0f32,1.125,0.0, 4.0,-2.0,0.0, 1.0, 2.0,0.0, 0.0,1.0,0.0, 0.5,0.5,0.125,2.0]
+    let y = [0.0f32; 8]
+    assert ffi_mote_sample(x, mut y) == 1
+    assert std.f32.abs(y[0]-2.8678794) < 0.000001
+    assert std.f32.abs(y[1]-0.25712056) < 0.000001
+    assert std.f32.abs(y[3]-1.63212056) < 0.000001
+    assert std.f32.abs(y[4]-0.36787944) < 0.000001
+}
+
+test "mote: drag approaches the floor asymptotically without a false stop" {
+    let x = [0.0f32,1.125,0.0, 5.0,-32.0,0.0, 2.0, 5.0,0.0, 0.0,32.0,0.0, 0.0,1.0,0.125,30.0]
+    let y = [0.0f32; 8]
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] == 10.0 && y[3] == 5.0 && y[4] < 0.0
+    x[6] = 25.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] == 125.0 && y[3] == 5.0
+    // A small positive gravity produces a real impact later than t=2.
+    x[9] = 1e-30
+    x[6] = 2.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] == 10.0 && y[3] == 5.0
+    x[6] = 3.0
+    assert ffi_mote_sample(x, mut y) == 1
+    assert y[0] > 10.0 && y[0] < 15.0 && y[3] == 0.0
+}

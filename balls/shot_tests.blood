@@ -191,24 +191,31 @@ priv fn total_energy(s: Shot, states: [[f64; 9]]) -> f64 {
 }
 
 test "shot: kinetic energy and distances at every phase and impact in a break" {
-    let s = break_table()
+    check_break_energy(break_table(), center_cue(4.5))?
+}
+
+priv fn check_break_energy(s: Shot, cue: Cue) fails { Problem } {
+    let ms = mouths(s)?
+    let gone: Vec<Option<f64>> = Vec.filled(16, .None)
     let c = rack()
     let bounds = limits(s, c, 0, 0.008)?
     let states: Vec<[f64; 9]> = []
     for i in 0u64..16 {
         states.push([c[i*3], c[i*3+1], c[i*3+2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     }
-    states[0][3] = 4.5
+    states[0] = cue.strike([c[0], c[1], c[2]], s.pair.radius)?
     let events: Vec<ShotEvent> = []
     for _ in 0u64..1000 {
         let fs: Vec<Flight> = []
         for b in states { fs.push(flight(s, b)) }
-        let edge = next_boundary(s, fs, bounds)?
+        let edge = next_boundary(s, fs, bounds, ms, gone)?
         if edge.dt == std.f64.INFINITY { break }
         let before = total_energy(s, states)
         for i in 0..states.len() {
+            if gone[i] is .Some(_) { continue }
             states[i] = advance(s, fs[i], edge.dt)
             for j in 0..i {
+                if gone[j] is .Some(_) { continue }
                 let x = states[i][0] - states[j][0]
                 let z = states[i][2] - states[j][2]
                 assert std.f64.sqrt(x*x+z*z) >= 0.068-1e-9
@@ -216,7 +223,11 @@ test "shot: kinetic energy and distances at every phase and impact in a break" {
         }
         let incoming = total_energy(s, states)
         assert incoming <= before + 1e-12
-        resolve(s, bounds, 0, 0.0, edge, mut states, mut events)?
+        resolve(s, bounds, 0, 0.0, edge, mut states, mut events, ms, gone)?
+        if edge.impact is .Some(.Pocket(_)) {
+            gone[edge.id] = .Some(0.0)
+            for k in 3u64..9 { states[edge.id][k] = 0.0 }
+        }
         assert total_energy(s, states) <= incoming + 1e-12
     }
     assert total_energy(s, states) == 0.0

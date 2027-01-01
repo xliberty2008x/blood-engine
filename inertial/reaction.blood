@@ -1,0 +1,116 @@
+namespace inertial
+
+// An equally spaced, centred quadratic least-squares fit. Subtract the
+// central point and pair opposite samples to cancel translation and slope.
+// The even quadratic basis is orthogonal to the constant after subtracting
+// mean(i*i). Compute in f64 before narrowing the output once.
+@export("inertial_accel")
+pub fn inertial_accel(points:[f32], dt:f32, mut out:[f32]) -> i32 {
+    let n=points.len()/3
+    if points.len()%3!=0 || n<3 || n%2==0 || out.len()!=3 {return -1}
+    if !std.f32.is_finite(dt) || dt<=0.0 {return -2}
+    for j in 0u64..points.len() {
+        if !std.f32.is_finite(points[j]) {return -3}
+    }
+    let r=n/2
+    let m=r.to_f64()*(r+1).to_f64()/3.0f64
+    let d=m*m
+    let sum=[0.0f64;3]
+    for k in 0u64..r {
+        let offset=r-k
+        let a=offset.to_f64()*offset.to_f64()-m
+        d+=2.0f64*a*a
+        for j in 0u64..3 {
+            let base=points[3*r+j].to_f64()
+            let left=points[3*k+j].to_f64()-base
+            let right=points[3*(r+offset)+j].to_f64()-base
+            sum[j]+=a*(left+right)
+        }
+    }
+    let scale=2.0f64/(d*dt.to_f64()*dt.to_f64())
+    let v=[0.0f32;3]
+    for j in 0u64..3 {
+        v[j]=(sum[j]*scale).to_f32()
+        if !std.f32.is_finite(v[j]) {return -4}
+    }
+    for j in 0u64..3 {out[j]=v[j]}
+    1
+}
+
+// +Y is the plane normal. The moving mass is at height center[1].
+// No rate of angular momentum about the mass point. The support line
+// passes through the mass point along (ax, g+ay, az). Last value is
+// total normal reaction divided by weight. Caller selects active sites.
+@export("inertial_target")
+pub fn inertial_target(center:[f32], acceleration:[f32], g:f32, mut out:[f32]) -> i32 {
+    if center.len()!=3 || acceleration.len()!=3 || out.len()!=3 {return -1}
+    if !std.f32.is_finite(g) || g<=0.0 {return -2}
+    for i in 0u64..3 {
+        if !std.f32.is_finite(center[i]) || !std.f32.is_finite(acceleration[i]) {return -3}
+    }
+    if center[1]<0.0 {return -2}
+    let normal=g.to_f64()+acceleration[1].to_f64()
+    let x=center[0].to_f64()
+    let z=center[2].to_f64()
+    if normal<=0.0 {
+        out[0]=x.to_f32()
+        out[1]=z.to_f32()
+        out[2]=0.0f32
+        return 0
+    }
+    let interval=center[1].to_f64()/normal
+    let px=(x-interval*acceleration[0].to_f64()).to_f32()
+    let pz=(z-interval*acceleration[2].to_f64()).to_f32()
+    let reaction=(normal/g.to_f64()).to_f32()
+    if !std.f32.is_finite(px) || !std.f32.is_finite(pz) || !std.f32.is_finite(reaction) {return -4}
+    out[0]=px
+    out[1]=pz
+    out[2]=reaction
+    1
+}
+
+test "inertial: one step is the three point second derivative" {
+    let out=[0.0f32;3]
+    assert inertial_accel([1.0f32,2.0,3.0,3.0,4.0,5.0,6.0,3.0,7.0],0.5,mut out)==1
+    assert out[0]==4.0 && out[1]== -12.0 && out[2]==0.0
+}
+
+test "inertial: exact quadratic with translation and constant velocity at three rates" {
+    let p=[0.0f32;27]
+    let a=[0.0f32;3]
+    for dt in [0.5f32,0.125,0.03125] {
+        for k in 0u64..9 {
+            let t=(k.to_f32()-4.0f32)*dt
+            p[3*k]=8.0f32+t-2.0f32*t*t
+            p[3*k+1]=4.0f32+2.0f32*t
+            p[3*k+2]=t*t
+        }
+        assert inertial_accel(p,dt,mut a)==1
+        assert a[0]== -4.0 && a[1]==0.0 && a[2]==2.0
+    }
+}
+
+test "inertial: horizontal shift and vertical reaction obey moment balance" {
+    let o=[0.0f32;3]
+    let p=[-3.0f32,2.0,1.0]
+    assert inertial_target(p,[3.0f32,2.0,-6.0],10.0,mut o)==1
+    assert o[0]== -3.5 && o[1]==2.0 && std.f32.abs(o[2]-1.2f32)<1e-6
+    assert inertial_target(p,[-3.0f32,2.0,6.0],10.0,mut o)==1
+    assert o[0]== -2.5 && o[1]==0.0
+}
+
+test "inertial: falling support cannot pull on a plane" {
+    let o=[1.0f32;3]
+    for v in [-10.0f32,-12.0] {
+        assert inertial_target([2.0f32,3.0,4.0],[1.0f32,v,2.0],10.0,mut o)==0
+        assert o[0]==2.0 && o[1]==4.0 && o[2]==0.0
+    }
+}
+
+test "inertial: errors do not leave a partial output" {
+    let out=[7.0f32;3]
+    let p=[0.0f32;12]
+    assert inertial_accel(p,1.0,mut out)== -1
+    assert inertial_target([1.0f32,-1.0,2.0],[0.0f32;3],10.0,mut out)== -2
+    assert out[0]==7.0 && out[1]==7.0 && out[2]==7.0
+}

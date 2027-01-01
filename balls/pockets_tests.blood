@@ -198,14 +198,16 @@ test "pockets: angular sweep for the synthetic straight shot in shot.md" {
                 dropped = e.kind == .Pocket(0)
                 break
             }
-            assert dropped == (n <= 59)
+            assert dropped == (n <= 53)
         }
     }
 }
 
 test "pockets: a slowly narrowing blocked throat avoids repeated weak transverse impacts" {
     let s = break_table()
-    s.pockets.push(Pocket { site: .Side(1, 0.875), width: 0.0685, depth: 0.032, slope: -0.0154 })
+    // Keep the initial clearance at 0.5 mm above the diameter at nose height.
+    let width = (2.0*std.f64.sqrt(1120.0) + 0.5) / 1000.0
+    s.pockets.push(Pocket { site: .Side(1, 0.875), width, depth: 0.032, slope: -0.0154 })
     let cue = Cue { speed: 4.716, direction: [1.0, 0.05852], tip: [-0.001296, 0.007152], max_offset: .None }
     let tr = s.play([3.42, 0.034, 0.86995], 0, cue, 0.008)?
     assert tr.pocketed_at[0] is .None
@@ -217,4 +219,66 @@ test "pockets: a slowly narrowing blocked throat avoids repeated weak transverse
         energy = now
     }
     assert energy == 0.0
+    // The original 68.5 mm mouth now leaves 67.5144 mm at the exit,
+    // wider than the 66.9328 mm section at the raised noses.
+    s.pockets[0].width = 0.0685
+    let open = s.play([3.42, 0.034, 0.86995], 0, cue, 0.008)?
+    assert open.events[open.events.len()-1].kind == .Pocket(0)
+}
+
+test "pockets: rolling flush to a raised rail clears the corner tip without deflection" {
+    let s = pocket_table()
+    // R = 34 mm, h = 6 mm. At nose height the horizontal section has
+    // radius sqrt(1120) mm. Check both rails, 2 mm beyond the near tip.
+    let offset = std.f64.sqrt(1120.0) / 1000.0
+    let x = 3.5 - 0.074/std.f64.sqrt(2.0) + 0.002
+    s.line = .Some(ShotLine { point: [x, 0.0], normal: [1.0, 0.0] })
+    let cue = center_cue(1.0)
+    cue.tip = [0.0, 0.0136]
+    for z in [offset, 1.75-offset] {
+        // The closer start is already within 34 mm of the tip in plan view.
+        for start in [3.2f64, x-0.003] {
+            let tr = s.play([start, 0.034, z], 0, cue, 0.008)?
+            let e = tr.events[0]
+            assert e.kind == .Cross(1)
+            assert std.f64.abs(e.state[0]-x) < 1e-12
+            assert e.state[2] == z && e.state[5] == 0.0
+            let speed = std.f64.sqrt(1.0 - 2.0*0.0981*(x-start))
+            assert std.f64.abs(e.state[3]-speed) < 1e-12
+        }
+    }
+}
+
+test "pockets: raised noses distinguish a micrometre either side of the projected diameter" {
+    for delta in [-0.001f64, 0.001] {
+        let s = break_table()
+        let width = (2.0*std.f64.sqrt(1120.0) + delta) / 1000.0
+        s.pockets.push(Pocket { site: .Side(1, 0.875), width, depth: 0.025, slope: 0.0 })
+        let tr = s.play([3.4, 0.034, 0.875], 0, center_cue(1.0), 0.008)?
+        if delta > 0.0 {
+            assert tr.events.len() == 1 && tr.events[0].kind == .Pocket(0)
+        } else {
+            assert tr.pocketed_at[0] is .None
+            assert tr.events[0].kind == .Jaw(0, 0) && tr.events[1].kind == .Jaw(0, 1)
+            assert tr.events[0].time == tr.events[1].time
+        }
+    }
+}
+
+test "air: a raised jaw tip transfers the vertical impulse to the cloth" {
+    let s = break_table()
+    s.bounce = 0.6
+    s.hop = 0.2
+    s.cushion.friction = 0.0
+    s.pockets.push(Pocket { site: .Side(1, 0.915), width: 0.080, depth: 0.025, slope: 0.0 })
+    let tr = s.play([3.4, 0.034, 0.875], 0, center_cue(4.0), 0.008)?
+    let hit = tr.events[0]
+    assert hit.kind == .Jaw(0, 0)
+    // A frictionless normal impulse has vertical/horizontal ratio h / r.
+    let r = std.f64.sqrt(1120.0) / 1000.0
+    let up = 0.2 * 1.75 * hit.state[3] * 0.006 / r
+    assert std.f64.abs(hit.state[0] - (3.5-r)) < 1e-12
+    assert tr.events[1].kind == .Land
+    assert std.f64.abs(tr.events[1].time - hit.time - 2.0*up/9.81) < 1e-12
+    assert std.f64.abs(tr.events[1].state[4] + up) < 1e-12
 }

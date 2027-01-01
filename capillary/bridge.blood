@@ -1,0 +1,95 @@
+namespace capillary
+
+@derive(Show, std.Json)
+pub struct BridgeProblem {
+    pub code: i32
+    pub at: str
+    pub index: u64
+    pub message: str
+}
+
+// Distance, excluded gap, bridge reach, shared wetness, ratio of
+// wet bridge stiffness to bending stiffness. Use disjoint slices.
+pub fn bridge_pull(rows: [f32], mut out: [f32]) fails { BridgeProblem } {
+    if rows.len()%5!=0 || out.len()!=rows.len()/5 {
+        fail BridgeProblem { code: -1, at: "shape", index: rows.len(), message: "Supply five inputs and one output per pair." }
+    }
+    for j in 0u64..rows.len() {
+        let v=rows[j]
+        if !std.f32.is_finite(v) || v<0.0f32 {
+            fail BridgeProblem {code: -2, at: "rows", index: j, message: "Use finite nonnegative values."}
+        }
+        if j%5==2 && v<=rows[j-1] {
+            fail BridgeProblem {code: -3, at: "reach", index: j, message: "Set bridge reach above the excluded gap."}
+        }
+        if j%5==3 && v>1.0f32 {
+            fail BridgeProblem {code: -4, at: "wetness", index: j, message: "Use a fraction between zero and one."}
+        }
+    }
+    for i in 0u64..out.len() {
+        let j=5*i
+        let d=rows[j].to_f64()
+        let g=rows[j+1].to_f64()
+        let r=rows[j+2].to_f64()
+        if d<=g || d>=r {
+            out[i]=0.0f32
+        } else {
+            let u=(r-d)/(r-g)
+            let k=rows[j+3].to_f64()*rows[j+4].to_f64()*u*u*(3.0-2.0*u)
+            out[i]=((d-g)*(k/(1.0+k))).to_f32()
+        }
+    }
+}
+
+@export("wick_pull")
+pub fn wick_pull(rows: [f32], mut out: [f32]) -> i32 {
+    try { bridge_pull(rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "capillary: two springs at a known equilibrium" {
+    let p=[9.0f32;1]
+    // Half reach gives a taper of one half. With a 6:1 stiffness
+    // ratio and 50 percent wetness the effective ratio is 1.5:1.
+    assert wick_pull([4.0f32,1.0,7.0,0.5,6.0],mut p)==1
+    assert std.f32.abs(p[0]-1.8f32)<0.000001f32
+}
+
+test "capillary: contact, dry, disconnected and rigid cases" {
+    let p=[9.0f32;6]
+    let rows=[0.0f32,1.0,3.0,1.0,4.0, 1.0,1.0,3.0,1.0,4.0,
+              2.0,1.0,3.0,0.0,4.0, 3.0,1.0,3.0,1.0,4.0,
+              4.0,1.0,3.0,1.0,4.0, 2.0,1.0,3.0,1.0,0.0]
+    assert wick_pull(rows,mut p)==1
+    for x in p {assert x==0.0f32}
+}
+
+test "capillary: increasing moisture never crosses the gap" {
+    let p=[0.0f32;1]
+    let previous=0.0f32
+    for j in 1u64..101 {
+        let w=j.to_f32()/100.0f32
+        assert wick_pull([1.5f32,0.5,3.0,w,2.0],mut p)==1
+        assert p[0]>previous && p[0]<1.0f32
+        previous=p[0]
+    }
+}
+
+test "capillary: arbitrary distance units and large compliance" {
+    let p=[0.0f32;3]
+    assert wick_pull([1.0f32,0.5,2.0,0.37,2.0, 20.0,10.0,40.0,0.37,2.0, 1.0,0.5,2.0,1.0,3.0e38],mut p)==1
+    assert std.f32.abs(p[0]*20.0f32-p[1])<0.000001f32
+    assert p[2]==0.5f32
+}
+
+test "capillary: late invalid row cannot leave a partial batch" {
+    let p=[9.0f32;2]
+    let rows=[1.0f32,0.5,2.0,1.0,1.0, 1.0,0.0,2.0,1.0,1.0]
+    assert wick_pull(rows,mut p[0..1])== -1
+    rows[8]=1.1f32
+    assert wick_pull(rows,mut p)== -4
+    rows[7]=0.0f32
+    assert wick_pull(rows,mut p)== -3
+    rows[5]=std.f32.sqrt(-1.0f32)
+    assert wick_pull(rows,mut p)== -2
+    assert p[0]==9.0f32 && p[1]==9.0f32
+}
