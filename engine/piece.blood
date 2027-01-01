@@ -20,6 +20,7 @@ pub struct PieceFile {
     pub bind: Vec<BindDoc> = []
     pub objects: Vec<ObjectDoc> = []
     pub woods: Vec<WoodsDoc> = []
+    pub snow: Vec<SnowDoc> = []
     pub lights: Vec<LightDoc> = []
     pub air: Option<AirDoc> = .None
 }
@@ -187,6 +188,7 @@ priv fn UseDoc.check(u: UseDoc, p: PieceFile, at: str, mut r: Report) {
     u.check_places(p, at, mut r)
     let moved = u.turn.len() > 0 || u.scale != 1.0
     if moved && p.woods.len() > 0 { r.error("stays_put", at, "a wood can be moved with at, but neither turned nor sized") }
+    if moved && p.snow.len() > 0 { r.error("stays_put", at, "snow can be moved with at, but neither turned nor sized") }
     if u.turn.len() == 0 { return }
     for m in p.moves { for k in m.keys {
         if k.on.len() > 0 || k.turn.len() + k.at.len() == 0 { continue }
@@ -270,6 +272,12 @@ priv fn SceneDoc.take_in(mut d: SceneDoc, u: UseDoc, p: PieceFile, at: str, mut 
         let area: Vec<Vec<f64>> = []
         for c in w.area { area.push(if c.len() == 2 { [c[0] + f.at[0], c[1] + f.at[2]] } else { c.clone() }) }
         d.woods.push(WoodsDoc { id: p.named(u.id, w.id), area, y: w.y + f.at[1], bark: u.look(w.bark), needles: u.look(w.needles), snow: u.look(w.snow), ..w.clone() })
+    }
+    for i in 0..p.snow.len() {
+        let s = p.snow[i]
+        origins.push(Origin { row: "snow[${d.snow.len()}]", from: "$file: snow[$i]" })
+        let mid: Vec<f64> = if s.at.len() == 0 { [f.at[0], f.at[2]] } else if s.at.len() == 2 { [s.at[0] + f.at[0], s.at[1] + f.at[2]] } else { s.at.clone() }
+        d.snow.push(SnowDoc { id: p.named(u.id, s.id), material: u.look(s.material), y: s.y + f.at[1], at: mid, ..s.clone() })
     }
     for i in 0..p.lights.len() {
         let l = p.lights[i]

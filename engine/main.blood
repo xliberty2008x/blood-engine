@@ -143,7 +143,7 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     if !r.ok && a.command != "check" { return }
     // All the rest of a scene can be checked before its cloths are laid.
     r.ok = true
-    if a.command != "export" && a.command != "audit" { world.grow(doc, a.hair, mut r) } else {
+    if a.command != "export" && a.command != "audit" { world.snow_in(doc, mut r); world.grow(doc, a.hair, mut r) } else {
         let n = world.unprint()
         if n > 0 && a.command == "export" { r.warn("left_out", "pictures", "the package holds no pictures: $n parts have the mean colour of theirs instead, and holes in them are closed") }
     }
