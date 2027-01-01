@@ -94,7 +94,7 @@ fn Part.corners(p: Part, room: (contact.V, contact.V)) -> Vec<f32> {
 priv fn World.still(w: World, room: (contact.V, contact.V)) -> Vec<Thing> {
     let out: Vec<Thing> = []
     for p in w.parts {
-        if !(p.mover is .Nothing) { continue }
+        if !(p.mover is .Nothing) || w.looks[p.look].bare { continue }
         let corners = p.corners(room)
         if corners.len() > 0 { out.push(Thing { id: p.id.clone(), corners }) }
     }

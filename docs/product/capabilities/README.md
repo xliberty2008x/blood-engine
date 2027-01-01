@@ -1,6 +1,6 @@
 # Що вміє рушій
 
-**Звірено 1 січня 2027 зі `staging` `75fbd02`, відкритими PR, гілками й [чергою №2](https://github.com/xliberty2008x/blood-engine/issues/2).** Прочитай до того, як казати, що рушій чогось не вміє, або писати нове. Сценарії поруч, [ROOM](ROOM.md), [FOREST](FOREST.md) і [STORY](STORY.md), описують, що з цього має скластися.
+**Звірено 1 січня 2027 зі `staging` `41cf81b`, відкритими PR, гілками й [чергою №2](https://github.com/xliberty2008x/blood-engine/issues/2).** Прочитай до того, як казати, що рушій чогось не вміє, або писати нове. Сценарії поруч, [ROOM](ROOM.md), [FOREST](FOREST.md) і [STORY](STORY.md), описують, що з цього має скластися.
 
 ## Як читати
 
@@ -14,9 +14,9 @@
 | **PR, гілка** | Код на GitHub, у `staging` його немає |
 | **Не передано** | Відомо лише з результату або з допису. Коду на GitHub немає, відтворити не можна |
 
-У `staging` 70 пакетів. Сам `engine/` користується п’ятьма: `rig`, `rigglb`, `cloth`, `contact`, `collide`. Ще три працюють окремо: `live`, `balls`, `reference`. **Решта 61 — рівень «Пакет».**
+У `staging` 71 пакет. Сам `engine/` користується шістьма: `rig`, `rigglb`, `fur`, `cloth`, `contact`, `collide`. Ще три працюють окремо: `live`, `balls`, `reference`. **Решта 61 — рівень «Пакет».**
 
-Доказ для всього, що в `staging`: [`checks` на `75fbd02`](https://github.com/xliberty2008x/blood-engine/actions/runs/53154874502), 680 тестів Blood пройшли. Він іде на Linux без відеокарти. Шейдерів `*.metal` і прикладів `examples/*/run.py` він не запускає. Інший доказ названо в таблицях.
+Доказ для всього, що в `staging`: [`checks` партії №264](https://github.com/xliberty2008x/blood-engine/actions/runs/53158418649), 718 тестів Blood пройшли. Він іде на Linux без відеокарти. Шейдерів `*.metal` і прикладів `examples/*/run.py` він не запускає. Інший доказ названо в таблицях.
 
 ## Сцена
 
@@ -28,6 +28,7 @@
 | Лапи не ковзають | `engine/feet_tests.blood` | Лише рівна підлога |
 | Відео `film` | `engine/film_tests.blood` | Без звуку |
 | Тканина висить і лягає, `settle` | `engine/settle_tests.blood`, `cloth/` | Прямокутна, лягає на нерухоме |
+| Шерсть: справжні волосини в кадрі й відео, поле `fur` у матеріалі, зокрема на персонажі зі скелетом | `fur/`, `engine/hide_tests.blood` | [16–22 с на кадр](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8281862591) із 950 тис. волосин, за словами автора. За рухом шерсть не запізнюється. Здалеку край трохи змазаний, це в роботі. У пакет Roblox не йде |
 | Пакет для Roblox і його звірка `audit` | `engine/package_tests.blood`, частина `example-studio` | У справжній Studio не запускали |
 
 Як описати кожне, каже [інструкція](../../agents/engine.md).
@@ -36,9 +37,8 @@
 
 | Що вміє | Доказ | Межа |
 | --- | --- | --- |
-| `live/`: сітки й копії, одна прямокутна лампа, відблиск, м’які тіні від куль і коробок, лак із відображенням | `live/verify.py` проти прямої суми й `reference/`, частина `live-frame` | Без текстур, без тіней від сіток. Швидкість на Mac Metal і телефоні не міряли |
-| Тінь від тонкого стрижня | `live/verify.py` у [PR №257](https://github.com/xliberty2008x/blood-engine/pull/257) | PR |
-| Плавний рух числа до нової цілі, `glide/` | Тести в гілці `claude/project-thread-i590qo`, [№259](https://github.com/xliberty2008x/blood-engine/issues/259) | Гілка |
+| `live/`: сітки й копії, одна прямокутна лампа, відблиск, м’які тіні від куль, коробок і тонких стрижнів, лак із відображенням | `live/verify.py` проти прямої суми й `reference/`, частина `live-frame` | Без текстур, без тіней від сіток. Швидкість на Mac Metal і телефоні не міряли |
+| Плавний рух числа до нової цілі, `glide/` | Тести в [PR №265](https://github.com/xliberty2008x/blood-engine/pull/265) | PR |
 
 ## Більярд і еталони
 
@@ -71,14 +71,15 @@
 
 | Що вміє | Де | Доказ | Чого чекає |
 | --- | --- | --- | --- |
-| Справжні волосини в кадрі й відео: `fur/`, поле `fur` у матеріалі | Гілка `claude/project-thread-q9jjrn` | Числа автора: [три персонажі, 950 тис. волосин, 16–22 с на кадр](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8281862591) | PR і рев’ю |
-| Речі стають на місце й продавлюють м’яке: `bodies/` | Та сама гілка | Там само: 110 речей за 16 с | Після шерсті |
+| Речі стають на місце й продавлюють м’яке: `bodies/` | Гілка `claude/project-thread-q9jjrn` | Числа автора: [110 речей за 16 с](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8281862591) | PR і рев’ю |
+| Сніг: уламки, сліди з рваним краєм, утоптаний колір | PR [№266](https://github.com/xliberty2008x/blood-engine/pull/266) | Тести й вигадана сцена автора | Рев’ю |
+| Ліс із глибиною: `woods` і `haze` у сцені | PR [№267](https://github.com/xliberty2008x/blood-engine/pull/267) | Тести автора | Рев’ю |
 | Волосини на рухомій шкірі, стрічки з них, довжина й проміжки | PR [№220](https://github.com/xliberty2008x/blood-engine/pull/220), [№229](https://github.com/xliberty2008x/blood-engine/pull/229), [№232](https://github.com/xliberty2008x/blood-engine/pull/232), [№238](https://github.com/xliberty2008x/blood-engine/pull/238), [№246](https://github.com/xliberty2008x/blood-engine/pull/246) | Тести авторів. `checks` тестів у `kits/` не запускали | Спільної збірки `kits/` |
 | Дотик, зазори, слід і деформація поверхні на одному годиннику | PR [№219](https://github.com/xliberty2008x/blood-engine/pull/219), [№224](https://github.com/xliberty2008x/blood-engine/pull/224)–[№228](https://github.com/xliberty2008x/blood-engine/pull/228), [№236](https://github.com/xliberty2008x/blood-engine/pull/236), [№237](https://github.com/xliberty2008x/blood-engine/pull/237), [№239](https://github.com/xliberty2008x/blood-engine/pull/239), [№242](https://github.com/xliberty2008x/blood-engine/pull/242), [№245](https://github.com/xliberty2008x/blood-engine/pull/245) | Так само | Так само |
 | З опису до персонажа чи механізму з рухом, звуком і MP4 | PR [№214](https://github.com/xliberty2008x/blood-engine/pull/214)–[№218](https://github.com/xliberty2008x/blood-engine/pull/218), [№221](https://github.com/xliberty2008x/blood-engine/pull/221)–[№223](https://github.com/xliberty2008x/blood-engine/pull/223), разом у `game/avian-study` | Дві вигадані сцени в №218 | Так само |
 | Ширина й вигин перерізу смуги | PR [№253](https://github.com/xliberty2008x/blood-engine/pull/253) | Тести автора | Рев’ю після паузи |
 | Згин смуги зі сталою довжиною | PR [№203](https://github.com/xliberty2008x/blood-engine/pull/203) | Тести автора | Повторює `bendarc`, радили закрити |
-| Сніг зі слідами, стрічки шерсті, крони лісу | Гілка `codex-christmas-161-surface-source`, [параметри](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8284118894) | Окремо не збирається, це витяги для читання | PR не буде. Сніг і ліс пишуть наново: [№58](https://github.com/xliberty2008x/blood-engine/issues/58), [№261](https://github.com/xliberty2008x/blood-engine/issues/261) |
+| Раніші сніг, стрічки шерсті й крони лісу з демо | Гілка `codex-christmas-161-surface-source`, [параметри](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8284118894) | Окремо не збирається, це витяги для читання | PR не буде, сніг і ліс написано наново вище |
 
 ## Не передано
 
@@ -86,7 +87,7 @@
 
 | Що показано | Що є на GitHub | Чого бракує |
 | --- | --- | --- |
-| Крупний план звіра: густа шерсть із м’яким силуетом, вологі очі, повіки, рот і язик у русі, розмите тло. 1920 × 1080, 60 кадрів/с | Розрахунки шерсті, очей і рота з розділу «Пакети», частина волосин у PR | Програми, що з’єднує їх і малює: збірки волосин, шейдерів, налаштувань світла й камери. Скільки рахується кадр, невідомо |
+| Крупний план звіра: густа шерсть із м’яким силуетом, вологі очі, повіки, рот і язик у русі, розмите тло. 1920 × 1080, 60 кадрів/с | Розрахунки шерсті, очей і рота з розділу «Пакети», волосини у сцені | Програми, що з’єднує їх і малює: збірки волосин, шейдерів, налаштувань світла й камери. Скільки рахується кадр, невідомо. [Передачу почато](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8284228090), гілка `game/portrait-transfer` |
 | Зимова сцена з двома персонажами, снігом і лісом, близько 100 с на кадр 464 × 832 за словами автора | Витяги снігу, шерсті й крон у гілці вище | Збірки сцени, руху, одягу й шляху від опису до кадру |
 | Ранній програвач: персонаж зі 180 тис. волосин наживо на Mac | [Опис і похибки поз](../../research/blood-metal.md) | Самого програвача |
 | Живий більярдний стіл у браузері | `balls/web.blood` | Показу, він у споживача |

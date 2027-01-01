@@ -1,0 +1,114 @@
+/// Curves that hair grows along, such as a tail: `LINES` with the hair's own attributes.
+namespace rigglb
+
+/// Read one primitive of lines. Its vertices go in with those of the skin, so the skeleton moves them too.
+fn curves(doc: Document, b: [u8], p: Primitive, order: Order, seat: Seat, at: str, mut model: Model) -> Along fails { Problem } {
+    let a=p.attributes
+    if a.hair_radius.is_none() || a.hair_count.is_none() {
+        fail issue("topology",at,"triangulate the mesh, or give its lines _HAIR_RADIUS and _HAIR_COUNT to let hair grow along them")
+    }
+    if a.more_joints is .Some(_) || a.more_weights is .Some(_) {
+        fail issue("influences",at,"reduce to four weights per vertex before export")
+    }
+    let .Some(pos)=a.position else { fail issue("attribute",at,"missing POSITION") }
+    let points=span(doc,pos,"VEC3",3,"positions")?
+    let count=points.count
+    if model.vertices.len()/14+count>4294967296u64 { fail issue("index",at,"combined indices must fit in u32") }
+    let far=1000000.0f32
+    let out=Along { radius: strand(doc,b,a.hair_radius,"_HAIR_RADIUS",1,count,0.0,far,at)?, count: strand(doc,b,a.hair_count,"_HAIR_COUNT",1,count,0.0,far,at)? }
+    chain(doc,b,p,count,at,mut out)?
+    paint(doc,b,a,count,at,mut model)?
+    let places: Vec<f32>=[]
+    for i in 0u64..count {
+        let v=[points.number(b,i,0),points.number(b,i,1),points.number(b,i,2)]
+        if seat is .Joint { m, .. } {
+            let was=v
+            for r in 0u64..3 { v[r]=m[4*r]*was[0]+m[4*r+1]*was[1]+m[4*r+2]*was[2]+m[4*r+3] }
+        }
+        for x in v {
+            if !std.f32.is_finite(x) { fail issue("number","$at.POSITION[$i]","expected finite coordinates") }
+            places.push(x)
+        }
+    }
+    let sides=out.across(places)
+    if seat is .Joint { index, .. } {
+        if index.to_f32().to_u64()!=index { fail issue("joint",at,"joint index loses precision in f32") }
+        for i in 0u64..count {
+            for j in 3*i..3*i+3 { model.vertices.push(places[j]) }
+            for j in 3*i..3*i+3 { model.vertices.push(sides[j]) }
+            for w in [1.0f32,0.0,0.0,0.0, index.to_f32(),0.0,0.0,0.0] { model.vertices.push(w) }
+        }
+        return out
+    }
+    let .Some(ids)=a.joints else { fail issue("attribute",at,"missing JOINTS_0") }
+    let .Some(wts)=a.weights else { fail issue("attribute",at,"missing WEIGHTS_0") }
+    let joints=span(doc,ids,"VEC4",4,"joints")?
+    let weights=span(doc,wts,"VEC4",4,"weights")?
+    if weights.count!=count || joints.count!=count {
+        fail issue("count",at,"all attributes must have the same number of vertices")
+    }
+    for i in 0u64..count {
+        for j in 3*i..3*i+3 { model.vertices.push(places[j]) }
+        for j in 3*i..3*i+3 { model.vertices.push(sides[j]) }
+        follow(b,weights,joints,i,order,at,mut model)?
+    }
+    out
+}
+
+/// Put the pieces of the lines together. Each has two points, and where one does not begin at the end of
+/// the one before it, a new curve begins.
+priv fn chain(doc: Document, b: [u8], p: Primitive, count: u64, at: str, mut out: Along) fails { Problem } {
+    let ends: Vec<u32>=[]
+    if p.indices is .Some(id) {
+        let s=span(doc,id,"SCALAR",1,"indices")?
+        for i in 0u64..s.count {
+            let k=s.uint(b,i,0)
+            if k>=count { fail issue("index","$at.indices[$i]","index outside primitive") }
+            ends.push(k.to_u32())
+        }
+    } else { for i in 0u64..count { ends.push(i.to_u32()) } }
+    if ends.len()%2!=0 { fail issue("curve",at,"a line has two points") }
+    let used=Vec.filled(count,false)
+    for i in 0u64..ends.len() {
+        // The end of the last piece is the beginning of this one.
+        if i%2==0 && i>0 && ends[i]==ends[i-1] { continue }
+        if i%2==0 { out.first.push(out.points.len().to_u32()) }
+        let k=ends[i].to_u64()
+        if used[k] { fail issue("curve","$at.indices[$i]","list the pieces of each curve from its root to its tip, and give every curve points of its own") }
+        used[k]=true
+        out.points.push(ends[i])
+    }
+}
+
+/// For each point a direction across its curve. It goes along the curve without turning around it.
+priv fn Along.across(a: Along, places: [f32]) -> Vec<f32> {
+    let out=Vec.from_fn(places.len(),|i| if i%3==1 { 1.0f32 } else { 0.0f32 })
+    for c in 0u64..a.first.len() {
+        let from=a.first[c].to_u64()
+        let to=if c+1<a.first.len() { a.first[c+1].to_u64() } else { a.points.len() }
+        let side=[0.0f32;3]
+        for i in from..to {
+            let (p,q)=(3*a.points[if i>from { i-1 } else { i }].to_u64(),3*a.points[if i+1<to { i+1 } else { i }].to_u64())
+            let way=direction([places[q]-places[p],places[q+1]-places[p+1],places[q+2]-places[p+2]])
+            side=beside(side,way)
+            for j in 0u64..3 { out[3*a.points[i].to_u64()+j]=side[j] }
+        }
+    }
+    out
+}
+
+priv fn direction(v: [f32;3]) -> [f32;3] {
+    let long=std.f32.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2])
+    if long>0.0f32 { [v[0]/long,v[1]/long,v[2]/long] } else { [0.0f32;3] }
+}
+/// `side` without what it has along `way`. Where nothing is left, the axis that `way` follows the least.
+priv fn beside(side: [f32;3], way: [f32;3]) -> [f32;3] {
+    let much=side[0]*way[0]+side[1]*way[1]+side[2]*way[2]
+    let v=[side[0]-much*way[0],side[1]-much*way[1],side[2]-much*way[2]]
+    if v[0]*v[0]+v[1]*v[1]+v[2]*v[2]<0.0001f32 {
+        let (x,y,z)=(std.f32.abs(way[0]),std.f32.abs(way[1]),std.f32.abs(way[2]))
+        let least=if x<=y && x<=z { 0u64 } else if y<=z { 1u64 } else { 2u64 }
+        for j in 0u64..3 { v[j]=(if j==least { 1.0f32 } else { 0.0f32 })-way[least]*way[j] }
+    }
+    direction(v)
+}
