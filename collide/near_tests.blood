@@ -1,0 +1,42 @@
+namespace collide
+
+priv fn next(mut seed: u64) -> f64 {
+    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (seed >> 40).to_f64() / 16777216.0
+}
+
+test "collide: every triangle within a radius and no other, against a full scan" {
+    // 200 triangles of all sizes and directions within a cube of 2 m.
+    let (points, faces): (Vec<f32>, Vec<u32>) = ([], [])
+    let seed = 32u64
+    for i in 0u64..200 {
+        let (x, y, z) = (2.0 * next(mut seed), 2.0 * next(mut seed), 2.0 * next(mut seed))
+        let size = 0.02 + 0.6 * next(mut seed)
+        for k in 0u64..3 {
+            for q in [x, y, z] { points.push((q + size * (next(mut seed) - 0.5)).to_f32()) }
+            faces.push((3 * i + k).to_u32())
+        }
+    }
+    let mesh = build(points, faces)?
+    // One mesh for each triangle says how far that one is.
+    let alone: Vec<Mesh> = []
+    for i in 0u64..200 { alone.push(build(points[9 * i..9 * i + 9], [0u32, 1, 2])?) }
+    let (out, found): (Vec<Hit>, u64) = ([], 0)
+    for _ in 0u64..300 {
+        let p = [(2.0 * next(mut seed)).to_f32(), (2.0 * next(mut seed)).to_f32(), (2.0 * next(mut seed)).to_f32()]
+        let radius = (0.4 * next(mut seed)).to_f32()
+        mesh.near(p, radius, mut out)?
+        let got: Vec<bool> = Vec.filled(200, false)
+        for h in out {
+            assert !got[h.triangle]
+            got[h.triangle] = true
+            let own = alone[h.triangle].nearest(p)?
+            assert own.distance == h.distance && own.point == h.point
+        }
+        for i in 0u64..200 { assert got[i] == (alone[i].nearest(p)?.distance <= radius.to_f64()) }
+        found += out.len()
+    }
+    assert found > 500
+    let code = try { mesh.near([0.0f32, 0.0, 0.0], -1.0, mut out)?; "" } catch { Problem { code, .. } => code }
+    assert code == "radius"
+}

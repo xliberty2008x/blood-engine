@@ -1,0 +1,87 @@
+namespace collide
+
+/// How one mesh lies in the frame of another: its point p is at x·p.x + y·p.y + z·p.z + at, in metres.
+/// `x`, `y` and `z` are one metre long and square to each other.
+@derive(Copy)
+pub struct Place {
+    pub x: [f64; 3] = [1.0, 0.0, 0.0]
+    pub y: [f64; 3] = [0.0, 1.0, 0.0]
+    pub z: [f64; 3] = [0.0, 0.0, 1.0]
+    pub at: [f64; 3] = [0.0, 0.0, 0.0]
+}
+
+@inline priv fn put(f: Place, p: V) -> V {
+    V {
+        x: f.x[0]*p.x + f.y[0]*p.y + f.z[0]*p.z + f.at[0]
+        y: f.x[1]*p.x + f.y[1]*p.y + f.z[1]*p.z + f.at[1]
+        z: f.x[2]*p.x + f.y[2]*p.y + f.z[2]*p.z + f.at[2]
+    }
+}
+
+// The box around a box that has been turned and moved.
+@inline priv fn moved(b: Bounds, f: Place) -> Bounds {
+    let c = put(f,V { x: (b.lo.x+b.hi.x)*0.5, y: (b.lo.y+b.hi.y)*0.5, z: (b.lo.z+b.hi.z)*0.5 })
+    let e = V { x: (b.hi.x-b.lo.x)*0.5, y: (b.hi.y-b.lo.y)*0.5, z: (b.hi.z-b.lo.z)*0.5 }
+    let r = V {
+        x: std.f64.abs(f.x[0])*e.x + std.f64.abs(f.y[0])*e.y + std.f64.abs(f.z[0])*e.z
+        y: std.f64.abs(f.x[1])*e.x + std.f64.abs(f.y[1])*e.y + std.f64.abs(f.z[1])*e.z
+        z: std.f64.abs(f.x[2])*e.x + std.f64.abs(f.y[2])*e.y + std.f64.abs(f.z[2])*e.z
+    }
+    Bounds { lo: sub(c,r), hi: V { x: c.x+r.x, y: c.y+r.y, z: c.z+r.z } }
+}
+
+@inline priv fn far(a: Bounds, b: Bounds, reach: f64) -> bool {
+    a.lo.x-b.hi.x > reach || b.lo.x-a.hi.x > reach ||
+    a.lo.y-b.hi.y > reach || b.lo.y-a.hi.y > reach ||
+    a.lo.z-b.hi.z > reach || b.lo.z-a.hi.z > reach
+}
+
+@inline priv fn size(b: Bounds) -> f64 { (b.hi.x-b.lo.x) + (b.hi.y-b.lo.y) + (b.hi.z-b.lo.z) }
+
+// All of a triangle is farther than `reach` from the plane of another, on one side of it.
+priv fn beside(a: Face, b: Face, reach: f64) -> bool {
+    let n = normal(b)
+    let most = reach*std.f64.sqrt(squared(n))
+    let p = dot(n,sub(a.a,b.a))
+    let q = dot(n,sub(a.b,b.a))
+    let r = dot(n,sub(a.c,b.a))
+    (p > most && q > most && r > most) || (p < -most && q < -most && r < -most)
+}
+
+/// Pairs of triangles, the first of this mesh and the second of another one, that may be no farther than
+/// `reach` metres from each other: every such pair, and a few that are a little farther. `out` is emptied
+/// first. The order depends on the two trees only.
+pub fn Mesh.pairs(mesh: Mesh, other: Mesh, place: Place, reach: f64, mut out: Vec<(u32, u32)>) {
+    out.clear()
+    let open: Vec<(u64, u64)> = [(0u64, 0u64)]
+    while open.len() > 0 {
+        let (i,j) = open[open.len()-1]
+        open.truncate(open.len()-1)
+        let a = mesh.nodes[i]
+        let b = other.nodes[j]
+        let box = moved(a.bounds,place)
+        if far(box,b.bounds,reach) { continue }
+        let one = a.next == i+1
+        let two = b.next == j+1
+        if one && two {
+            let f = face(mesh.positions,mesh.indices,a.id)
+            let f = Face { a: put(place,f.a), b: put(place,f.b), c: put(place,f.c) }
+            let g = face(other.positions,other.indices,b.id)
+            if !far(bounds(f),b.bounds,reach) && !beside(f,g,reach) && !beside(g,f,reach) {
+                out.push((a.id.to_u32(),b.id.to_u32()))
+            }
+        } else if two || (!one && size(box) >= size(b.bounds)) {
+            open.push((mesh.nodes[i+1].next,j))
+            open.push((i+1,j))
+        } else {
+            open.push((i,other.nodes[j+1].next))
+            open.push((i,j+1))
+        }
+    }
+}
+
+/// The two corners of the box around the mesh.
+pub fn Mesh.box(mesh: Mesh) -> ([f64; 3], [f64; 3]) {
+    let b = mesh.nodes[0].bounds
+    ([b.lo.x,b.lo.y,b.lo.z],[b.hi.x,b.hi.y,b.hi.z])
+}
