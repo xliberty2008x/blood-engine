@@ -33,17 +33,22 @@ fn World.embody(mut w: World, d: SceneDoc, doc: ModelDoc, actor: u64, mut binds:
         let mover = Mover.Skin { actor, points: Vec.from_fn(s.vertices, |j| (s.vertex + j).to_u32()) }
         let .Some(look) = binds.look(d, w, name, mut r) else { continue }
         let paint = w.paint(d, look, color, mesh.positions.len())
-        w.add(Part { id: name, look, home: mesh, color: paint, metric_uv: doc.uv == "meters", mover }.settled(w.looks[look]))
+        let part = Part { id: name, look, home: mesh, color: paint, metric_uv: doc.uv == "meters", mover, hair: sized_hair(s.hair, doc.scale) }
+        if part.is_curves() && d.materials[look].fur.is_none() {
+            r.warn("no_fur", "materials[$look]", "${part.id} has curves for hair, and ${d.materials[look].id} has no fur, so nothing of it will be seen; give it fur, or bind the node to a material that has it")
+        }
+        w.add(part.settled(w.looks[look]))
     }
 }
 
 /// A moving part keeps its pattern. The tracer lays a tile over the world, where it would stand
 /// still while the part goes through it, so the part gets texture coordinates of its own.
 fn Part.settled(move p: Part, look: Look) -> Part {
-    if p.metric_uv || look.px == 0 { return p }
+    if p.metric_uv || look.px == 0 || p.is_curves() { return p }
     let from = unwrap(mut p.home)
     p.color = Vec.from_fn(from.len(), |i| p.color[from[i].to_u64()])
     if p.mover is .Skin { actor, points } { p.mover = .Skin { actor, points: Vec.from_fn(from.len(), |i| points[from[i].to_u64()]) } }
+    p.hair = picked_hair(p.hair, from)
     p.metric_uv = true
     p
 }

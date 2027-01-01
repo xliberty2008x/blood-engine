@@ -1,0 +1,209 @@
+/// Hair of the parts. It grows once, on the shape that a part has at rest or along its curves, and in every
+/// frame it is laid anew where the part is then.
+namespace engine
+
+/// The hair of one part.
+struct Hide {
+    part: u64
+    pelt: fur.Pelt
+    /// Linear colour of each hair at its root and at its tip.
+    root: Vec<f32>
+    tip: Vec<f32>
+    look: bloodshot.Material3D
+}
+
+/// Hairs of a whole scene at most. One takes about three kilobytes while a frame is drawn.
+const HAIRS: u64 = 3000000
+
+/// The numbers of a material as the package `fur` takes them. `share` of the hairs grow, each as much
+/// thicker.
+priv fn FurDoc.coat(f: FurDoc, share: f64) -> fur.Coat {
+    let layers: Vec<fur.Layer> = []
+    for l in f.layers {
+        let spread = fur.Spread { length: l.random.length, thick: l.random.width, turn: l.random.turn_deg * std.f64.PI / 180.0, lift: l.random.lift }
+        layers.push(fur.Layer { share: l.share, length: l.length, thick: l.width_um * 0.000001, spread })
+    }
+    let lie = if f.lie.len() == 3 { contact.vec(f.lie[0], f.lie[1], f.lie[2]) } else { contact.vec(0.0, 0.0, 0.0) }
+    fur.Coat {
+        length: f.length_mm * 0.001, density: f.per_cm2 * 10000.0, lie, lift: f.lift
+        curl: f.curl_mm * 0.001, waves: f.waves, flow: f.flow_deg * std.f64.PI / 180.0, over: f.flow_mm * 0.001
+        lock: f.lock_mm * 0.001, gather: f.gather, layers, part: share, seed: f.seed
+    }
+}
+
+/// What is wrong with the hair of a material, in the words of the scene.
+fn FurDoc.check(f: FurDoc, at: str, mut r: Report) {
+    if f.lie.len() > 0 { check_vec(mut r, "$at.lie", f.lie) }
+    check_range(mut r, "$at.length_mm", f.length_mm, 0.1, 10000.0)
+    check_range(mut r, "$at.per_cm2", f.per_cm2, 0.0001, 100000.0)
+    check_range(mut r, "$at.lift", f.lift, 0.0, 1.0)
+    check_range(mut r, "$at.curl_mm", f.curl_mm, 0.0, 1000.0)
+    check_range(mut r, "$at.waves", f.waves, 0.1, 100.0)
+    check_range(mut r, "$at.flow_deg", f.flow_deg, 0.0, 180.0)
+    check_range(mut r, "$at.flow_mm", f.flow_mm, 0.1, 100000.0)
+    check_range(mut r, "$at.lock_mm", f.lock_mm, 0.0, 1000.0)
+    check_range(mut r, "$at.gather", f.gather, 0.0, 1.0)
+    check_range(mut r, "$at.roughness", f.roughness, 0.0, 1.0)
+    check_color(mut r, "$at.root", f.root)
+    check_color(mut r, "$at.tip", f.tip)
+    if f.layers.len() == 0 { r.error("bad_value", "$at.layers", "expected at least one kind of hair") }
+    for i in 0..f.layers.len() {
+        let l = f.layers[i]
+        check_range(mut r, "$at.layers[$i].share", l.share, 0.000001, 1000000.0)
+        check_range(mut r, "$at.layers[$i].length", l.length, 0.001, 1000.0)
+        check_range(mut r, "$at.layers[$i].width_um", l.width_um, 1.0, 5000.0)
+        check_range(mut r, "$at.layers[$i].random.length", l.random.length, 0.0, 1.0)
+        check_range(mut r, "$at.layers[$i].random.width", l.random.width, 0.0, 1.0)
+        check_range(mut r, "$at.layers[$i].random.turn_deg", l.random.turn_deg, 0.0, 180.0)
+        check_range(mut r, "$at.layers[$i].random.lift", l.random.lift, 0.0, 1.0)
+    }
+}
+
+/// Points or directions as three numbers each.
+priv fn numbers(x: [bloodshot.V3]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(3 * x.len())
+    for p in x { out.push(p.x); out.push(p.y); out.push(p.z) }
+    out
+}
+
+/// Let hair grow on every part whose material has it. `share` leaves out hairs and makes the rest thicker,
+/// so that a frame for a quick look costs less.
+pub fn World.grow(mut w: World, d: SceneDoc, share: f64, mut r: Report) {
+    w.hides = []
+    let all = 0u64
+    for i in 0..w.parts.len() {
+        let p = w.parts[i]
+        let .Some(f) = d.materials[p.look].fur else { continue }
+        let at = "materials[${p.look}].fur"
+        let pelt = try { p.pelt(f.coat(share))? } catch {
+            fur.Problem { code, message, .. } => { r.error(code, at, "${p.id}: $message"); continue }
+        }
+        all += pelt.count()
+        r.note("${p.id}.hairs", pelt.count().to_f64())
+        if all > HAIRS { r.error("too_dense", at, "the scene has more than $HAIRS hairs; make the hair less dense and wider, or draw a share of it with --hair"); return }
+        if pelt.count() == 0 { continue }
+        // The colours that the scene names win, then those of the file, then the surface itself.
+        let own = numbers(p.color)
+        let root = dyed(f.root, pelt, if p.hair.root.len() > 0 { p.hair.root } else { own })
+        let tip = dyed(f.tip, pelt, if p.hair.tip.len() > 0 { p.hair.tip } else if p.hair.root.len() > 0 { p.hair.root } else { own })
+        let look = bloodshot.Material3D { fiber: true, roughness: f.roughness.to_f32() }
+        w.hides.push(Hide { part: i, pelt, root, tip, look })
+    }
+}
+
+/// Whether the part is only curves for hair to grow along, with no surface of its own.
+fn Part.is_curves(p: Part) -> bool { p.hair.along.first.len() > 0 }
+
+/// Where the hair of the part grows, with everything that its file says about it.
+priv fn Part.pelt(p: Part, coat: fur.Coat) -> fur.Pelt fails { fur.Problem } {
+    let h = p.hair
+    let rest = if p.home.positions.len() > 0 { p.home } else { p.mesh }
+    if p.is_curves() {
+        let a = h.along
+        let curves = fur.Curves { points: a.points.clone(), first: a.first.clone(), radius: a.radius.clone(), count: a.count.clone(), curl: h.curl.clone() }
+        return fur.Pelt.along(rest.positions.len(), curves, coat)?
+    }
+    let skin = fur.Skin { length: h.length.clone(), density: h.density.clone(), lift: h.lift.clone(), curl: h.curl.clone(), lie: h.lie.clone() }
+    fur.Pelt.grow(numbers(rest.positions), numbers(rest.normals), rest.indices, skin, coat)?
+}
+
+/// Hair of a model that the scene makes larger or smaller.
+fn sized_hair(h: rigglb.Hair, scale: f64) -> rigglb.Hair {
+    let k = scale.to_f32()
+    let out = h.clone()
+    for x in mut out.length { x *= k }
+    for x in mut out.curl { x *= k }
+    for x in mut out.density { x /= k * k }
+    for x in mut out.along.radius { x *= k }
+    out
+}
+
+/// The same hair on points in another order, each with the number that it had before.
+fn picked_hair(h: rigglb.Hair, from: [u32]) -> rigglb.Hair {
+    rigglb.Hair {
+        length: chosen(h.length, 1, from), density: chosen(h.density, 1, from), lift: chosen(h.lift, 1, from), curl: chosen(h.curl, 1, from)
+        lie: chosen(h.lie, 3, from), root: chosen(h.root, 3, from), tip: chosen(h.tip, 3, from)
+    }
+}
+priv fn chosen(x: [f32], size: u64, from: [u32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if x.len() == 0 { return out }
+    for i in from { for k in 0..size { out.push(x[size * i.to_u64() + k]) } }
+    out
+}
+
+/// One colour for each hair: the given one, or what the points of the surface have where the hair grows.
+priv fn dyed(given: Option<str>, pelt: fur.Pelt, own: [f32]) -> Vec<f32> {
+    if given is .Some(text) && color(text) is .Some(c) {
+        let out: Vec<f32> = Vec.with_capacity(3 * pelt.count())
+        for _ in 0..pelt.count() { for x in [c.x, c.y, c.z] { out.push(std.f32.min(x, WHITEST)) } }
+        return out
+    }
+    let out = pelt.at_roots(own, 3) catch { _ => Vec.filled(3 * pelt.count(), 0.5f32) }
+    for x in mut out { x = std.f32.clamp(x, 0.0, WHITEST) }
+    out
+}
+
+/// Do two parts belong to the same thing that moves?
+priv fn Part.goes_with(p: Part, q: Part) -> bool {
+    match (p.mover, q.mover) {
+        (.Skin { actor: a, .. }, .Skin { actor: b, .. }) => a == b
+        (.Track { track: a }, .Track { track: b }) => a == b
+        _ => false
+    }
+}
+
+/// The hairs of a part where the part is now, as `fur` gives them, and the room that they can reach. They lie
+/// down on the things that they meet. The part itself and what moves with it are nothing to meet: the hair
+/// already grows as it lies there.
+priv fn Hide.strands(h: Hide, w: World) -> (Vec<f32>, (contact.V, contact.V)) fails { bloodshot.Error } {
+    let p = w.parts[h.part]
+    let strands = try { h.pelt.strands(numbers(p.mesh.positions), numbers(p.mesh.normals), 0, h.pelt.count())? } catch {
+        fur.Problem { message, .. } => fail bloodshot.err(bloodshot.ErrorKind.Verify, message)
+    }
+    let room = fur.room(strands, h.pelt.knots)
+    let things: Vec<f32> = []
+    for i in 0..w.parts.len() {
+        if i == h.part || !w.shows(w.parts[i]) || p.goes_with(w.parts[i]) { continue }
+        for x in w.parts[i].corners(room) { things.push(x) }
+    }
+    if fur.Ground.build(things) is .Some(ground) { let _ = ground.lay(mut strands, h.pelt.knots) }
+    (strands, room)
+}
+
+/// Does something that moves reach into a room now?
+fn World.stirs(w: World, room: (contact.V, contact.V)) -> bool {
+    for p in w.parts {
+        if p.mover is .Nothing || !w.shows(p) { continue }
+        let b = Bounds.of(p.mesh.positions)
+        if meet(room, (solid(b.lo), solid(b.hi))) { return true }
+    }
+    false
+}
+
+/// The hair of a part where the part is now, and the room in which a thing may make it lie differently.
+fn Hide.body(h: Hide, w: World) -> (bloodshot.Mesh3D, Vec<bloodshot.Paint3D>, (contact.V, contact.V)) fails { bloodshot.Error } {
+    let n = h.pelt.count()
+    let (strands, room) = h.strands(w)?
+    let t = fur.tubes(strands, h.pelt.knots)
+    let points = t.points.len() / 3
+    let mesh = bloodshot.Mesh3D {}
+    mesh.positions = Vec.with_capacity(points)
+    mesh.normals = Vec.with_capacity(points)
+    mesh.uvs = Vec.with_capacity(points)
+    let paint: Vec<bloodshot.Paint3D> = Vec.with_capacity(points)
+    let around = points / (n * h.pelt.knots)
+    for i in 0..points {
+        let at = bloodshot.v3(t.points[3 * i], t.points[3 * i + 1], t.points[3 * i + 2])
+        mesh.positions.push(at)
+        mesh.normals.push(bloodshot.v3(t.normals[3 * i], t.normals[3 * i + 1], t.normals[3 * i + 2]))
+        mesh.uvs.push(bloodshot.UV3D { u: t.uvs[2 * i], v: t.uvs[2 * i + 1] })
+        let k = 3 * (i / (h.pelt.knots * around))
+        let far = t.uvs[2 * i + 1]
+        let a = bloodshot.v3(h.root[k], h.root[k + 1], h.root[k + 2])
+        let b = bloodshot.v3(h.tip[k], h.tip[k + 1], h.tip[k + 2])
+        paint.push(bloodshot.Paint3D { tint: a.mul(1.0 - far).add(b.mul(far)), source: at })
+    }
+    mesh.indices = move t.faces
+    (mesh, paint, room)
+}

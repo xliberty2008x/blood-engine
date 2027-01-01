@@ -253,7 +253,7 @@ test "engine: a cloth goes into the package and is the same there" {
 }
 
 test "engine: a scene is checked before its cloths are laid" {
-    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks, Settings } {
         let dir = folder("early")
         defer { std.sys.Fs.remove_tree(dir) ?? () }
         std.sys.Fs.make_dir_all(dir)?

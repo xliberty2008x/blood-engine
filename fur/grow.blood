@@ -1,0 +1,316 @@
+/// Where the hairs grow. It is found once, on the surface at rest, and every hair keeps its place on its
+/// own triangle, or beside its own curve. So a surface that moves takes the same hairs along in every frame.
+namespace fur
+
+/// One hair at its root.
+@derive(Copy)
+struct Root {
+    /// Its triangle, and the shares of the second and the third corner at the root.
+    face: u32, u: f32, v: f32
+    /// The way of the tip over the surface, along the two sides of the triangle that begin at its first corner.
+    a: f32, b: f32
+    /// Length, thickness, and the angle to the surface.
+    long: f32, thick: f32, up: f32
+    /// How long the coat is here, before one hair differs from the next.
+    full: f32
+    /// Radius of the waves, how far along them the root is, in radians, and the way round.
+    curl: f32, phase: f32, spin: f32
+    /// The lock that it belongs to.
+    lock: u32
+}
+
+const NONE: u32 = 4294967295
+
+/// Hairs that gather: the one in the middle, and how far the others come to it, from 0 to 1.
+@derive(Copy)
+struct Lock { middle: Root, gather: f32 }
+
+pub struct Pelt {
+    faces: Vec<u32>
+    /// Points of the surface.
+    points: u64
+    roots: Vec<Root> = []
+    locks: Vec<Lock> = []
+    /// Hairs along curves, in place of those on triangles.
+    curves: Curves = Curves {}
+    reeds: Vec<Reed> = []
+    waves: f64
+    /// Points along one hair, the root and the tip among them.
+    pub knots: u64
+}
+
+pub fn Pelt.count(p: Pelt) -> u64 { p.roots.len() + p.reeds.len() }
+
+/// Hairs of one surface at most.
+pub const LIMIT: u64 = 4000000
+/// Hairs shorter than this are not worth drawing, in metres.
+const SHORTEST: f64 = 0.00005
+
+/// A number from 0 to 1 that looks like chance and is always the same for hair `i` and question `k`.
+fn chance(seed: u64, i: u64, k: u64) -> f64 {
+    let z = seed.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(i.wrapping_mul(0xD1B54A32D192ED03)).wrapping_add(k.wrapping_mul(0x8CB92BA72F3D8DD7))
+    z = (z ^ (z >> 30u64)).wrapping_mul(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> 27u64)).wrapping_mul(0x94D049BB133111EB)
+    z = z ^ (z >> 31u64)
+    (z >> 11u64).to_f64() / 9007199254740992.0
+}
+/// Such a number around 0 as heights of people have around their mean: two of three are closer than 1.
+fn usual(seed: u64, i: u64, k: u64) -> f64 {
+    let sum = -2.0f64
+    for j in 0u64..4 { sum += chance(seed, i, k + 100 * (j + 1)) }
+    sum * std.f64.sqrt(3.0)
+}
+
+/// A whole number as one that is not below zero.
+@inline priv fn count(x: f64) -> u64 { std.f64.max(0.0, x + 8388608.0).to_u64() }
+/// How much corner `i` counts at share `t` of the way from corner 0 to corner 1.
+@inline priv fn near(t: f64, i: u64) -> f64 { let s = t * t * (3.0 - 2.0 * t); if i == 0 { 1.0 - s } else { s } }
+
+/// A number from -1 to 1 that changes slowly from place to place. `at` is counted in the size of its waves.
+priv fn slow(seed: u64, at: contact.V, k: u64) -> f64 {
+    let (x, y, z) = (std.f64.floor(at.x), std.f64.floor(at.y), std.f64.floor(at.z))
+    let sum = 0.0f64
+    for i in 0u64..2 { for j in 0u64..2 { for m in 0u64..2 {
+        let share = near(at.x - x, i) * near(at.y - y, j) * near(at.z - z, m)
+        let corner = (count(x) + i).wrapping_mul(73856093u64) ^ (count(y) + j).wrapping_mul(19349663u64) ^ (count(z) + m).wrapping_mul(83492791u64)
+        sum += share * (2.0 * chance(seed, corner, k) - 1.0)
+    } } }
+    sum
+}
+
+@inline fn spot(x: [f32], i: u64) -> contact.V { contact.vec(x[3 * i].to_f64(), x[3 * i + 1].to_f64(), x[3 * i + 2].to_f64()) }
+
+/// What the points of a triangle say at a place on it, or `other` where they say nothing.
+priv fn told(x: [f32], corners: (u64, u64, u64), u: f64, v: f64, other: f64) -> f64 {
+    if x.len() == 0 { return other }
+    x[corners.0].to_f64() * (1.0 - u - v) + x[corners.1].to_f64() * u + x[corners.2].to_f64() * v
+}
+
+/// Let hair grow on a surface at rest. `points` and `normals` are x, y, z of each point, and `faces` has
+/// three points each, counterclockwise from outside.
+pub fn Pelt.grow(points: [f32], normals: [f32], faces: [u32], skin: Skin, coat: Coat) -> Pelt fails { Problem } {
+    coat.check()?
+    let n = points.len() / 3
+    if points.len() != 3 * n || normals.len() != 3 * n { fail problem("count", "normals", "points and normals are not three numbers for each point", "give both lists for the same points") }
+    if faces.len() % 3 != 0 { fail problem("count", "faces", "${faces.len()} is not a multiple of three", "give three points for each triangle") }
+    for q in faces { if q.to_u64() >= n { fail problem("index", "faces", "there is no point $q", "count the points from 0") } }
+    for (x, size, name) in [(skin.length.len(), 1u64, "length"), (skin.density.len(), 1u64, "density"), (skin.lift.len(), 1u64, "lift"), (skin.curl.len(), 1u64, "curl"), (skin.lie.len(), 3u64, "lie")] {
+        if x != 0 && x != size * n { fail problem("count", "skin.$name", "$x numbers for $n points", "give $size for each point, or none") }
+    }
+    for x in points { if !std.f32.is_finite(x) { fail problem("number", "points", "a point is not finite", "give finite numbers") } }
+    within(skin.length, 1.0e6, "length")?
+    within(skin.density, 1.0e30, "density")?
+    within(skin.lift, 1.0, "lift")?
+    within(skin.curl, 1.0e6, "curl")?
+    let sum = coat.shares()
+    // A hair that only leans needs four points.
+    let out = Pelt { faces: Vec.from_fn(faces.len(), |i| faces[i]), points: n, waves: coat.waves, knots: coat.knots(skin.curl, 4) }
+    let (due, made) = (chance(coat.seed, 0, 99), 0u64)
+    for f in 0..faces.len() / 3 {
+        let (at, dense) = corners(points, faces, skin, coat, f)
+        let area = 0.5 * at.1.sub(at.0).cross(at.2.sub(at.0)).long()
+        // As many as the triangle holds, and what is left of one goes on to the next triangle.
+        due += area * (dense.0 + dense.1 + dense.2) / 3.0 * coat.part
+        if due > LIMIT.to_f64() { fail problem("too_dense", "density", "more than $LIMIT hairs", "give a smaller density, or a part of it with thicker hairs") }
+        while made.to_f64() + 1.0 <= due {
+            made += 1
+            if hair(points, normals, faces, skin, coat, f, made, dense, sum) is .Some(r) { out.roots.push(r) }
+        }
+    }
+    if coat.lock > 0.0 && coat.gather > 0.0 { out.gather_locks(points, normals, coat) }
+    out
+}
+
+/// All shares of the kinds of hair together.
+fn Coat.shares(c: Coat) -> f64 { let sum = 0.0f64; for l in c.layers { sum += l.share }; sum }
+/// The kind of hair number `i`, and how long it is compared with what the coat has at its place.
+fn Coat.kind(c: Coat, i: u64, sum: f64) -> (Layer, f64) {
+    let kind = c.layers[0]
+    let pick = chance(c.seed, i, 1) * sum
+    for l in c.layers { kind = l; pick -= l.share; if pick < 0.0 { break } }
+    (kind, kind.length * std.f64.max(0.1, 1.0 + kind.spread.length * usual(c.seed, i, 2)))
+}
+/// Points along a hair: five for each wave, and no fewer than `least`.
+fn Coat.knots(c: Coat, curl: [f32], least: u64) -> u64 {
+    let (wavy, longest) = (c.curl, 0.0f64)
+    for q in curl { wavy = std.f64.max(wavy, q.to_f64()) }
+    for l in c.layers { longest = std.f64.max(longest, l.length) }
+    let need = if wavy > 0.0 { std.f64.ceil(std.f64.min(100.0, 5.0 * c.waves * longest)).to_u64() + 1 } else { 0u64 }
+    std.num.min(24, std.num.max(least, need))
+}
+
+priv fn within(x: [f32], most: f32, name: str) fails { Problem } {
+    for q in x { if !(q >= 0.0 && q <= most) { fail problem("range", "skin.$name", "$q is outside 0 to $most", "check the numbers of the points") } }
+}
+
+/// The corners of a triangle and how dense the hair is there.
+priv fn corners(points: [f32], faces: [u32], skin: Skin, coat: Coat, f: u64) -> ((contact.V, contact.V, contact.V), (f64, f64, f64)) {
+    let (a, b, c) = (faces[3 * f].to_u64(), faces[3 * f + 1].to_u64(), faces[3 * f + 2].to_u64())
+    let dense = if skin.density.len() > 0 { (skin.density[a].to_f64(), skin.density[b].to_f64(), skin.density[c].to_f64()) } else { (coat.density, coat.density, coat.density) }
+    ((spot(points, a), spot(points, b), spot(points, c)), dense)
+}
+
+/// Hair number `i`, somewhere on triangle `f`.
+priv fn hair(points: [f32], normals: [f32], faces: [u32], skin: Skin, coat: Coat, f: u64, i: u64, dense: (f64, f64, f64), sum: f64) -> Option<Root> {
+    let q = (faces[3 * f].to_u64(), faces[3 * f + 1].to_u64(), faces[3 * f + 2].to_u64())
+    let (u, v) = (0.0f64, 0.0f64)
+    let top = std.f64.max(dense.0, std.f64.max(dense.1, dense.2))
+    // Where the skin is denser there are more hairs, within one triangle too.
+    for k in 0u64..16 {
+        let side = std.f64.sqrt(chance(coat.seed, i, 10 + 3 * k))
+        let down = chance(coat.seed, i, 11 + 3 * k)
+        u = side * (1.0 - down)
+        v = side * down
+        if chance(coat.seed, i, 12 + 3 * k) * top <= dense.0 * (1.0 - u - v) + dense.1 * u + dense.2 * v { break }
+    }
+    let (kind, length) = coat.kind(i, sum)
+    let full = told(skin.length, q, u, v, coat.length)
+    let long = full * length
+    if !(long >= SHORTEST) { return .None }
+    let way = coat.lie
+    if skin.lie.len() > 0 { way = spot(skin.lie, q.0).mul(1.0 - u - v).add(spot(skin.lie, q.1).mul(u)).add(spot(skin.lie, q.2).mul(v)) }
+    let (p, side, down) = (spot(points, q.0), spot(points, q.1), spot(points, q.2))
+    let (e, g) = (side.sub(p), down.sub(p))
+    let n = spot(normals, q.0).mul(1.0 - u - v).add(spot(normals, q.1).mul(u)).add(spot(normals, q.2).mul(v)).unit()
+    way = way.sub(n.mul(way.dot(n)))
+    let there = p.add(e.mul(u)).add(g.mul(v)).mul(1.0 / coat.over)
+    let (much, turn) = (way.long(), kind.spread.turn * usual(coat.seed, i, 3) + coat.flow * slow(coat.seed, there, 0))
+    // Where the direction points straight out of the surface it says nothing.
+    if much < 0.05 {
+        way = e.sub(n.mul(e.dot(n)))
+        turn = 2.0 * std.f64.PI * chance(coat.seed, i, 3)
+    }
+    way = way.unit()
+    way = way.mul(std.f64.cos(turn)).add(n.cross(way).mul(std.f64.sin(turn)))
+    // The way as so much of the one side and so much of the other.
+    let (ee, eg, gg, we, wg) = (e.dot(e), e.dot(g), g.dot(g), way.dot(e), way.dot(g))
+    let area = ee * gg - eg * eg
+    if !(area > 0.0) { return .None }
+    let lift = told(skin.lift, q, u, v, coat.lift) + kind.spread.lift * usual(coat.seed, i, 4)
+    let up = std.f64.asin(std.num.clamp(lift, 0.02, 1.0))
+    .Some(Root {
+        face: f.to_u32(), u: u.to_f32(), v: v.to_f32()
+        a: ((we * gg - wg * eg) / area).to_f32(), b: ((wg * ee - we * eg) / area).to_f32()
+        long: long.to_f32(), thick: (kind.thick * std.f64.max(0.2, 1.0 + kind.spread.thick * usual(coat.seed, i, 5)) / coat.part).to_f32(), up: up.to_f32(), full: full.to_f32()
+        // Neighbours wave together.
+        curl: told(skin.curl, q, u, v, coat.curl).to_f32(), phase: (2.0 * std.f64.PI * slow(coat.seed, there, 1) + 0.6 * usual(coat.seed, i, 6)).to_f32()
+        spin: if slow(coat.seed, there, 2) < 0.0 { -1.0 } else { 1.0 }, lock: NONE
+    })
+}
+
+/// Where a hair grows at rest, and which way the surface looks there.
+fn Pelt.place(p: Pelt, r: Root, points: [f32], normals: [f32]) -> (contact.V, contact.V) {
+    let f = 3 * r.face.to_u64()
+    let (a, b, c) = (p.faces[f].to_u64(), p.faces[f + 1].to_u64(), p.faces[f + 2].to_u64())
+    let (u, v) = (r.u.to_f64(), r.v.to_f64())
+    let at = spot(points, a).mul(1.0 - u - v).add(spot(points, b).mul(u)).add(spot(points, c).mul(v))
+    (at, spot(normals, a).mul(1.0 - u - v).add(spot(normals, b).mul(u)).add(spot(normals, c).mul(v)).unit())
+}
+
+/// A lock is no wider than this share of the length of its hairs.
+const WIDEST: f64 = 0.8
+/// Middles of locks stand at least this share of a width apart, so a hair is never farther from one.
+const APART: f64 = 0.75
+/// Some locks gather more than others, by this share of what is left to 0 or to 1.
+const VARIES: f64 = 0.8
+
+/// Some hairs become the middles of locks, and each hair joins the nearest of them on its part of the skin.
+priv fn Pelt.gather_locks(mut p: Pelt, points: [f32], normals: [f32], coat: Coat) {
+    let n = p.roots.len()
+    // In an order of chance: along the triangles the locks would stand in rows.
+    let order: Vec<u32> = Vec.from_fn(n, |i| i.to_u32())
+    for i in 0..n {
+        let k = n - 1 - i
+        let j = (chance(coat.seed, k, 97) * (k + 1).to_f64()).to_u64()
+        let held = order[k]
+        order[k] = order[j]
+        order[j] = held
+    }
+    let seats = Seats.new(n, coat.lock)
+    let web = Web.build(points, p.faces)
+    for i in order {
+        let r = p.roots[i.to_u64()]
+        let (at, out) = p.place(r, points, normals)
+        if seats.nearest(at, out, r.face) is .Some(_) { continue }
+        let wide = std.f64.min(coat.lock, WIDEST * r.full.to_f64())
+        seats.push(at, out, wide)
+        web.spread(points, p.faces, r.face, at, APART * wide, mut seats.ways)
+        let more = VARIES * (2.0 * chance(coat.seed, i.to_u64(), 98) - 1.0) * std.f64.min(coat.gather, 1.0 - coat.gather)
+        p.locks.push(Lock { middle: r, gather: (coat.gather + more).to_f32() })
+    }
+    for i in 0..n {
+        let (at, out) = p.place(p.roots[i], points, normals)
+        if seats.nearest(at, out, p.roots[i].face) is .Some(k) { p.roots[i].lock = k }
+    }
+}
+
+/// The middles of locks, to be found by their place. Locks of about one width stand in one grid, whose
+/// squares are as wide as such a lock reaches.
+priv struct Seats {
+    at: Vec<contact.V> = []
+    out: Vec<contact.V> = []
+    wide: Vec<f64> = []
+    /// The ways over the skin from each seat to the triangles around it, and where they begin in the list.
+    ways: Vec<Way> = []
+    first: Vec<u32> = []
+    /// The seat that came last into each square, and for each seat the one that came there before it.
+    last: Vec<u32>
+    before: Vec<u32> = []
+    widest: f64
+    /// How many seats each grid has. The next one has squares half as wide.
+    grids: Vec<u64>
+}
+
+priv fn Seats.new(most: u64, widest: f64) -> Seats {
+    let size = 64u64
+    while size < most { size *= 2 }
+    Seats { last: Vec.filled(size, NONE), widest, grids: Vec.filled(24, 0u64) }
+}
+
+/// The square with these numbers in grid `g`. Two of them may share a place, which only costs time.
+@inline priv fn Seats.square(s: Seats, g: u64, x: f64, y: f64, z: f64) -> u64 {
+    let k = count(x).wrapping_mul(73856093u64) ^ count(y).wrapping_mul(19349663u64) ^ count(z).wrapping_mul(83492791u64) ^ g.wrapping_mul(2654435761u64)
+    (k ^ (k >> 17u64)) & (s.last.len() - 1)
+}
+
+priv fn Seats.push(mut s: Seats, at: contact.V, out: contact.V, wide: f64) {
+    let (g, cell) = (0u64, APART * s.widest)
+    while g + 1 < s.grids.len() && 0.5 * cell >= APART * wide { cell *= 0.5; g += 1 }
+    let k = s.square(g, std.f64.floor(at.x / cell), std.f64.floor(at.y / cell), std.f64.floor(at.z / cell))
+    s.before.push(s.last[k])
+    s.last[k] = s.at.len().to_u32()
+    s.grids[g] += 1
+    s.at.push(at); s.out.push(out); s.wide.push(wide); s.first.push(s.ways.len().to_u32())
+}
+
+/// Is it over the skin about as far as straight on from seat `k` to a place `at` on triangle `face`?
+priv fn Seats.joins(s: Seats, k: u64, at: contact.V, face: u32) -> bool {
+    for i in s.first[k].to_u64()..if k + 1 < s.first.len() { s.first[k + 1].to_u64() } else { s.ways.len() } {
+        let w = s.ways[i]
+        if w.face == face { return w.far.to_f64() + at.sub(w.at).long() <= ROUND * at.sub(s.at[k]).long() }
+    }
+    false
+}
+
+/// The lock that a hair at `at` on triangle `face` belongs to: the nearest on the same part of the skin, for
+/// its width.
+priv fn Seats.nearest(s: Seats, at: contact.V, out: contact.V, face: u32) -> Option<u32> {
+    let best: Option<u32> = .None
+    let least = APART
+    let cell = 2.0 * APART * s.widest
+    for g in 0..s.grids.len() {
+        cell *= 0.5
+        if s.grids[g] == 0 { continue }
+        let (x, y, z) = (std.f64.floor(at.x / cell), std.f64.floor(at.y / cell), std.f64.floor(at.z / cell))
+        for i in 0u64..27 {
+            let k = s.last[s.square(g, x + (i % 3).to_f64() - 1.0, y + (i / 3 % 3).to_f64() - 1.0, z + (i / 9).to_f64() - 1.0)]
+            while k != NONE {
+                let q = k.to_u64()
+                let far = s.at[q].sub(at).long() / s.wide[q]
+                if far < least && s.out[q].dot(out) > 0.3 && s.joins(q, at, face) { least = far; best = .Some(k) }
+                k = s.before[q]
+            }
+        }
+    }
+    best
+}

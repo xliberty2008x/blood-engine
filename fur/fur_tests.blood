@@ -1,0 +1,306 @@
+namespace fur
+
+/// Hairs that do not differ.
+const EVEN: Layer = Layer { spread: Spread { length: 0.0, thick: 0.0, turn: 0.0, lift: 0.0 } }
+
+struct Body { points: Vec<f32> = [], normals: Vec<f32> = [], faces: Vec<u32> = [] }
+
+/// A level square, `size` metres wide, with `n` cells a side. Its corner is at 0.
+fn plate(size: f64, n: u64) -> Body {
+    let b = Body {}
+    for j in 0..=n { for i in 0..=n {
+        for x in [size * i.to_f64() / n.to_f64(), 0.0, size * j.to_f64() / n.to_f64()] { b.points.push(x.to_f32()) }
+        for x in [0.0f32, 1.0, 0.0] { b.normals.push(x) }
+    } }
+    let w = (n + 1).to_u32()
+    for j in 0u32..n.to_u32() { for i in 0u32..n.to_u32() {
+        let k = j * w + i
+        for q in [k, k + w, k + 1, k + 1, k + w, k + w + 1] { b.faces.push(q) }
+    } }
+    b
+}
+fn ball(radius: f64) -> Body {
+    let b = Body {}
+    let (rows, cols) = (48u32, 96u32)
+    for j in 0u32..=rows { for i in 0u32..=cols {
+        let (down, round) = (std.f64.PI * j.to_f64() / rows.to_f64(), 2.0 * std.f64.PI * i.to_f64() / cols.to_f64())
+        for x in [std.f64.sin(down) * std.f64.sin(round), std.f64.cos(down), std.f64.sin(down) * std.f64.cos(round)] { b.normals.push(x.to_f32()); b.points.push((radius * x).to_f32()) }
+    } }
+    for j in 0u32..rows { for i in 0u32..cols {
+        let k = j * (cols + 1) + i
+        for q in [k, k + cols + 1, k + 1, k + 1, k + cols + 1, k + cols + 2] { b.faces.push(q) }
+    } }
+    b
+}
+priv fn at_knot(x: [f32], knots: u64, hair: u64, j: u64) -> contact.V { let k = 4 * (knots * hair + j); contact.vec(x[k].to_f64(), x[k + 1].to_f64(), x[k + 2].to_f64()) }
+fn measure(x: [f32], knots: u64, hair: u64) -> f64 {
+    let sum = 0.0f64
+    for j in 1..knots { sum += at_knot(x, knots, hair, j).sub(at_knot(x, knots, hair, j - 1)).long() }
+    sum
+}
+
+test "fur: as many hairs grow as the skin is wide and dense, each about as long as asked" {
+    let b = plate(0.1, 7)
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { length: 0.006 })?
+    assert p.count() >= 9999 && p.count() <= 10001
+    let x = p.strands(b.points, b.normals, 0, p.count())?
+    let (sum, quarter) = (0.0f64, 0u64)
+    for i in 0..p.count() {
+        sum += measure(x, p.knots, i)
+        let at = at_knot(x, p.knots, i, 0)
+        if at.x < 0.05 && at.z < 0.05 { quarter += 1 }
+    }
+    assert std.f64.abs(sum / p.count().to_f64() - 0.006) < 0.0001
+    assert quarter > 2350 && quarter < 2650
+    // From bare on the one side to dense on the other: as many again, and two thirds of the way over.
+    let skin = Skin {}
+    for i in 0..b.points.len() / 3 { skin.density.push(b.points[3 * i] / 0.1 * 2000000.0) }
+    let p = Pelt.grow(b.points, b.normals, b.faces, skin, Coat {})?
+    assert p.count() >= 9999 && p.count() <= 10001
+    let x = p.strands(b.points, b.normals, 0, p.count())?
+    let sum = 0.0f64
+    for i in 0..p.count() { sum += at_knot(x, p.knots, i, 0).x }
+    assert std.f64.abs(sum / p.count().to_f64() - 0.2 / 3.0) < 0.001
+    // A quarter of them, four times as thick.
+    let few = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { layers: [Layer { thick: 0.0001, ..EVEN }], part: 0.25 })?
+    assert few.count() >= 2499 && few.count() <= 2501
+    assert std.f32.abs(few.strands(b.points, b.normals, 5, 6)?[3] - 0.0002) < 0.0000001
+}
+
+test "fur: a hair looks the way it was told and leans as far" {
+    let b = plate(0.1, 3)
+    for (lift, lie) in [(0.0f64, contact.vec(0.0, 0.0, -1.0)), (0.3, contact.vec(2.0, 0.0, 0.0)), (0.7, contact.vec(-1.0, 5.0, 1.0)), (1.0, contact.vec(0.0, 0.0, 1.0))] {
+        let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { length: 0.01, density: 10000.0, lift, lie, layers: [EVEN] })?
+        assert p.count() > 90
+        let x = p.strands(b.points, b.normals, 0, p.count())?
+        let way = contact.vec(lie.x, 0.0, lie.z).unit()
+        for i in 0..p.count() {
+            let d = at_knot(x, p.knots, i, p.knots - 1).sub(at_knot(x, p.knots, i, 0))
+            assert d.long() > 0.0095 && d.long() < 0.01001
+            // A lying hair is as high as it is thick.
+            assert std.f64.abs(d.y / d.long() - lift) < 0.025
+            if lift < 0.99 { assert contact.vec(d.x, 0.0, d.z).unit().dot(way) > 0.9999 }
+        }
+    }
+    // The skin's own numbers win: here each side of it looks another way.
+    let skin = Skin {}
+    for i in 0..b.points.len() / 3 { for x in [0.0f32, 0.0, if b.points[3 * i] < 0.05 { 1.0 } else { -1.0 }] { skin.lie.push(x) } }
+    let p = Pelt.grow(b.points, b.normals, b.faces, skin, Coat { density: 10000.0, lie: contact.vec(1.0, 0.0, 0.0), layers: [EVEN] })?
+    let x = p.strands(b.points, b.normals, 0, p.count())?
+    for i in 0..p.count() {
+        let (at, tip) = (at_knot(x, p.knots, i, 0), at_knot(x, p.knots, i, p.knots - 1))
+        if at.x < 0.033 { assert tip.z > at.z + 0.005 }
+        if at.x > 0.067 { assert tip.z < at.z - 0.005 }
+    }
+}
+
+/// `v` turned by 0.7 radians about Z.
+priv fn turned(v: contact.V) -> contact.V {
+    let (c, s) = (std.f64.cos(0.7), std.f64.sin(0.7))
+    contact.vec(c * v.x - s * v.y, s * v.x + c * v.y, v.z)
+}
+
+test "fur: the same hairs go along with a skin that turns, moves and stretches" {
+    let b = ball(0.05)
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { length: 0.012, density: 200000.0, lie: contact.vec(0.0, -1.0, 0.0), flow: 0.4, curl: 0.0008, waves: 2.0, lock: 0.008, gather: 0.6 })?
+    let was = p.strands(b.points, b.normals, 0, p.count())?
+    let (points, normals): (Vec<f32>, Vec<f32>) = ([], [])
+    for i in 0..b.points.len() / 3 {
+        let (q, n) = (turned(spot(b.points, i)).add(contact.vec(1.0, 2.0, 3.0)), turned(spot(b.normals, i)))
+        for x in [q.x, q.y, q.z] { points.push(x.to_f32()) }
+        for x in [n.x, n.y, n.z] { normals.push(x.to_f32()) }
+    }
+    let now = p.strands(points, normals, 0, p.count())?
+    for i in 0..p.count() * p.knots {
+        assert turned(at_knot(was, 1, i, 0)).add(contact.vec(1.0, 2.0, 3.0)).sub(at_knot(now, 1, i, 0)).long() < 0.000006
+        assert was[4 * i + 3] == now[4 * i + 3]
+    }
+    // In parts it is the same, and once more it is the same to the last bit.
+    let (head, tail) = (p.strands(b.points, b.normals, 0, 100)?, p.strands(b.points, b.normals, 100, p.count())?)
+    for i in 0..was.len() { assert was[i] == (if i < head.len() { head[i] } else { tail[i - head.len()] }) }
+    // A skin that stretches keeps the hairs on their places and as long as they were.
+    for i in 0..points.len() / 3 { points[3 * i] = b.points[3 * i] * 1.5; points[3 * i + 1] = b.points[3 * i + 1]; points[3 * i + 2] = b.points[3 * i + 2] }
+    let wide = p.strands(points, b.normals, 0, p.count())?
+    for i in 0..p.count() {
+        assert std.f64.abs(at_knot(wide, p.knots, i, 0).x - 1.5 * at_knot(was, p.knots, i, 0).x) < 0.000001
+        assert wide[4 * p.knots * i + 3] == was[4 * p.knots * i + 3]
+    }
+}
+
+test "fur: a wavy hair is as long as a straight one and swings as wide as asked" {
+    let b = plate(0.1, 2)
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { length: 0.03, density: 10000.0, lift: 1.0, layers: [EVEN], curl: 0.001, waves: 3.0 })?
+    assert p.knots == 16
+    let x = p.strands(b.points, b.normals, 0, p.count())?
+    for i in 0..p.count() {
+        // Five straight pieces for a wave cut its corners.
+        assert std.f64.abs(measure(x, p.knots, i) - 0.03) < 0.0022
+        let root = at_knot(x, p.knots, i, 0)
+        for j in 6..p.knots {
+            let q = at_knot(x, p.knots, i, j).sub(root)
+            assert std.f64.abs(std.f64.sqrt(q.x * q.x + q.z * q.z) - 0.001) < 0.00001
+        }
+    }
+}
+
+test "fur: the tips of a lock come together, as far as asked" {
+    let b = plate(0.1, 4)
+    let spread: Vec<f64> = []
+    for gather in [0.0f64, 0.5, 1.0] {
+        let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { length: 0.02, layers: [EVEN], lie: contact.vec(1.0, 0.0, 0.0), lock: 0.01, gather })?
+        let x = p.strands(b.points, b.normals, 0, p.count())?
+        // How far the tips of hairs that are neighbours in a lock are from each other.
+        let (sum, n) = (0.0f64, 0u64)
+        let last: Map<u32, u64> = Map.new()
+        for i in 0..p.count() {
+            let k = p.roots[i].lock
+            if gather == 0.0 { assert k == NONE; k = 0 } else { assert k != NONE }
+            if last.get_cloned(k) is .Some(before) { sum += at_knot(x, p.knots, i, p.knots - 1).sub(at_knot(x, p.knots, before, p.knots - 1)).long(); n += 1 }
+            last.insert(k, i)
+        }
+        spread.push(sum / n.to_f64())
+        if gather > 0.0 {
+            // About one lock on each square of its own size.
+            assert p.locks.len() > 90 && p.locks.len() < 220
+        }
+    }
+    assert spread[1] > 0.0015 && spread[1] < 0.004
+    assert spread[2] < 0.0000001
+}
+
+test "fur: a short hair joins a narrow lock, so its tip never goes far aside" {
+    let b = plate(0.2, 8)
+    // Two millimetres on the one side, twenty on the other.
+    let skin = Skin {}
+    for i in 0..b.points.len() / 3 { skin.length.push(0.002 + 0.018 * b.points[3 * i] / 0.2) }
+    let p = Pelt.grow(b.points, b.normals, b.faces, skin, Coat { density: 1500000.0, lift: 1.0, layers: [EVEN], lock: 0.01, gather: 1.0 })?
+    let x = p.strands(b.points, b.normals, 0, p.count())?
+    let (short, long) = (0u64, 0u64)
+    for l in p.locks {
+        let k = p.faces[3 * l.middle.face.to_u64()].to_u64()
+        if b.points[3 * k] < 0.05 { short += 1 }
+        if b.points[3 * k] >= 0.15 { long += 1 }
+    }
+    // A lock is 0.8 of 2 to 6 millimetres wide there, and here all of the 10 that are asked for.
+    assert short > 6 * long && long > 90 && long < 220
+    let most = 0.0f64
+    for i in 0..p.count() {
+        assert p.roots[i].lock != NONE
+        let d = at_knot(x, p.knots, i, p.knots - 1).sub(at_knot(x, p.knots, i, 0))
+        most = std.f64.max(most, std.f64.sqrt(d.x * d.x + d.z * d.z) / p.roots[i].long.to_f64())
+    }
+    assert most > 0.4 && most < 0.68
+}
+
+test "fur: some locks gather more than others, and all together as much as asked" {
+    let b = plate(0.3, 4)
+    for gather in [0.3f64, 0.7] {
+        let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { length: 0.02, density: 400000.0, lock: 0.008, gather })?
+        let (sum, least, most) = (0.0f64, 1.0f64, 0.0f64)
+        for l in p.locks { let g = l.gather.to_f64(); sum += g; least = std.f64.min(least, g); most = std.f64.max(most, g) }
+        assert std.f64.abs(sum / p.locks.len().to_f64() - gather) < 0.02
+        assert least > gather - 0.241 && least < gather - 0.2 && most > gather + 0.2 && most < gather + 0.241
+    }
+}
+
+test "fur: all around a ball the hairs stand out and none grows in" {
+    let b = ball(0.05)
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { length: 0.006, density: 300000.0, lift: 0.6, flow: 0.5, lock: 0.004, gather: 0.7 })?
+    assert std.f64.abs(p.count().to_f64() - 300000.0 * 4.0 * std.f64.PI * 0.0025) < 40.0
+    let x = p.strands(b.points, b.normals, 0, p.count())?
+    let high = 0.0f64
+    for i in 0..p.count() {
+        // The flat faces of the ball are up to 0.054 mm inside it.
+        for j in 0..p.knots { assert at_knot(x, p.knots, i, j).long() > 0.049945 }
+        high += at_knot(x, p.knots, i, p.knots - 1).long() - 0.05
+    }
+    assert high / p.count().to_f64() > 0.0025
+}
+
+test "fur: a hair becomes a body with three sides that looks outward" {
+    let b = plate(0.05, 2)
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { density: 40000.0, layers: [Layer { thick: 0.0002, ..EVEN }], curl: 0.0005, waves: 2.0 })?
+    let x = p.strands(b.points, b.normals, 0, p.count())?
+    let t = tubes(x, p.knots)
+    assert t.points.len() == 9 * p.count() * p.knots && t.uvs.len() == 6 * p.count() * p.knots
+    assert t.faces.len() == 18 * p.count() * (p.knots - 1)
+    for f in 0..t.faces.len() / 3 {
+        let q: [u64; 3] = [t.faces[3 * f].to_u64(), t.faces[3 * f + 1].to_u64(), t.faces[3 * f + 2].to_u64()]
+        let (a, c, d) = (spot(t.points, q[0]), spot(t.points, q[1]), spot(t.points, q[2]))
+        let out = spot(t.normals, q[0]).add(spot(t.normals, q[1])).add(spot(t.normals, q[2]))
+        assert c.sub(a).cross(d.sub(a)).unit().dot(out.unit()) > 0.7
+        // Two corners at the same place along the hair, and two on the same line along it.
+        let (u, v) = ([t.uvs[2 * q[0]], t.uvs[2 * q[1]], t.uvs[2 * q[2]]], [t.uvs[2 * q[0] + 1], t.uvs[2 * q[1] + 1], t.uvs[2 * q[2] + 1]])
+        assert (u[0] == u[1] || u[1] == u[2] || u[0] == u[2]) && (v[0] == v[1] || v[1] == v[2] || v[0] == v[2])
+    }
+    // As thick as asked at the root and a twentieth of that at the tip.
+    for (j, wide) in [(0u64, 0.0001f64), (p.knots - 1, 0.000005)] {
+        let ring = 3 * j
+        let middle = spot(t.points, ring).add(spot(t.points, ring + 1)).add(spot(t.points, ring + 2)).mul(1.0 / 3.0)
+        for k in 0u64..3 { assert std.f64.abs(spot(t.points, ring + k).sub(middle).long() - wide) < 0.0000002 }
+    }
+}
+
+test "fur: each kind of hair gets its share" {
+    let b = plate(0.1, 4)
+    let layers: Vec<Layer> = [Layer { share: 3.0, length: 0.5, thick: 0.00005, ..EVEN }, Layer { thick: 0.0001, ..EVEN }]
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { length: 0.02, layers })?
+    let short = 0u64
+    for r in p.roots { if r.long < 0.015 { short += 1; assert std.f32.abs(r.thick - 0.00005) < 1.0e-9 } else { assert std.f32.abs(r.thick - 0.0001) < 1.0e-9 } }
+    assert std.f64.abs(short.to_f64() / p.count().to_f64() - 0.75) < 0.02
+}
+
+/// The code and the place of the fault, on a square with four points.
+priv fn named(skin: Skin, coat: Coat) -> str {
+    let b = plate(0.1, 1)
+    try { let _ = Pelt.grow(b.points, b.normals, b.faces, skin, coat)?; "" } catch { Problem { code, at, .. } => "$code $at" }
+}
+
+test "fur: what cannot grow is named" {
+    assert named(Skin {}, Coat { length: -1.0 }) == "positive length"
+    assert named(Skin {}, Coat { lift: 1.5 }) == "range lift"
+    assert named(Skin {}, Coat { part: 0.0 }) == "positive part"
+    assert named(Skin {}, Coat { density: 1.0e12 }) == "too_dense density"
+    assert named(Skin {}, Coat { layers: [Layer { share: 0.0 }] }) == "positive layers[0].share"
+    assert named(Skin { length: [1.0f32] }, Coat {}) == "count skin.length"
+    assert named(Skin { lift: [0.5f32, 0.5, 0.5, 2.0] }, Coat {}) == "range skin.lift"
+    let b = plate(0.1, 1)
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, Coat { density: 1000.0 })?
+    let code = try { let _ = p.strands([0.0f32], [0.0f32], 0, 1)?; "" } catch { Problem { code, .. } => code }
+    assert code == "count"
+}
+
+test "fur: hairs differ by as much as asked, and neighbours turn aside together" {
+    let b = plate(0.2, 4)
+    let far = Layer { spread: Spread { length: 0.2, thick: 0.1, turn: 0.3, lift: 0.0 } }
+    let coat = Coat { length: 0.01, density: 250000.0, lie: contact.vec(1.0, 0.0, 0.0), layers: [far] }
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, coat)?
+    let x = p.strands(b.points, b.normals, 0, p.count())?
+    let (sum, squares, turns) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..p.count() {
+        let long = p.roots[i].long.to_f64()
+        let d = at_knot(x, p.knots, i, p.knots - 1).sub(at_knot(x, p.knots, i, 0))
+        sum += long; squares += long * long
+        turns += std.f64.atan2(d.z, d.x) * std.f64.atan2(d.z, d.x)
+    }
+    let n = p.count().to_f64()
+    let mean = sum / n
+    assert std.f64.abs(mean - 0.01) < 0.0001 && std.f64.abs(std.f64.sqrt(squares / n - mean * mean) - 0.002) < 0.0001
+    assert std.f64.abs(std.f64.sqrt(turns / n) - 0.3) < 0.015
+    // Two hairs a millimetre apart look the same way, and two that are a hand apart do not.
+    let coat = Coat { length: 0.01, density: 250000.0, lie: contact.vec(1.0, 0.0, 0.0), flow: 1.0, over: 0.04, layers: [EVEN] }
+    let p = Pelt.grow(b.points, b.normals, b.faces, Skin {}, coat)?
+    let x = p.strands(b.points, b.normals, 0, p.count())?
+    let (close, away, pairs) = (0.0f64, 0.0f64, (0u64, 0u64))
+    for i in 0u64..300 {
+        for j in 0..p.count() {
+            let apart = at_knot(x, p.knots, j, 0).sub(at_knot(x, p.knots, i, 0)).long()
+            if i == j || (apart > 0.002 && apart < 0.1) { continue }
+            let (d, e) = (at_knot(x, p.knots, i, p.knots - 1).sub(at_knot(x, p.knots, i, 0)), at_knot(x, p.knots, j, p.knots - 1).sub(at_knot(x, p.knots, j, 0)))
+            let turn = std.f64.abs(std.f64.atan2(d.z, d.x) - std.f64.atan2(e.z, e.x))
+            if apart < 0.1 { close += turn; pairs.0 += 1 } else { away += turn; pairs.1 += 1 }
+        }
+    }
+    assert pairs.0 > 100 && pairs.1 > 100
+    assert close / pairs.0.to_f64() < 0.05 && away / pairs.1.to_f64() > 0.25
+}
