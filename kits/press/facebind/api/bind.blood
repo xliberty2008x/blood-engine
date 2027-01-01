@@ -35,6 +35,7 @@ pub struct Profile {
 pub struct Binding {
     profile:Profile
     indices:Vec<u32>
+    rest:Vec<Basis>
 }
 
 pub struct Layer {
@@ -100,16 +101,93 @@ priv fn corners(p:Profile,part:meshframe.Part) -> Vec<u32> fails {Problem} {
     ids
 }
 
-/// Зафіксувати вибрані трійки. Імена та порядок решти частин не зберігаються.
+// За формою трикутника будуємо праву трійку. Перше ребро дає
+// дотичну, порядок вершин задає нормаль. Довжини не переносяться.
+struct Basis { u:[f64;3],v:[f64;3],n:[f64;3] }
+
+pub struct Rotation { m:[f64;9] }
+
+priv fn perpendicular(a:[f64;3],b:[f64;3]) -> [f64;3] {
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+
+priv fn normalized(v:[f64;3],at:u64) -> [f64;3] fails {Problem} {
+    let r=std.f64.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2])
+    if r==0.0 || !std.f64.is_finite(r) { fail issue("basis",at,"для повороту потрібна невироджена грань") }
+    [v[0]/r,v[1]/r,v[2]/r]
+}
+
+priv fn basis(x:[f32],ids:[u32],i:u64) -> Basis fails {Problem} {
+    let a=ids[3*i].to_u64()*3
+    let b=ids[3*i+1].to_u64()*3
+    let c=ids[3*i+2].to_u64()*3
+    let ab=[0.0f64;3]
+    let ac=[0.0f64;3]
+    for k in 0u64..3 {
+        ab[k]=x[b+k].to_f64()-x[a+k].to_f64()
+        ac[k]=x[c+k].to_f64()-x[a+k].to_f64()
+    }
+    let u=normalized(ab,i)?
+    let n=normalized(perpendicular(ab,ac),i)?
+    Basis{u,v:perpendicular(n,u),n}
+}
+
+// M = B(поза) · B(прив’язка)ᵀ. За незмінного базису потрібна
+// точна одинична матриця навіть для майже паралельних орієнтирів.
+priv fn between(a:Basis,b:Basis) -> Rotation {
+    if a.u==b.u && a.n==b.n { return Rotation{m:[1.0,0.0,0.0, 0.0,1.0,0.0, 0.0,0.0,1.0]} }
+    let m=[0.0f64;9]
+    for i in 0u64..3 {
+        for j in 0u64..3 { m[3*i+j]=b.u[i]*a.u[j]+b.v[i]*a.v[j]+b.n[i]*a.n[j] }
+    }
+    Rotation{m}
+}
+
+/// Номер задає рядок faces, а не індекс у повному переліку трикутників.
+pub fn rotation(b:Binding,parts:[meshframe.Part],row:u64) -> Rotation fails {Problem} {
+    if row>=b.rest.len() { fail issue("row",row,"обери наявну прив’язку") }
+    let slot=checked(b,parts)?
+    between(b.rest[row],basis(parts[slot].positions,b.indices,row)?)
+}
+
+/// Перенести вектор із вихідної пози до поточної без масштабу та зсуву.
+pub fn rotate(r:Rotation,v:[f64;3]) -> [f64;3] {
+    let q=[0.0f64;3]
+    for i in 0u64..3 { q[i]=r.m[3*i]*v[0]+r.m[3*i+1]*v[1]+r.m[3*i+2]*v[2] }
+    q
+}
+
+pub fn inverse(r:Rotation) -> Rotation {
+    let m=r.m
+    Rotation{m:[m[0],m[3],m[6],m[1],m[4],m[7],m[2],m[5],m[8]]}
+}
+
+priv fn append_rotated(mut data:Vec<f32>,r:Rotation,v:[f32]) {
+    let q=rotate(r,[v[0].to_f64(),v[1].to_f64(),v[2].to_f64()])
+    for x in q { data.push(x.to_f32()) }
+}
+
+priv fn checked(b:Binding,parts:[meshframe.Part]) -> u64 fails {Problem} {
+    let slot=source(b.profile,parts)?
+    if corners(b.profile,parts[slot])?!=b.indices {
+        fail issue("topology",slot,"змінилися вершини обраної грані")
+    }
+    slot
+}
+
+/// Зафіксувати трійки та їхні базиси. Імена та порядок решти частин не зберігаються.
 pub fn bind(p:Profile,parts:[meshframe.Part]) -> Binding fails {Problem} {
     shapes(p)?
     let at=source(p,parts)?
-    Binding { profile:p.clone(),indices:corners(p,parts[at])? }
+    let ids=corners(p,parts[at])?
+    let rest=Vec.with_capacity(p.faces.len())
+    for i in 0u64..p.faces.len() { rest.push(basis(parts[at].positions,ids,i)?) }
+    Binding { profile:p.clone(),indices:ids,rest }
 }
 
-priv fn append_section(mut data:Vec<f32>,s:Section) {
+priv fn append_section(mut data:Vec<f32>,s:Section,r:Rotation) {
     data.push(s.half_width)
-    for v in s.normal { data.push(v) }
+    append_rotated(mut data,r,s.normal)
     for v in s.color { data.push(v) }
 }
 
@@ -117,10 +195,9 @@ priv fn append_section(mut data:Vec<f32>,s:Section) {
 /// змінила б значення ваг, тому вимагає нової явної прив'язки.
 pub fn place(b:Binding,parts:[meshframe.Part]) -> Layer fails {Problem} {
     let p=b.profile
-    let slot=source(p,parts)?
+    let slot=checked(b,parts)?
     let mesh=parts[slot]
-    let ids=corners(p,mesh)?
-    if ids!=b.indices { fail issue("topology",slot,"змінилися вершини обраної грані") }
+    let ids=b.indices
     let field=Vec.with_capacity(mesh.positions.len()*2)
     for i in 0u64..mesh.positions.len()/3 {
         for j in 0u64..3 { field.push(mesh.positions[3*i+j]) }
@@ -139,22 +216,23 @@ pub fn place(b:Binding,parts:[meshframe.Part]) -> Layer fails {Problem} {
     for i in 0u64..n {
         response[8*i+7]=1.0
         ends.push(((i+1)*p.links.len()).to_u32())
-        for v in p.axis { frames.push(v) }
-        for v in p.fallback { frames.push(v) }
+        let r=between(b.rest[i],basis(mesh.positions,ids,i)?)
+        append_rotated(mut frames,r,p.axis)
+        append_rotated(mut frames,r,p.fallback)
         frames.push(p.roll)
-        append_section(mut look,p.start)
+        append_section(mut look,p.start,r)
         for item in p.links {
             // Межа косинуса 1 у filament означає точний напрямок нормалі
             // після інтерполяції у f64. Не звужуємо її перед нормуванням.
             let fixed=item.direction.len()==0
             if fixed {
-                for v in item.tip.normal { links.push(v) }
+                append_rotated(mut links,r,item.tip.normal)
             } else {
-                for v in item.direction { links.push(v) }
+                append_rotated(mut links,r,item.direction)
             }
             let cosine=if fixed {1.0f32} else {0.0f32}
             for v in [0.0f32,item.length,cosine,0.0] { links.push(v) }
-            append_section(mut look,item.tip)
+            append_section(mut look,item.tip,r)
         }
     }
     let q=try { bristle.grow(field,ids,weights,response,ends,links,[],[],frames,look)? }

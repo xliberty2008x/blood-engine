@@ -148,3 +148,66 @@ test "рядки прив’язки використовують ваги у в
     p.weights[8]=std.f32.from_bits(0x7fc00000u32)
     assert rejected(p,a,a,"anchors")
 }
+
+priv fn turn_test(v:[f32],c:f32,s:f32) -> Vec<f32> {
+    let dst:Vec<f32>=[]
+    for i in 0u64..v.len()/3 {
+        let x=v[3*i]
+        let y=v[3*i+1]
+        let z=v[3*i+2]
+        dst.append_copy([c*x+s*z,y,c*z-s*x])
+    }
+    dst
+}
+
+priv fn expect_turn(a:[f32],b:[f32],c:f32,s:f32) {
+    assert a.len()==b.len()
+    let dst=turn_test(a,c,s)
+    for i in 0u64..a.len() { assert std.f32.abs(dst[i]-b[i])<0.000002 }
+}
+
+test "поворот на 20, 90 і 180 градусів переносить напрям, ширину, запасний орієнтир та нормалі" {
+    let a=sheet("plate",0.0)
+    for kind in 0u64..3u64 {
+        let p=sample()
+        p.roll=0.17
+        if kind==1 { p.links[0].direction=[0.6,0.8,0.0] }
+        if kind==2 { p.axis=[0.0,1.0,0.0] }
+        let b=bind(p,[a.clone()])?
+        let ref=place(b,[a.clone()])?
+        for trig in [[0.93969262f32,0.34202014],[0.0,1.0],[-1.0,0.0]] {
+            let c=trig[0]
+            let s=trig[1]
+            let plate=a.clone()
+            plate.positions=turn_test(a.positions,c,s)
+            plate.normals=turn_test(a.normals,c,s)
+            let q=place(b,[plate])?
+            expect_turn(ref.lines,q.lines,c,s)
+            expect_turn(ref.part.positions,q.part.positions,c,s)
+            expect_turn(ref.part.normals,q.part.normals,c,s)
+            assert q.part.colors==ref.part.colors && q.part.indices==ref.part.indices
+        }
+    }
+}
+
+test "кожна грань має власний поворот, вироджена поза та відсутній рядок відхиляються" {
+    let p=sample()
+    p.faces=[0,1]
+    let a=[sheet("plate",0.0)]
+    let b=bind(p,a)?
+    let dst=a.clone()
+    dst[0].positions[10]=2.0
+    let x=[1.0f64,0.0,0.0]
+    let first=rotation(b,dst,0)?
+    let second=rotation(b,dst,1)?
+    assert rotate(first,x)==x
+    let y=rotate(second,x)
+    assert y[1]>0.70 && y[1]<0.71
+    let back=rotate(inverse(second),y)
+    for i in 0u64..3 { assert std.f64.abs(back[i]-x[i])<1.0e-12 }
+    try { let _=rotation(b,dst,2)?; assert false } catch { e => assert e.code=="row" }
+    dst[0].positions[10]=0.0
+    dst[0].positions[9]=0.0
+    assert rejected(p,a,dst,"basis")
+    assert rejected(p,dst,a,"basis")
+}
