@@ -7,23 +7,6 @@ if [[ $# != 1 ]]; then
 fi
 here="$(cd "$(dirname "$0")" && pwd -P)"
 repo="$(cd "$here/../.." && pwd -P)"
-work="${BLOOD_ENGINE_WORK:-$repo/.work}"
-compiler="${BLOOD_BIN:-}"
-if [[ -z "$compiler" ]]; then
-    for candidate in "$work"/bloodshot/.toolchain/blood-0.0.23-*/bin/blood blood-0.0.23 blood; do
-        if command -v "$candidate" >/dev/null 2>&1; then compiler="$candidate"; break; fi
-    done
-fi
-if [[ -z "$compiler" ]] || ! compiler="$(command -v "$compiler")"; then
-    echo 'portrait.compiler: prepare scripts/setup.sh or set BLOOD_BIN to Blood 0.0.23.' >&2
-    exit 2
-fi
-compiler="$(cd "$(dirname "$compiler")" && pwd -P)/$(basename "$compiler")"
-if [[ "$("$compiler" --version)" != "blood 0.0.23 "* ]]; then
-    echo 'portrait.version: set BLOOD_BIN to the pinned Blood 0.0.23 executable.' >&2
-    exit 2
-fi
-
 mkdir -p "$1"
 out="$(cd "$1" && pwd -P)"
 tmp="$(mktemp -d "$out/.compile.XXXXXXXX")"
@@ -31,6 +14,25 @@ trap 'rm -r -- "$tmp"' EXIT
 export BLOOD_OFFLINE=1
 export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-$tmp/cache}"
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$tmp/modules}"
+# Resolve the pinned compiler and its matching store exactly as the engine
+# does. The resolver changes directory, so resolve input and output first.
+# shellcheck source=../../scripts/env.sh
+source "$repo/scripts/env.sh"
+if [[ -f "$ROOT/scripts/resolve-blood.sh" ]]; then
+    engine_toolchain
+    compiler="$BLOOD"
+else
+    # A standalone release is sufficient for the offline fixture. No checkout
+    # of Bloodshot is required when the caller supplies the tools directly.
+    compiler="${BLOOD_BIN:-blood}"
+fi
+if ! compiler="$(command -v "$compiler")"; then
+    echo 'portrait.compiler: run scripts/setup.sh or specify BLOOD_BIN with its std-store.' >&2
+    exit 2
+fi
+compiler="$(cd "$(dirname "$compiler")" && pwd -P)/$(basename "$compiler")"
+"$compiler" --version
+
 mkdir "$tmp/src"
 cp "$here"/core/*.blood "$tmp/src/"
 
