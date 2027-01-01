@@ -40,6 +40,9 @@ fn Hide.share(h: Hide, w: World, c: CameraDoc, high: u64) -> f64 {
 /// Hairs of a whole scene at most. One takes about three kilobytes while a frame is drawn.
 const HAIRS: u64 = 3000000
 
+/// A white coat in the shade is about as light as it gets after so many bounces.
+const ENOUGH: u64 = 16
+
 /// The numbers of a material as the package `fur` takes them. `share` of the hairs grow, each as much
 /// thicker.
 priv fn FurDoc.coat(f: FurDoc, share: f64) -> fur.Coat {
@@ -117,6 +120,7 @@ pub fn World.grow(mut w: World, d: SceneDoc, share: f64, mut r: Report) {
         let look = bloodshot.Material3D { fiber: true, roughness: f.roughness.to_f32() }
         w.hides.push(Hide { part: i, thick: pelt.thick(), pelt, root, tip, look, min_px: f.min_px, most: STOUT * f.length_mm * 0.001 })
     }
+    if w.hides.len() > 0 && d.render.bounces is .Some(n) && n < ENOUGH { r.warn("few_bounces", "render.bounces", "after $n bounces light has not come through a pale coat yet, and it looks dark in the shade; leave bounces out") }
 }
 
 /// Whether the part is only curves for hair to grow along, with no surface of its own.

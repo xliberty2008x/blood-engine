@@ -57,6 +57,11 @@ priv fn Packet.primitive(mut f: Packet, m: Surface, id: u64, wide: bool) -> str 
         let uv = f.array(m.uvs,2,"VEC2","",34962)
         attrs = "$attrs,\"TEXCOORD_0\":$uv"
     }
+    for c in m.hair.columns() {
+        if c.1.len() == 0 { continue }
+        let id = f.array(c.1,c.2,if c.2 == 1 {"SCALAR"} else {"VEC3"},"",34962)
+        attrs = "$attrs,\"${c.0}\":$id"
+    }
     start = f.bin.len()
     for i in 0u64..n {
         for j in 0u64..4u64 {

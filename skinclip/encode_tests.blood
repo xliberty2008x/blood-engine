@@ -139,3 +139,24 @@ test "reject invalid indices, attributes, repeated joints and bad weights" {
     m.roughness = std.f64.sqrt(-1.0)
     assert why(hinge(),m,turn()) == "material"
 }
+
+test "hair of each vertex goes into the file under its own name, and only what is given" {
+    let s = triangle()
+    s.hair = Hair { length:[0.01,0.0,0.02], density:[1000.0,1000.0,1000.0], lie:[0.0,-1.0,0.0, 0.0,-1.0,0.0, 0.0,0.0,1.0] }
+    let b = try { encode("node","mesh",hinge(),[s],turn())? } catch { _ => { assert false; return } }
+    let text = try { std.text.from_utf8_slice(b[20..20+word(b,12)])? } catch { _ => { assert false; return } }
+    for name in ["_HAIR_LENGTH","_HAIR_DENSITY","_HAIR_LIE"] { assert text.contains(name) }
+    for name in ["_HAIR_LIFT","_HAIR_CURL","_HAIR_ROOT","_HAIR_TIP"] { assert !text.contains(name) }
+    let bare = try { encode("node","mesh",hinge(),[triangle()],turn())? } catch { _ => { assert false; return } }
+    assert !(std.text.from_utf8_slice(bare[20..20+word(bare,12)]) ?? "_HAIR").contains("_HAIR")
+}
+
+test "hair with a missing, negative or crooked number is refused" {
+    for bad in [Hair { length:[0.01] }, Hair { length:[0.01,-0.01,0.0] }, Hair { lift:[0.5,1.5,0.0] }, Hair { length:[2.0e6,0.0,0.0] },
+                Hair { root:[1.5,0.0,0.0, 0.0,0.0,0.0, 0.0,0.0,0.0] }, Hair { lie:[0.0,2.0,0.0, 0.0,1.0,0.0, 0.0,1.0,0.0] }] {
+        let s = triangle()
+        s.hair = Hair { length:bad.length.clone(), lift:bad.lift.clone(), lie:bad.lie.clone(), root:bad.root.clone() }
+        let code = try { let _ = encode("node","mesh",hinge(),[s],turn())?; "" } catch { Problem { code, .. } => code }
+        assert code == "hair"
+    }
+}
