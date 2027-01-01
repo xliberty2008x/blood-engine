@@ -153,7 +153,10 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, bloodshot.Hos
     if world.hides.len() > 0 { let _ = Settings.set(c"BLOODSHOT_DENOISE_AUX", c"prefilter", 0) }
     if a.to > 0.0 {
         let .Some(reel) = Reel.new(a.time, a.to, a.fps) else { r.error("out_of_range", "--to", "no frame between ${a.time} and ${a.to} s"); return }
+        // Nobody looks at the snow here, and its tracks take time.
+        let snows = std.mem.take(mut world.snows)
         world.scout(doc, reel, mut r)
+        world.snows = snows
         if r.ok && film { film_one(a, doc, mut world, reel, mut r)? }
         return
     }

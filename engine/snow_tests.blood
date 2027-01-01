@@ -9,13 +9,13 @@ priv const POST: str = r##""objects":[{"id":"block","shape":{"kind":"box","size"
 "moves":[{"id":"block","keys":[{"t":0,"turn":[0,0,0]},{"t":2,"turn":[0,90,0]}]}]"##
 priv const LEVEL: str = r##""snow":[{"id":"ground","material":"white","depth":0.05,"size":[3,2],"cell_mm":20,"far":30,"swell":0,"crumbs":0}]"##
 
-priv fn snowy(rows: str) -> (World, Report) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+priv fn snowy(rows: str, dir: str = ".") -> (World, Report) needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
     let text = r##"{"format":"blood.scene/1","name":"s","cameras":[{"id":"c","eye":[0,0.4,2],"target":[0,0.2,0]}],"render":{"width":64,"height":64,"samples":4},
 "materials":[{"id":"white","color":"#ffffff"},{"id":"wood","color":"#806040"},{"id":"lamp","glow":2}],ROWS}"##.replace("ROWS", rows)
     let r = Report.new("test")
     let .Some(d) = SceneDoc.parse(text, mut r) else { fail bloodshot.Error { kind: .InvalidInput, detail: r.findings[0].message.clone() } }
     d.check(mut r)
-    let w = if r.ok { World.load(d, ".", 256, mut r)? } else { World {} }
+    let w = if r.ok { World.load(d, dir, 256, mut r)? } else { World {} }
     if r.ok { w.snow_in(d, mut r) }
     (w, r)
 }
@@ -63,6 +63,32 @@ test "snow: a walk leaves its track behind and nothing ahead, whatever was asked
             assert w.parts[w.parts.len() - 1].mesh.positions[i].y == half[i]
             assert other.parts[other.parts.len() - 1].mesh.positions[i].y == half[i]
         }
+    }
+}
+
+test "snow: what only turns leaves the marks of its corners" {
+    provide { std.sys.Host } {
+        let (w, _) = snowy("$LEVEL,$POST")?
+        // Turned by 90 degrees the block covers what it covered at first, but its corners went round on the way.
+        assert w.snow_height(0.12, 0.0) > 0.03
+        w.pose(2.0)
+        assert w.snow_height(0.12, 0.0) < 0.01
+    }
+}
+
+test "snow: a character leaves the tracks of its clip where its feet were" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("snow")?
+        defer std.test.TempDir.close_quiet(move dir)
+        std.sys.Fs.write(std.path.join(dir.path(), "p.glb"), puppet())?
+        let (w, r) = snowy(r##""snow":[{"id":"ground","material":"white","depth":0.02,"size":[1,1.6],"cell_mm":5,"far":0,"swell":0,"crumbs":0}],
+"models":[{"id":"pup","glb":"p.glb","play":[{"clip":"walk","loop":false}]}],"bind":[{"nodes":"pup/*","material":"wood"}]"##, dir.path())?
+        assert r.ok
+        w.pose(0.8)
+        // Its feet go 20 cm to and fro under it. One shoe covers 2 cm, and both of them no more than 4.
+        let rows = 0u64
+        for p in w.parts[w.parts.len() - 1].mesh.positions { if p.y < 0.005 && std.f32.abs(p.x - 0.03) < 0.001 { rows += 1 } }
+        assert rows > 12
     }
 }
 

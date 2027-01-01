@@ -7,7 +7,7 @@ namespace engine
 /// Squares in the middle of one scene at most.
 const MOST_SQUARES: f64 = 1500000.0
 /// Moments of a walk that are looked at for tracks, in a second.
-const PACE: f64 = 15.0
+const PACE: f64 = 30.0
 /// A foot may reach this far below `y` and still find snow. Under that is the ground.
 const BELOW: f32 = 0.02
 /// Heights are kept this much higher, because the package `sand` knows no number below zero.
@@ -160,11 +160,11 @@ priv fn Snow.press(s: Snow, mut low: [f32], at: [bloodshot.V3], faces: [u32]) {
     }
 }
 
-/// Everything that moves, where it is at `t`, pressed into the middle. With `walkers` only what goes a way.
+/// Everything that moves, where it is at `t`, pressed into the middle. With `walkers` only what moves.
 priv fn World.press_all(w: World, s: Snow, mut low: [f32], t: f64, walkers: bool) {
     let skins: Vec<Option<Vec<f32>>> = []
     for i in 0..w.motion.actors.len() {
-        skins.push(if !walkers || w.motion.goes(w.motion.actors[i].track) { .Some(w.motion.skin(i, t)) } else { .None })
+        skins.push(if !walkers || w.motion.acts(i) { .Some(w.motion.skin(i, t)) } else { .None })
     }
     for p in w.parts {
         if p.is_curves() { continue }
@@ -217,7 +217,7 @@ priv fn round_off(mut h: Vec<f32>, held: [f32], wide: u64, times: u64) {
 priv fn World.trod(w: World, mut s: Snow, t: f64) -> (Vec<f32>, Vec<f32>) {
     let due = std.f64.floor(t * PACE + 0.000001).to_u64() + 1
     let walks = false
-    for p in w.parts { match p.mover { .Skin { actor, .. } => if w.motion.goes(w.motion.actors[actor].track) { walks = true }, .Track { track } => if w.motion.goes(track) { walks = true }, _ => () } }
+    for p in w.parts { match p.mover { .Skin { actor, .. } => if w.motion.acts(actor) { walks = true }, .Track { track } => if w.motion.goes(track) { walks = true }, _ => () } }
     if walks {
         if due < s.seen { s.low = Vec.filled(s.low.len(), UNTOUCHED); s.seen = 0 }
         let low = std.mem.take(mut s.low)
