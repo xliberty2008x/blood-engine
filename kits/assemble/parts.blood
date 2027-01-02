@@ -1,0 +1,49 @@
+namespace assemble
+
+/// A new file, or nothing is written: these two commands make the input of `build`.
+fn fresh(path:str) -> bool needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    if !std.sys.Fs.exists(path)? {return true}
+    std.sys.Stdio.eprintln("output: choose a new file")
+    false
+}
+
+/// forms PROFILE.json FORMS.jsonl NEW.glb
+fn forms(args:[str]) -> u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    if args.len()!=4 {return usage()}
+    if !fresh(args[3])? {return 2}
+    try {
+        let p=compose.profile(std.sys.Fs.read_text(args[1])?)?
+        std.sys.Fs.write(args[3],pattern.build(p,std.sys.Fs.read_text(args[2])?)?)?
+    } catch {
+        std.sys.IoError{path,kind}=>{std.sys.Stdio.eprintln("$kind $path");return 1}
+        std.Malformed{..}=>{std.sys.Stdio.eprintln("text: use UTF-8");return 1}
+        action.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+        articulation.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+        skinclip.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+    }
+    0
+}
+
+/// rebind PROFILE.json INPUT.glb NEW.glb [SCALES.json]
+fn rest(args:[str]) -> u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    if args.len()<4 || args.len()>5 {return usage()}
+    if !fresh(args[3])? {return 2}
+    try {
+        let p=compose.profile(std.sys.Fs.read_text(args[1])?)?
+        let scales:Vec<rebind.Scale>=[]
+        if args.len()==5 {
+            let text=std.sys.Fs.read_text(args[4])?
+            scales=try {std.json.decode<Vec<rebind.Scale>>(text)?} catch {bad=>{
+                std.sys.Stdio.eprintln(bad.format_in(text));return 1
+            }}
+        }
+        std.sys.Fs.write(args[3],rebind.transfer(p,std.sys.Fs.read(args[2])?,scales)?)?
+    } catch {
+        std.sys.IoError{path,kind}=>{std.sys.Stdio.eprintln("$kind $path");return 1}
+        std.Malformed{..}=>{std.sys.Stdio.eprintln("text: use UTF-8");return 1}
+        action.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+        rigglb.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+        skinclip.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+    }
+    0
+}

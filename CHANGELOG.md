@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 2027-01-02 · feat · [`assemble forms`](kits/pattern/README.md) будує поверхні персонажа з рядків JSON: овали, трубки, сітки, ряди смуг [із жилкою й волокнами](kits/lamina/README.md). [`assemble rebind`](kits/rebind/README.md) переносить готову поверхню на скелет з іншими пропорціями. [Задача №167](https://github.com/xliberty2008x/blood-engine/issues/167).
 - 2027-01-02 · feat · [Набори `kits/`](kits/README.md): з одного файла з числами виходить персонаж або механізм із рухом, кроками, звуком і MP4. `scripts/test.sh` збирає й перевіряє пакети в `kits/` так само, як у корені, і проходить [увесь шлях двома сценами](examples/articulation/README.md). [Задача №167](https://github.com/xliberty2008x/blood-engine/issues/167).
 - 2027-01-02 · feat · [Пакет `grip`](grip/README.md): суглобове тримає річ. `fit` підбирає позу, щоб пальці лягли куди треба й нічого не заходило всередину, `close` змикає ланцюг до дотику, а `clear` виштовхує готову шкіру зі стрижнів і площин. Працює і в браузері. [Задача №311](https://github.com/xliberty2008x/blood-engine/issues/311).
 - 2027-01-02 · feat · [Пакет `posefit`](posefit/README.md): поза всього тіла за цілями. Долоні, ступні, погляд, межі завіс, перешкоди й вага над опорою розв’язуються разом, якнайближче до кадру кліпу, без виділення пам’яті, по кроку на кадр. [Задача №313](https://github.com/xliberty2008x/blood-engine/issues/313).

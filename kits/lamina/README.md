@@ -4,27 +4,6 @@
 Для стрічки з однорідним забарвленням достатньо `articulation.Mesh.panel`. Коли потрібно виділити жилку, розфарбувати краї або додати волокна з власним матеріалом, `lamina.Blade.add` заповнює три окремі буфери. Напрям і поверхню обчислюють `articulation.strip`, `groom` і `vane`. Трубку й волокна формують `Mesh.pipe` і `Mesh.ribbon`.
 Модуль не задає пропорцій або кількості деталей.
 
-## Запуск тестів
-
-Після `scripts/setup.sh` з кореня репозиторію, маючи об'єкти Git з [packages.json](packages.json), виконайте
-
-~~~bash
-set -euo pipefail
-tmp="$(mktemp -d)"
-git show 54ab8f5db977bf920a6736078b5b2712c2efac27:kits/articulation/lib/workspace.py |
-    python3 - kits/articulation/lamina/packages.json --out "$tmp/work"
-(
-    source scripts/env.sh
-    engine_toolchain
-    cd "$tmp/work"
-    "$BLOOD" check lamina
-    "$BLOOD" test lamina
-    "$BLOOD" test lamina --release
-)
-~~~
-
-В інтегрованому дереві перші дві команди після створення теки замінює `python3 kits/articulation/lib/workspace.py kits/articulation/lamina/packages.json --out "$tmp/work"`.
-
 ## Параметри
 
 Обов'язкові поля `Blade` у форматі JSON

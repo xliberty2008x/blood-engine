@@ -3,34 +3,15 @@
 Доповнення до [#167](https://github.com/xliberty2008x/blood-engine/issues/167#issuecomment-8271858392) для критерію зміни довжини ланки [#37](https://github.com/xliberty2008x/blood-engine/issues/37).
 Якщо для `reuse` змінились опорні точки, звичайний `assemble build` правильно відмовляє з `bind`. Явна підготовка `rebind` переносить геометрію до нової пози спокою. Ієрархія й порядок суглобів лишаються тими самими.
 
-## Відтворення
+## Як викликати
 
-Після `scripts/setup.sh` з кореня репозиторію, маючи коміти з [packages.json](packages.json), запустіть
-
-~~~bash
-set -euo pipefail
-tmp="$(mktemp -d)"
-git show 54ab8f5db977bf920a6736078b5b2712c2efac27:kits/articulation/lib/workspace.py |
-    python3 - kits/articulation/rebind/packages.json --out "$tmp/work"
-(
-    source scripts/env.sh
-    engine_toolchain
-    cd "$tmp/work"
-    "$BLOOD" check rebind
-    "$BLOOD" test rebind
-    "$BLOOD" test rebind --release
-    "$BLOOD" build rebind.main -o "$tmp/rebind"
-)
-~~~
-
-На об'єднаній ревізії замість команди з `git show` можна викликати `python3 kits/articulation/lib/workspace.py kits/articulation/rebind/packages.json --out "$tmp/work"`.
 Підготуйте документ `profile` та `scene` за [описом](../compose/README.md), за потреби змініть світові `bones[].pivot` у метрах. Для кожної з вихідних поверхонь задайте рівно один запис `reuse`, у довільному порядку. Кольори вершин та UV копіюються. Опорядження поверхонь і назви беруться з цього нового документа.
-Після [збірки assemble](../cli/README.md) приклад виклику для документа з вбудованими тестовими імпульсами
+Після [збірки assemble](../assemble/README.md) приклад виклику для документа з вбудованими тестовими імпульсами
 
 ~~~bash
-"$tmp/rebind" new.json old.glb "$tmp/rest.glb"
-mkdir "$tmp/shot"
-"$kit/assemble" build new.json "$tmp/shot" "$tmp/rest.glb"
+"$kit/assemble" rebind new.json old.glb "$kit/rest.glb"
+mkdir "$kit/shot"
+"$kit/assemble" build new.json "$kit/shot" "$kit/rest.glb"
 ~~~
 
 За потреби останнім аргументом після `rest.glb` у команді `rebind` додайте шлях до окремого JSON. Приклад зміни розміру елементів біля суглоба 1 без зміни інших

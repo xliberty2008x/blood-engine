@@ -1,7 +1,6 @@
 Package {
     name:"rebind"
-    entry:"rebind.main"
-    caps:[.Fs,.Stdio,.Env,.Process]
+    version:"0.1.0"
     deps:[
         Dep{name:"rigglb"}
         Dep{name:"skinclip"}

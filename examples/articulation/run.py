@@ -77,6 +77,7 @@ def exercise(out, key):
     (d / 'mute/input.json').write_text(json.dumps(quiet))
     run(d, 'mute', [out / 'assemble', 'build', 'mute/input.json', 'mute'], times)
     test = run(d, 'skin', [out / 'analytic', 'input.json', 'model.glb', 'mute/model.glb'], times)
+    shapes(out, d, doc, times)
     media = inspect(d, doc)
     result = dict(time=times, geometry=measures, probe=json.loads(test), media=media,
                   sha256={k: digest((d / k).read_bytes()) for k in
@@ -84,6 +85,29 @@ def exercise(out, key):
     (d / 'evidence.json').write_text(json.dumps(result, indent=2) + '\n')
     print(key, measures, times['build'], times['film'], flush=True)
     return result
+
+
+def shapes(out, d, doc, times):
+    """Surfaces from lines of JSON on this skeleton, then the same surfaces on a taller one."""
+    doc = json.loads(json.dumps(doc))
+    names = ['Trim', 'Rail', 'Tips']
+    doc['profile']['reuse'] = [dict(surface=i, name=n, roughness=.5) for i, n in enumerate(names)]
+    doc['scene']['bind'] += [dict(nodes='Unit/Shell/' + n, material=m) for n, m in zip(names, ['Coat', 'Axis', 'Tip'])]
+    forms = json.loads((ROOT / 'kits/pattern/sample.json').read_text())
+    (d / 'forms.jsonl').write_text('\n'.join(map(json.dumps, forms)) + '\n')
+    tool = out / 'assemble'
+    for name in ('shape', 'taller'):
+        (d / name).mkdir()
+        (d / name / 'input.json').write_text(json.dumps(doc))
+        source = ['forms', f'{name}/input.json', 'forms.jsonl'] if name == 'shape' else [
+            'rebind', f'{name}/input.json', 'shape/new.glb']
+        run(d, source[0], [tool, *source, f'{name}/new.glb'], times)
+        run(d, name, [tool, 'build', f'{name}/input.json', name, f'{name}/new.glb'], times)
+        run(d, name + '-check', [ENGINE, 'check', f'{name}/scene.json'], times)
+        doc['profile']['bones'][1]['pivot']['y'] += .05
+    plain, more, tall = (json.loads((d / n / 'report.json').read_text()) for n in ('.', 'shape', 'taller'))
+    assert more['vertices'] == tall['vertices'] == plain['vertices'] + 648
+    assert (d / 'shape/new.glb').read_bytes() != (d / 'taller/new.glb').read_bytes()
 
 
 def main():
