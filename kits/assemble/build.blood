@@ -62,6 +62,7 @@ fn build(file:str,out:str,paths:[str]) -> u8 needs {std.sys.Fs,std.sys.Stdio} fa
         std.sys.Fs.write(std.path.join(out,"mix.wav"),sound)?
         std.sys.write_text(std.path.join(out,"scene.json"),scene)?
         std.sys.write_text(std.path.join(out,"report.json"),std.json.encode(report))?
+        if p.gait is .Some(_) {std.sys.write_text(std.path.join(out,"steps.json"),std.json.encode(product.steps))?}
     } catch {
         action.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
         articulation.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
