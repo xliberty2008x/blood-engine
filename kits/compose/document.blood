@@ -11,12 +11,14 @@ pub struct Profile {
     pub drives:Vec<Drive>=[]
     pub contacts:Vec<Contact>=[]
     pub cues:Vec<Cue>=[]
+    pub gait:Option<action.Gait> = .None
 }
 
 pub struct Product {
     pub glb:Vec<u8>
     pub pcm:Vec<i16>
     pub poses:Vec<Vec<articulation.Pose>>
+    pub steps:Vec<action.Step>=[]
 }
 
 pub fn build(p:Profile) -> Product fails {action.Problem,articulation.Problem,skinclip.Problem} {
@@ -29,7 +31,13 @@ pub fn build_with(p:Profile,asset:[u8],takes:[Vec<f32>]) -> Product
     fails {action.Problem,articulation.Problem,skinclip.Problem} {
     let audio=mix(p.clock,p.cues,takes)?
     let pcm=action.pcm16(audio)?
-    let poses=animate(p.bones,p.clock,p.drives,p.contacts,audio,takes)?
+    let steps:Vec<action.Step>=[]
+    let poses=if p.gait is .Some(g) {
+        let track=g.track(p.bones,p.clock)?
+        for s in track.steps {steps.push(s)}
+        let drives=paced(g,track,p.drives)
+        perform(p.bones,p.clock,drives,p.contacts,g.limbs,[track],audio,takes)?
+    } else {animate(p.bones,p.clock,p.drives,p.contacts,audio,takes)?}
     let parts:Vec<skinclip.Surface>=[]
     for layer in p.layers {
         let mesh=layer.build(p.bones)?
@@ -39,7 +47,7 @@ pub fn build_with(p:Profile,asset:[u8],takes:[Vec<f32>]) -> Product
         append(asset,p.bones,p.reuse,mut parts)?
     }
     let glb=record(p.names,p.bones,parts,p.clock,poses)?
-    Product{glb:move glb,pcm:move pcm,poses:move poses}
+    Product{glb:move glb,pcm:move pcm,poses:move poses,steps:move steps}
 }
 
 // The scene uses the engine's normal material recipes, bindings, lights,
@@ -103,6 +111,8 @@ pub fn verify(p:Profile,product:Product) -> ErrorBounds fails {action.Problem,ri
     for a in p.contacts {
         if a.chain.end>=n {fail action.Problem{code:"joint",at:"contacts",message:"check the contact end"}}
     }
+    let track:Vec<action.Track>=[]
+    if p.gait is .Some(g) {track.push(g.track(p.bones,p.clock)?)}
     let clip=data.clips[0]
     let m=ErrorBounds{joints:n,poses:clip.times.len(),vertices:data.vertices.len()/14,
         triangles:data.indices.len()/3,contacts:p.contacts.len()}
@@ -146,8 +156,64 @@ pub fn verify(p:Profile,product:Product) -> ErrorBounds fails {action.Problem,ri
             let actual=articulation.v(world[k+3].to_f64(),world[k+7].to_f64(),world[k+11].to_f64())
             m.contact=std.num.max(m.contact,actual.sub(at).len())
         }
+        if p.gait is .Some(g) {
+            if j==0 {m.contacts+=g.limbs.len()}
+            for i in 0u64..g.limbs.len() {
+                let goal=track[0].goals[i][j]
+                let end=g.limbs[i].chain.end
+                let toe=g.limbs[i].toe
+                let k=12*toe
+                let actual=articulation.v(world[k+3].to_f64(),world[k+7].to_f64(),world[k+11].to_f64())
+                let want=goal.x.add(goal.r.rot(p.bones[toe].pivot.sub(p.bones[end].pivot)))
+                m.contact=std.num.max(m.contact,actual.sub(want).len())
+            }
+        }
     }
     m
+}
+
+test "a gait in the document moves four legs, and its channels drive a tail" {
+    let legs=""
+    let limbs=""
+    for i in 0u64..4u64 {
+        let x=if i<2 {-0.1f64} else {0.1f64}
+        let z=if i%2==0 {0.3f64} else {-0.3f64}
+        let n=1+4*i
+        legs.push(",{\"name\":\"a$i\",\"parent\":0,\"pivot\":{\"x\":$x,\"y\":0.5,\"z\":$z}}")
+        legs.push(",{\"name\":\"b$i\",\"parent\":$n,\"pivot\":{\"x\":$x,\"y\":0.28,\"z\":${z+0.08}}}")
+        legs.push(",{\"name\":\"c$i\",\"parent\":${n+1},\"pivot\":{\"x\":$x,\"y\":0.08,\"z\":$z}}")
+        legs.push(",{\"name\":\"d$i\",\"parent\":${n+2},\"pivot\":{\"x\":$x,\"y\":0.02,\"z\":${z+0.03}}}")
+        if i>0 {limbs.push(",")}
+        limbs.push("{\"chain\":{\"start\":$n,\"mid\":${n+1},\"end\":${n+2}},\"toe\":${n+3},\"fore\":${i%2==0}}")
+    }
+    let raw="{\"names\":{\"root\":\"A\",\"node\":\"B\",\"mesh\":\"C\",\"clip\":\"D\"},
+      \"clock\":{\"frames\":30,\"fps\":30,\"rate\":48000,\"steps\":2},
+      \"bones\":[{\"name\":\"trunk\",\"parent\":-1,\"pivot\":{\"y\":0.5}}$legs,
+        {\"name\":\"tail\",\"parent\":0,\"pivot\":{\"y\":0.5,\"z\":-0.35}}],
+      \"layers\":[{\"name\":\"red\",\"roughness\":0.4,\"ovals\":[{\"skin\":{\"a\":0},
+        \"size\":{\"x\":0.1,\"y\":0.1,\"z\":0.3},\"paint\":{\"x\":1}}]}],
+      \"drives\":[{\"joint\":17,\"axis\":{\"x\":1},\"links\":[{\"channel\":1,\"gain\":9}]}],
+      \"gait\":{\"limbs\":[$limbs],\"moves\":[{\"seconds\":1,\"speed\":1.5,\"cycle\":0.5,
+        \"duty\":[0.4],\"phase\":[0,0.5,0.5,0],\"lift\":0.05,\"drop\":0.03}]}}"
+    try {
+        let p=std.json.decode<Profile>(raw)?
+        let out=build(p)?
+        let m=verify(p,out)?
+        assert m.contact<0.00001 && m.contacts==4 && m.max_motion>1.3 && out.steps.len()>=6
+        let wag=0.0
+        for row in out.poses {wag=std.num.max(wag,std.f64.abs(row[17].r.x))}
+        assert wag>0.05
+        p.gait=.None
+        p.drives=[]
+        assert build(p)?.steps.len()==0
+        // A leg that cannot reach says when and how far.
+        let long=std.json.decode<Profile>(raw.replace("\"speed\":1.5","\"speed\":5"))?
+        let told=try {let _=build(long)?;false} catch {
+            action.Problem{code,at,message}=>code=="linkage" && at.starts_with("limbs[") && message.contains("mm")
+            _=>false
+        }
+        assert told
+    } catch {_=>{assert false}}
 }
 
 test "read a complete document, animate, encode and recover the whole clip" {
