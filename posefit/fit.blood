@@ -15,6 +15,8 @@ priv const LIMIT: u64 = 4
 priv const BOX: u64 = 5
 priv const LINE: u64 = 6
 priv const PAIR: u64 = 7
+priv const PART: u64 = 8
+priv const SUM: u64 = 9
 
 // A goal that cannot be met stops growing like a square from here on, so one of them does not bend the whole body.
 priv const SOFT: f64 = 6.0
@@ -220,6 +222,7 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
             cost += put(w*e.z,cols,slopes,mut row,mut sums)
         }
     }
+    let sum = 0.0
     for g in 0u64..goals.len()/GOAL {
         let k = g*GOAL
         let kind = goals[k].to_u64()
@@ -241,11 +244,11 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
             let u = way(world,j,vec(goals,k+2))
             let d = vec(goals,k+5)
             let w = goals[k+8]
-            let c = u.cross(d)
+            let c = u.sub(d)
             let r = [c.x,c.y,c.z]
             for a in 0u64..3u64 {
                 let e = V {x:if a==0 {w} else {0.0},y:if a==1 {w} else {0.0},z:if a==2 {w} else {0.0}}
-                if slopes { spin(parents,moves,world,j,u.cross(d.cross(e)),mut row) }
+                if slopes { spin(parents,moves,world,j,u.cross(e),mut row) }
                 cost += put(w*r[a],cols,slopes,mut row,mut sums)
             }
         } else if kind == LIMIT {
@@ -271,6 +274,22 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
                 if slopes { lever(parents,moves,world,j,p,near.way.scale(-w),mut row) }
                 cost += put(w*(goals[k+5]-near.far),cols,slopes,mut row,mut sums)
             }
+        } else if kind == PART {
+            // One term of a sum of points, such as the centre of weight against a foot.
+            sum += vec(goals,k+5).dot(place(world,j,vec(goals,k+2)))
+        } else if kind == SUM {
+            let r = sum-goals[k+2]
+            if r > 0.0 || goals[k+3] == 0.0 {
+                let i = g
+                while slopes && i > 0 && goals[(i-1)*GOAL].to_u64() == PART {
+                    i -= 1
+                    let part = i*GOAL
+                    let of = goals[part+1].to_u64()
+                    lever(parents,moves,world,of,place(world,of,vec(goals,part+2)),vec(goals,part+5),mut row)
+                }
+                cost += put(r,cols,slopes,mut row,mut sums)
+            }
+            sum = 0.0
         } else {
             let other = goals[k+5].to_u64()
             let p = place(world,j,vec(goals,k+2))
@@ -385,7 +404,7 @@ pub fn fit(parents: [i32], offsets: [f64], moves: [f64], rest: [f64], goals: [f6
     for g in 0u64..goals.len()/GOAL {
         let k = g*GOAL
         let kind = goals[k]
-        if !(kind >= 1.0 && kind <= 7.0 && std.f64.floor(kind) == kind) { return -5 }
+        if !(kind >= 1.0 && kind <= 9.0 && std.f64.floor(kind) == kind) { return -5 }
         if !index(goals[k+1],n) { return -5 }
         if kind == 7.0 && !index(goals[k+5],n) { return -5 }
         if kind == 4.0 && moves[goals[k+1].to_u64()*MOVE] < 0.0 { return -5 }
