@@ -26,38 +26,60 @@ priv fn turn(p: V, o: V, axis: V, angle: f32) -> V {
     add(o, add(add(mul(r, c), mul(cross(axis, r), s)), mul(axis, dot(axis, r)*(1.0f32-c))))
 }
 
-// Surface distance between two tapered segments, from their closest axis points.
+// Where on the axis a-b the sphere nearest to p sits, 0 at a and 1 at b. That
+// is the foot of p, moved towards the thick end by the taper. The distance is
+// convex along the axis, so holding the place between the ends stays exact.
+priv fn seat(p: V, a: V, ra: f32, b: V, rb: f32) -> f32 {
+    let d = sub(b, a)
+    let l2 = dot(d, d)
+    let grow = rb-ra
+    // One end lies inside the other, or they are one place: the larger is left.
+    if l2 <= grow*grow || l2 <= 1.0e-16f32 { return if grow > 0.0f32 { 1.0f32 } else { 0.0f32 } }
+    let w = sub(p, a)
+    let u = dot(w, d)/l2
+    if grow == 0.0f32 { return sat(u) }
+    let side = sub(w, mul(d, u))
+    sat(u+grow*std.f32.sqrt(dot(side, side)/(l2*(l2-grow*grow))))
+}
+
+// Surface distance from a sphere to a tapered segment.
+priv fn off(p: V, r: f32, a: V, ra: f32, b: V, rb: f32) -> f32 {
+    let u = seat(p, a, ra, b, rb)
+    let w = sub(p, add(a, mul(sub(b, a), u)))
+    std.f32.sqrt(dot(w, w))-r-ra-(rb-ra)*u
+}
+
+// Surface distance between two tapered segments. It is convex over both axes,
+// so the least is at an end of one of them or where both slopes vanish.
 priv fn apart(p0: V, r0: f32, p1: V, r1: f32, q0: V, s0: f32, q1: V, s1: f32) -> f32 {
+    let best = off(p0, r0, q0, s0, q1, s1)
+    for g in [off(p1, r1, q0, s0, q1, s1), off(q0, s0, p0, r0, p1, r1), off(q1, s1, p0, r0, p1, r1)] {
+        if g < best { best = g }
+    }
     let d1 = sub(p1, p0)
     let d2 = sub(q1, q0)
-    let r = sub(p0, q0)
+    let c = cross(d1, d2)
     let a = dot(d1, d1)
+    let b = dot(d1, d2)
     let e = dot(d2, d2)
-    let f = dot(d2, r)
-    let s = 0.0f32
-    let t = 0.0f32
-    if a <= 1.0e-12f32 {
-        if e > 1.0e-12f32 { t = sat(f/e) }
-    } else {
-        let c = dot(d1, r)
-        if e <= 1.0e-12f32 {
-            s = sat(-c/a)
-        } else {
-            let b = dot(d1, d2)
-            let den = a*e-b*b
-            if den > 1.0e-9f32*a*e { s = sat((b*f-c*e)/den) }
-            t = (b*s+f)/e
-            if t < 0.0f32 {
-                t = 0.0f32
-                s = sat(-c/a)
-            } else if t > 1.0f32 {
-                t = 1.0f32
-                s = sat((b-c)/a)
-            }
-        }
-    }
+    let den = dot(c, c)
+    // Along parallel axes an end is as near as anything between.
+    if den <= 1.0e-9f32*a*e { return best }
+    // The line between the nearest points leans by the two tapers: its unit
+    // direction has the components g1 and -g2 along the axes.
+    let g1 = r1-r0
+    let g2 = s1-s0
+    let x = (g1*e+g2*b)/den
+    let y = -(g2*a+g1*b)/den
+    let h = 1.0f32-x*g1+y*g2
+    if h <= 1.0e-6f32 { return best }
+    let w = sub(p0, q0)
+    let k = std.f32.abs(dot(w, c))/std.f32.sqrt(h*den)
+    let s = sat(k*x-(dot(w, d1)*e-dot(w, d2)*b)/den)
+    let t = sat((dot(w, d2)*a-dot(w, d1)*b)/den-k*y)
     let between = sub(add(p0, mul(d1, s)), add(q0, mul(d2, t)))
-    std.f32.sqrt(dot(between, between))-(r0+(r1-r0)*s)-(s0+(s1-s0)*t)
+    let g = std.f32.sqrt(dot(between, between))-r0-g1*s-s0-g2*t
+    if g < best { g } else { best }
 }
 
 // How far the round segment a-b is from the nearest obstacle, negative inside.
@@ -108,6 +130,29 @@ priv fn finite(s: [f32]) -> bool {
     true
 }
 
+/// How far a point of a closing chain may go between two looks when something
+/// is near, metres. Nothing deeper than half of it is passed unnoticed.
+const LOOK: f32 = 1.0e-4f32
+
+// Put the links from `stage` on at share t of their motion. Returns how much
+// of the motion is certainly free from there: the room each link has over the
+// way it can go in all of it. Negative when a link is in deeper than it began.
+priv fn look(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32], together: bool,
+             stage: u64, t: f32, start: [f32], way: [f32], mut angles: [f32], mut now: [f32], mut hinge: [f32]) -> f32 {
+    let n = angles.len()
+    for j in stage..n {
+        if together || j == stage { angles[j] = span[j*2]+(span[j*2+1]-span[j*2])*t }
+    }
+    bent(points, axes, angles, n, mut now, mut hinge)
+    let free = 1.0e9f32
+    for i in stage..n {
+        let room = near(v(now, i*4), now[i*4+3], v(now, i*4+4), now[i*4+7], rods, planes)-start[i]+1.0e-5f32
+        if room < 0.0f32 { return -1.0f32 }
+        if way[i] > 0.0f32 && room/way[i] < free { free = room/way[i] }
+    }
+    free
+}
+
 /// Close a chain until it touches something.
 ///
 /// points: n+1 joints from the base to the tip, x y z and skin radius each, in
@@ -120,8 +165,10 @@ priv fn finite(s: [f32]) -> bool {
 /// one, as fingers wrap a handle.
 ///
 /// A segment that already overlaps at `from` only stops the motion when the
-/// overlap would grow. Returns 1 when something was touched, 0 when every
-/// joint reached `to`, -1 for sizes, -4 for numbers that are not finite.
+/// overlap would grow. However thin an obstacle is, the chain does not pass
+/// it, as long as the points of the chain go less than 6 m in all. Returns 1
+/// when something was touched, 0 when every joint reached `to`, -1 for sizes,
+/// -4 for numbers that are not finite.
 pub fn close(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32],
              together: bool, mut angles: [f32]) -> i32 {
     let n = angles.len()
@@ -132,54 +179,46 @@ pub fn close(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32]
     let now = [0.0f32; 36]
     let hinge = [0.0f32; 24]
     let start = [0.0f32; 8]
+    let way = [0.0f32; 8]
     let touched = 0i32
-    let steps = 64u64
     let stages = if together { 1u64 } else { n }
     for stage in 0u64..stages {
         bent(points, axes, angles, n, mut now, mut hinge)
+        // A turning joint swings a point no further than its angle times the
+        // links between them, so this bounds the way of each link's far end.
+        let most = 0.0f32
         for i in stage..n {
             let g = near(v(now, i*4), now[i*4+3], v(now, i*4+4), now[i*4+7], rods, planes)
             start[i] = if g < 0.0f32 { g } else { 0.0f32 }
+            way[i] = 0.0f32
+            let reach = 0.0f32
+            for back in 0u64..i+1-stage {
+                let j = i-back
+                let link = sub(v(now, j*4+4), v(now, j*4))
+                reach += std.f32.sqrt(dot(link, link))
+                if together || j == stage { way[i] += std.f32.abs(span[j*2+1]-span[j*2])*reach }
+            }
+            if way[i] > most { most = way[i] }
         }
+        let least = if most > LOOK { LOOK/most } else { 1.0f32 }
+        if least < 1.0f32/65536.0f32 { least = 1.0f32/65536.0f32 }
         let lo = 0.0f32
         let hi = 0.0f32
-        let stopped = false
-        for s in 1u64..steps+1 {
-            let t = s.to_f32()/steps.to_f32()
-            for j in stage..n {
-                if together || j == stage { angles[j] = span[j*2]+(span[j*2+1]-span[j*2])*t }
-            }
-            bent(points, axes, angles, n, mut now, mut hinge)
-            let hit = false
-            for i in stage..n {
-                let g = near(v(now, i*4), now[i*4+3], v(now, i*4+4), now[i*4+7], rods, planes)
-                if g < start[i]-1.0e-5f32 { hit = true }
-            }
-            if hit {
-                hi = t
-                stopped = true
-                break
-            }
-            lo = t
+        let free = look(points, axes, span, rods, planes, together, stage, 0.0f32, start, way, mut angles, mut now, mut hinge)
+        while lo < 1.0f32 {
+            hi = lo+if free > least { free } else { least }
+            if hi > 1.0f32 { hi = 1.0f32 }
+            free = look(points, axes, span, rods, planes, together, stage, hi, start, way, mut angles, mut now, mut hinge)
+            if free < 0.0f32 { break }
+            lo = hi
         }
-        if stopped {
+        if free < 0.0f32 {
             touched = 1
             for round in 0u64..16u64 {
                 let t = 0.5f32*(lo+hi)
-                for j in stage..n {
-                    if together || j == stage { angles[j] = span[j*2]+(span[j*2+1]-span[j*2])*t }
-                }
-                bent(points, axes, angles, n, mut now, mut hinge)
-                let hit = false
-                for i in stage..n {
-                    let g = near(v(now, i*4), now[i*4+3], v(now, i*4+4), now[i*4+7], rods, planes)
-                    if g < start[i]-1.0e-5f32 { hit = true }
-                }
-                if hit { hi = t } else { lo = t }
+                if look(points, axes, span, rods, planes, together, stage, t, start, way, mut angles, mut now, mut hinge) < 0.0f32 { hi = t } else { lo = t }
             }
-            for j in stage..n {
-                if together || j == stage { angles[j] = span[j*2]+(span[j*2+1]-span[j*2])*lo }
-            }
+            look(points, axes, span, rods, planes, together, stage, lo, start, way, mut angles, mut now, mut hinge)
         }
     }
     touched
@@ -195,14 +234,13 @@ priv fn inside(p: V, rods: [f32], planes: [f32], gap: f32) -> Push {
         let k = i*8
         let a = v(rods, k)
         let d = sub(v(rods, k+4), a)
-        let l2 = dot(d, d)
-        let u = if l2 > 1.0e-12f32 { sat(dot(sub(p, a), d)/l2) } else { 0.0f32 }
-        let off = sub(p, add(a, mul(d, u)))
-        let dist = std.f32.sqrt(dot(off, off))
+        let u = seat(p, a, rods[k+3], v(rods, k+4), rods[k+7])
+        let from = sub(p, add(a, mul(d, u)))
+        let dist = std.f32.sqrt(dot(from, from))
         let deep = rods[k+3]+(rods[k+7]-rods[k+3])*u+gap-dist
         if deep > found.depth {
             // A point on the axis leaves sideways to the rod.
-            let way = if dist > 1.0e-7f32 { mul(off, 1.0f32/dist) } else {
+            let way = if dist > 1.0e-7f32 { mul(from, 1.0f32/dist) } else {
                 let side = cross(d, V { x: 0.0f32, y: 0.0f32, z: 1.0f32 })
                 let s2 = dot(side, side)
                 if s2 > 1.0e-12f32 { mul(side, 1.0f32/std.f32.sqrt(s2)) } else { V { x: 1.0f32, y: 0.0f32, z: 0.0f32 } }

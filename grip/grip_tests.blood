@@ -59,6 +59,72 @@ test "a segment already resting on the rod does not freeze the chain" {
     assert angles[1] < -0.5f32
 }
 
+test "a rod that grows thicker is met at its thick end" {
+    // Parallel axes 50 mm apart: clear at the thin end, 60 mm inside at the thick one.
+    let bar0 = V { x: 0.0f32, y: 0.05f32, z: 0.0f32 }
+    let bar1 = V { x: 1.0f32, y: 0.05f32, z: 0.0f32 }
+    let none: Vec<f32> = []
+    let rod = [0.0f32, 0.0f32, 0.0f32, 0.01f32, 1.0f32, 0.0f32, 0.0f32, 0.1f32]
+    assert close_to(near(bar0, 0.01f32, bar1, 0.01f32, rod, none), -0.06f32, 0.00001f32)
+}
+
+test "no two places on two tapered rods are nearer than the gap" {
+    let seed = 7u64
+    let n = [0.0f32; 16]
+    for pair in 0u64..400u64 {
+        for i in 0u64..16u64 {
+            seed = (seed*1103515245+12345)%2147483648
+            n[i] = (seed/65536%1000).to_f32()/1000.0f32
+        }
+        // Radii from none to as thick as the rods are long.
+        let p0 = v(n, 0)
+        let p1 = v(n, 4)
+        let q0 = v(n, 8)
+        let q1 = v(n, 12)
+        let g = apart(p0, n[3]*0.5f32, p1, n[7]*0.5f32, q0, n[11]*0.5f32, q1, n[15]*0.5f32)
+        let least = 1.0e9f32
+        for i in 0u64..33u64 {
+            for j in 0u64..33u64 {
+                let s = i.to_f32()/32.0f32
+                let t = j.to_f32()/32.0f32
+                let d = sub(add(p0, mul(sub(p1, p0), s)), add(q0, mul(sub(q1, q0), t)))
+                let here = std.f32.sqrt(dot(d, d))-0.5f32*(n[3]+(n[7]-n[3])*s+n[11]+(n[15]-n[11])*t)
+                if here < least { least = here }
+            }
+        }
+        assert g < least+0.00001f32
+        // And the gap is reached: the grid comes within its own step of it.
+        assert g > least-0.08f32
+    }
+}
+
+test "a closing bar does not jump over a thin rod" {
+    // 2 mm thick, 0.9 from the hinge and half a 64th of a radian ahead.
+    let axes = [0.0f32, 0.0f32, 1.0f32]
+    let x = 0.9f32*std.f32.cos(0.0078125f32)
+    let y = 0.9f32*std.f32.sin(0.0078125f32)
+    let rod = [x, y, -1.0f32, 0.001f32, x, y, 1.0f32, 0.001f32]
+    let none: Vec<f32> = []
+    let angle = [0.0f32]
+    assert close(bar(), axes, [0.0f32, 1.0f32], rod, none, true, mut angle) == 1
+    // It rests on the near side: a thousandth over 0.9 before the rod's middle.
+    assert close_to(angle[0], 0.0078125f32-0.0011111f32, 0.00003f32)
+    assert close(bar(), axes, [0.0f32, 1.0f32], rod, none, false, mut angle) == 1
+    assert close_to(angle[0], 0.0078125f32-0.0011111f32, 0.00003f32)
+}
+
+test "skin beside a steep cone is found inside and leaves it" {
+    // 10 mm thick at x=0 and 50 mm at x=0.1: at the foot of the point the radius
+    // is just its distance, yet a thicker place further on covers it.
+    let rod = [0.0f32, 0.0f32, 0.0f32, 0.01f32, 0.1f32, 0.0f32, 0.0f32, 0.05f32]
+    let none: Vec<f32> = []
+    let skin = [0.05f32, 0.03f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32]
+    assert close_to(depth(rod, none, skin), 0.0025045f32, 0.000001f32)
+    clear(rod, none, 0.0f32, mut skin)
+    assert depth(rod, none, skin) < 0.000001f32
+    assert skin[0] < 0.05f32 && skin[1] > 0.03f32
+}
+
 test "skin leaves a tapered rod along its radius and faces into it" {
     // Radius 10 mm at x=0 and 20 mm at x=1.
     let rod = [0.0f32, 0.0f32, 0.0f32, 0.01f32, 1.0f32, 0.0f32, 0.0f32, 0.02f32]
