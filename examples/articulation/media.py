@@ -55,7 +55,8 @@ def inspect(folder, doc):
     assert data == decoded(film, rgb)
     pngs = [digest(x.read_bytes()) for x in sorted((folder / 'film/Eye').glob('*.png'))]
     assert len(pngs) == len(set(pngs)) == frames
-    assert digest((folder / 'still/Eye.png').read_bytes()) == pngs[6]
+    # The same pixels: the two commands compress their files differently.
+    assert decoded(folder / 'still/Eye.png', rgb) == decoded(folder / 'film/Eye/00006.png', rgb)
 
     pcm = decoded(movie, '-map 0:a:0 -f s16le -c:a pcm_s16le')
     with wave.open(str(folder / 'mix.wav')) as wav:

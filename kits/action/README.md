@@ -24,17 +24,4 @@ assert tick==7680 && p.z==0.4 && angle==0.0
 
 ## Перевірка
 
-З кореня налаштованого репозиторію після [#214](https://github.com/xliberty2008x/blood-engine/pull/214) виконай
-
-~~~bash
-python3 kits/articulation/lib/workspace.py kits/articulation/action/packages.json
-~~~
-
-На гілці цього PR використай точну версію підготовки із #214. Завантаж відсутні коміти з `packages.json` командою `git fetch origin <SHA>`, потім
-
-~~~bash
-git show 54ab8f5db977bf920a6736078b5b2712c2efac27:kits/articulation/lib/workspace.py |
-    python3 - kits/articulation/action/packages.json
-~~~
-
-Тести порівнюють положення кінця, два знаки нахилу, відгук на імпульс і тишу, точний індекс відліку, два повороти предків і помилки годинника. Для повторного використання додай `--out <нова-тека>` й підключи `action` у власному `package.blood`.
+`scripts/test.sh action`. Тести порівнюють положення кінця, два знаки нахилу, відгук на імпульс і тишу, точний індекс відліку, два повороти предків і помилки годинника.

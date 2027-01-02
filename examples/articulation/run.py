@@ -1,4 +1,4 @@
-"""Two data-only consumers of the pinned Blood packages. Run from the repo root."""
+"""Two films with sound, each from one file of data and nothing else. Run after scripts/setup.sh."""
 import argparse
 import json
 import os
@@ -7,15 +7,13 @@ import platform
 import subprocess as sp
 import sys
 import time
-import tempfile
 
 sys.dont_write_bytecode = True
-from test.media import digest, inspect
+from media import digest, inspect
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ENGINE = ROOT / 'scripts/blood-engine'
-PACKAGES = HERE / 'packages.json'
 
 
 def run(cwd, label, argv, times):
@@ -32,30 +30,12 @@ def run(cwd, label, argv, times):
     return (cwd / (label + '.log')).read_text()
 
 
-def stage(out):
-    # Use the *same* helper on a combined checkout and on a standalone PR with its pins fetched.
-    ref, tree, path = json.loads(PACKAGES.read_text())['articulation']
-    for rev in ('HEAD', ref):
-        pin = f'{rev}:{path}'
-        identity = sp.run(['git', 'rev-parse', '--verify', '-q', pin], stdout=sp.PIPE, cwd=ROOT)
-        if identity.stdout.decode().strip() == tree:
-            helper = sp.check_output(['git', 'show', pin + '/workspace.py'], cwd=ROOT)
-            sp.run([sys.executable, '-', PACKAGES, '--out', out / 'work'],
-                   input=helper, cwd=ROOT, check=True)
-            return
-    raise ValueError(f'fetch {ref} or use the integrated checkout')
-
-
 def compile_tools(out):
     times = {}
-    shell = 'set -e; source "$1/scripts/env.sh"; engine_toolchain; cd "$3/work"; "$BLOOD" '
-    # Keep this checkout separate from both the engine's cache and the output.
-    with tempfile.TemporaryDirectory(prefix='articulation-') as tmp:
-        stage(Path(tmp))
-        for label, cmd in [('version', '--version'), ('check', 'check analytic'),
-                           ('test', 'test analytic'), ('build', 'build assemble.main -o "$2/assemble"'),
-                           ('probe', 'build analytic.main -o "$2/analytic"')]:
-            run(out, label, ['bash', '-c', shell + cmd, 'bash', ROOT, out, tmp], times)
+    shell = 'set -e; source "$1/scripts/env.sh"; engine_packages; engine_toolchain; "$BLOOD" '
+    for label, cmd in [('version', '--version'), ('build', 'build assemble.main -o "$2/assemble"'),
+                       ('probe', 'build analytic.main -o "$2/analytic"')]:
+        run(out, label, ['bash', '-c', shell + cmd, 'bash', ROOT, out], times)
     return times
 
 
@@ -75,7 +55,8 @@ def exercise(out, key):
     build = [out / 'assemble', 'build', 'input.json']
     run(d, 'build', [*build, '.'], times)
     for cmd, opts in [('check', window), ('render', ['--time', f'6/{fps}', '--out', 'still']),
-                      ('film', [*window, '--frames', '--out', 'film'])]:
+                      # Frames that are not averaged with their neighbours are the ones that render draws.
+                      ('film', [*window, '--steady', '0', '--frames', '--out', 'film'])]:
         camera = [] if cmd == 'check' else ['--camera', 'Eye']
         log = run(d, cmd, [ENGINE, cmd, 'scene.json', *camera, *opts], times)
         assert json.loads(log)['ok']
@@ -114,7 +95,7 @@ def main():
     out.mkdir(parents=True)
     ref = sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     summary = dict(head=ref, system=platform.system(), machine=platform.machine(),
-                   packages=json.loads(PACKAGES.read_text()), compile=compile_tools(out))
+                   compile=compile_tools(out))
     summary['assemble'] = digest((out / 'assemble').read_bytes())
     for key in 'ab':
         summary[key] = exercise(out, key)

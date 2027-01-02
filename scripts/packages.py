@@ -2,8 +2,8 @@
 """Copy the Blood packages of this repository into Bloodshot's workspace, where a package may be
 neither a link nor outside the workspace: scripts/packages.py REPOSITORY WORKSPACE
 
-A package is a folder in the root of the repository that holds a package.blood. The copies get a
-folder of their own there, blood-engine, and nothing beside it is ever touched. Only what Git would
+A package is a folder that holds a package.blood, in the root of the repository or in kits/. Both
+kinds land side by side, so a name may be used once. The copies get a folder of their own there, blood-engine, and nothing beside it is ever touched. Only what Git would
 take is copied, so nothing of private/ reaches a build or a log. What was written is remembered by
 its hash. Whatever else turns up in that folder is somebody's work: it is named, nothing is changed,
 and the build stops.
@@ -18,6 +18,7 @@ import subprocess
 import sys
 
 FOLDER = "blood-engine"
+KITS = "kits/"
 RECORD = ".blood-engine.json"
 # Blood has no way to embed a file, so the Studio script becomes a constant.
 SCRIPT, CONSTANT = "engine/assemble.luau", "engine/assemble_text.blood"
@@ -33,7 +34,7 @@ def digest(data):
 
 
 def sources(repo):
-    """Every file of every package, by its path from the root of the repository."""
+    """Every file of every package, by its path in the folder of the copies."""
     git = subprocess.run(["git", "-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if git.returncode:
@@ -41,18 +42,21 @@ def sources(repo):
     # A file that Git knows may be gone by now, or be a folder.
     listed = {n for n in os.fsdecode(git.stdout).split("\0") if n}
     names = sorted(n for n in listed if (repo / n).is_symlink() or (repo / n).is_file())
-    packages = {n.split("/")[0] for n in names if re.fullmatch(r"[^/]+/package\.blood", n)}
+    places = {n: n.removeprefix(KITS) for n in names}
+    packages = {p.split("/")[0] for p in places.values() if re.fullmatch(r"[^/]+/package\.blood", p)}
     if not packages:
         raise Stop("no folder here holds a package.blood that Git knows")
     for name in sorted(packages):
         if not re.fullmatch("[a-z][a-z0-9_]*", name):
             raise Stop(f"{name!r}: name a package folder with a-z, 0-9 and _")
+        if all(any(n.startswith(f"{root}{name}/") for n in names) for root in ("", KITS)):
+            raise Stop(f"{name} is both in the root and in {KITS}: give one of them another name")
     files = {}
     for name in names:
-        if name.split("/")[0] in packages:
+        if places[name].split("/")[0] in packages:
             if (repo / name).is_symlink():
                 raise Stop(f"{name} is a link: a package holds files only")
-            files[name] = (repo / name).read_bytes()
+            files[places[name]] = (repo / name).read_bytes()
     if SCRIPT in files:
         files[CONSTANT] = WRAP % files[SCRIPT]
     return files
