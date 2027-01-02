@@ -38,8 +38,11 @@ fn shade(v: Vertex) -> vec3f {
   // A hundredth of a percent of white, about a third of one screen level in the dark.
   let least = 1e-4 / max(view.lamp.w * view.size.z, 1e-9);
   var light = lit_past(lamp, v.at, n, way, v.color, v.surface, spheres, 8u, least);
-  let share = mirror_share(max(dot(n, way), 0.0), v.surface);
-  if (share > 0.0 && arrayLength(&blockers) > 1u) { light += share * mirrored(lamp, v.at, reflect(-way, n), spheres, least / share); }
+  // The length is asked first and on its own: Mesa 25.2 lavapipe crashes when only some pixels ask for it.
+  if (arrayLength(&blockers) > 1u) {
+    let share = mirror_share(max(dot(n, way), 0.0), v.surface);
+    if (share > 0.0) { light += share * mirrored(lamp, v.at, reflect(-way, n), spheres, least / share); }
+  }
   return view.lamp.w * light;
 }
 @fragment fn fs(v: Vertex) -> @location(0) vec4f {
