@@ -19,6 +19,30 @@ test "pose turns children with their parents" {
     assert std.f32.abs(at[6]-1.0f32) < 0.00001f32 && std.f32.abs(at[7]-1.0f32) < 0.00001f32
 }
 
+test "freedoms of one joint apply in the order listed" {
+    let parents = [-1i32, 0i32]
+    let rest = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
+    let at = [0.0f32; 6]
+    let turned = [0.0f32; 8]
+    // The root turns a quarter about z and slides 1 along x, its child slides
+    // first and turns after. So the root goes along y, the child along its own x.
+    let turnfirst = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.1f32, 0.0f32,
+                     0.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.01f32, 0.0f32,
+                     1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.01f32, 0.0f32,
+                     1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.1f32, 0.0f32]
+    assert pose(parents, rest, turnfirst, [1.5707964f32, 1.0f32, 1.0f32, 1.5707964f32], mut at, mut turned) == 1
+    assert std.f32.abs(at[0]) < 0.00001f32 && std.f32.abs(at[1]-1.0f32) < 0.00001f32
+    assert std.f32.abs(at[3]) < 0.00001f32 && std.f32.abs(at[4]-3.0f32) < 0.00001f32
+    // The other way round in both.
+    let slidefirst = [0.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.01f32, 0.0f32,
+                      0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.1f32, 0.0f32,
+                      1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.1f32, 0.0f32,
+                      1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.01f32, 0.0f32]
+    assert pose(parents, rest, slidefirst, [1.0f32, 1.5707964f32, 1.5707964f32, 1.0f32], mut at, mut turned) == 1
+    assert std.f32.abs(at[0]-1.0f32) < 0.00001f32 && std.f32.abs(at[1]) < 0.00001f32
+    assert std.f32.abs(at[3]) < 0.00001f32 && std.f32.abs(at[4]-1.0f32) < 0.00001f32
+}
+
 test "fit reaches a point the arm can reach and keeps the limits" {
     let (parents, rest) = arm()
     let radius = [0.0f32, 0.0f32, 0.0f32]
@@ -67,7 +91,7 @@ test "fit lays a segment on a rod and brings two joints together" {
     assert std.f32.abs(at[6]*at[6]+at[7]*at[7]-1.0f32) < 0.05f32
 }
 
-test "fit refuses wrong sizes, aims and children before parents" {
+test "fit refuses wrong sizes, aims, freedoms and children before parents" {
     let (parents, rest) = arm()
     let radius = [0.0f32, 0.0f32, 0.0f32]
     let limits = [-3.0f32, 3.0f32, -3.0f32, 3.0f32]
@@ -79,6 +103,15 @@ test "fit refuses wrong sizes, aims and children before parents" {
     assert ffi_fit(parents, rest, radius, hinges(), limits, norod, none, none, 1, mut values) == -1.0f32
     let back = [1i32, -1i32, 1i32]
     assert ffi_fit(back, rest, radius, hinges(), limits, none, none, none, 1, mut values) == -1.0f32
+    let pull = [0.0f32, 2.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, -1.0f32, 1.0f32]
+    assert ffi_fit(parents, rest, radius, hinges(), limits, pull, none, none, 1, mut values) == -1.0f32
+    // No such joint, no such kind, no step, a hold that pushes away.
+    for wrong in [(0u64, 0.5f32), (1u64, 2.0f32), (5u64, 0.0f32), (6u64, -1.0f32)] {
+        let (place, number) = wrong
+        let dof = hinges()
+        dof[place] = number
+        assert ffi_fit(parents, rest, radius, dof, limits, none, none, none, 1, mut values) == -1.0f32
+    }
     let at = [0.0f32; 6]
     let turned = [0.0f32; 12]
     assert ffi_pose(parents, rest, hinges(), values, mut at, mut turned) == -1

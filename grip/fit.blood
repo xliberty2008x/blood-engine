@@ -39,7 +39,8 @@ priv fn walk(parents: [i32], rest: [f32], dof: [f32], values: [f32], mut at: [f3
                 let s = std.f32.sin(values[d]*0.5f32)
                 local = times(local, Q { x: axis.x*s, y: axis.y*s, z: axis.z*s, w: std.f32.cos(values[d]*0.5f32) })
             } else {
-                shift = add(shift, mul(axis, values[d]))
+                // The turns listed before this slide turn its axis.
+                shift = add(shift, rotate(local, mul(axis, values[d])))
             }
         }
         let p = parents[j]
@@ -150,7 +151,8 @@ priv fn sized(parents: [i32], rest: [f32], radius: [f32], dof: [f32], values: [f
     }
     for d in 0u64..values.len() {
         let j = dof[d*7]
-        if !(j >= 0.0f32 && j < n.to_f32()) { return false }
+        if !(j >= 0.0f32 && j < n.to_f32()) || j.to_u64().to_f32() != j { return false }
+        if !(dof[d*7+1] == 0.0f32 || dof[d*7+1] == 1.0f32) { return false }
     }
     true
 }
@@ -159,10 +161,11 @@ priv fn sized(parents: [i32], rest: [f32], radius: [f32], dof: [f32], values: [f
 ///
 /// parents come before children, rest holds the joint positions of the open
 /// body with all rotations identity. dof: 7 numbers each, joint, kind (0 turns
-/// about the axis, 1 slides along it), axis xyz, then the freedom's usual step
-/// (about a tenth of a radian, or a centimetre for a slide) and how strongly
-/// the seed holds it. Freedoms of one joint apply
-/// in the order listed. at takes xyz per joint, turned a quaternion xyzw.
+/// about the axis, 1 slides along it), unit axis xyz, then the freedom's usual
+/// step (about a tenth of a radian, or a centimetre for a slide) and how
+/// strongly the seed holds it. Freedoms of one joint apply in the order listed,
+/// each in the axes the ones before it have turned. at takes xyz per joint,
+/// turned a quaternion xyzw. Returns 1, or -1 for sizes, joints and kinds.
 pub fn pose(parents: [i32], rest: [f32], dof: [f32], values: [f32], mut at: [f32], mut turned: [f32]) -> i32 {
     let n = parents.len()
     let none = [0.0f32; 64]
@@ -180,9 +183,13 @@ pub fn pose(parents: [i32], rest: [f32], dof: [f32], values: [f32], mut at: [f32
 ///   kind 0, joint to the place (a, b, c) with a weight per axis;
 ///   kind 1, its segment a distance b from the surface of rod number a;
 ///   kind 2, the joint a distance b from joint number a.
+/// Staying out of the rods and planes is one more want, as heavy as an aim of
+/// weight 36, so an aim far heavier than that can press a segment in.
+///
 /// values go in as the seed and come out solved, at most 64 freedoms and 64
-/// aims. Returns the cost left, lower
-/// is better, -1 for sizes, -4 for numbers that are not finite.
+/// aims. Returns the cost left, lower is better, -1 for sizes, joints, kinds,
+/// a step that is not positive or a negative weight, -4 for numbers that are
+/// not finite.
 pub fn fit(parents: [i32], rest: [f32], radius: [f32], dof: [f32], limits: [f32], aims: [f32],
            rods: [f32], planes: [f32], rounds: u64, mut values: [f32]) -> f32 {
     let n = parents.len()
@@ -197,6 +204,10 @@ pub fn fit(parents: [i32], rest: [f32], radius: [f32], dof: [f32], limits: [f32]
         if kind == 1.0f32 && !(aims[k+2] >= 0.0f32 && aims[k+2] < (rods.len()/8).to_f32()) { return -1.0f32 }
         if kind == 1.0f32 && parents[aims[k+1].to_u64()] < 0 { return -1.0f32 }
         if kind == 2.0f32 && !(aims[k+2] >= 0.0f32 && aims[k+2] < n.to_f32()) { return -1.0f32 }
+        if aims[k+5] < 0.0f32 || aims[k+6] < 0.0f32 || aims[k+7] < 0.0f32 { return -1.0f32 }
+    }
+    for d in 0u64..m {
+        if dof[d*7+5] <= 0.0f32 || dof[d*7+6] < 0.0f32 { return -1.0f32 }
     }
     if !finite(rest) || !finite(radius) || !finite(dof) || !finite(limits) || !finite(aims) { return -4.0f32 }
     if !finite(rods) || !finite(planes) || !finite(values) { return -4.0f32 }

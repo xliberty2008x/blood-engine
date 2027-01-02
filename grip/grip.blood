@@ -175,10 +175,10 @@ priv fn look(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32]
 /// one, as fingers wrap a handle.
 ///
 /// A segment that already overlaps an obstacle at `from` only stops the motion
-/// when it would go deeper into that one. However thin an obstacle is, the chain does not pass
-/// it, as long as the points of the chain go less than 6 m in all. Returns 1
-/// when something was touched, 0 when every joint reached `to`, -1 for sizes,
-/// -4 for numbers that are not finite.
+/// when it would go deeper into that one. However thin an obstacle is, the
+/// chain does not pass it, as long as the points of the chain go less than 6 m
+/// in all. Returns 1 when something was touched, 0 when every joint reached
+/// `to`, -1 for sizes, -4 for numbers that are not finite.
 pub fn close(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32],
              together: bool, mut angles: [f32]) -> i32 {
     let n = angles.len()
@@ -270,10 +270,11 @@ priv fn inside(p: V, rods: [f32], planes: [f32], gap: f32) -> Push {
     found
 }
 
-/// Move skin out of the obstacles. vertices: x y z nx ny nz each, the layout
-/// `rig.skin` writes. A moved vertex takes the normal of skin pressed against
-/// the surface, which faces into the obstacle. Returns the deepest overlap
-/// found before the move, in metres, or -1 for sizes.
+/// Move skin out of the obstacles and `gap` metres away from them. vertices:
+/// x y z nx ny nz each, the layout `rig.skin` writes. A moved vertex takes the
+/// normal of skin pressed against the surface, which faces into the obstacle.
+/// Returns the longest way out found before the move, the gap included, in
+/// metres, or -1 for sizes.
 ///
 /// Where two surfaces meet, a vertex goes to the crease between them. Between
 /// surfaces closer than 15 degrees it would fly far off, so there it may stay
