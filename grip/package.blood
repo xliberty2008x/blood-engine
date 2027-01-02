@@ -1,0 +1,6 @@
+Package {
+    name: "grip"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi { symbols: ["grip_*"] }
+}
