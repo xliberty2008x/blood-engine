@@ -1,0 +1,97 @@
+namespace clearance
+
+priv fn near(a:f64,b:f64) -> bool { std.f64.abs(a-b)<1.0e-12 }
+priv fn ids() -> [u32;3] { [0u32,1,2] }
+
+test "дві смуги перетинаються без накритих вершин" {
+    let x=[-3.0f32,0.75,-0.25, 3.0,0.75,-0.25, 3.0,0.75,0.25]
+    let z=[-0.25f32,0.5,-3.0, -0.25,0.5,3.0, 0.25,0.5,3.0]
+    let axis=[0.0f32,1.0,0.0]
+    let .Some(g)=measure(x,ids(),z,ids(),axis)? else { assert false; return }
+    assert near(g.distance,0.25) && near(g.upper[0],g.lower[0]) && near(g.upper[2],g.lower[2])
+    for k in 0u64..3 { assert g.upper_weights[k]<1.0 && g.lower_weights[k]<1.0 }
+    for i in 0u64..3 { x[3*i+1]-=0.5f32 }
+    let .Some(h)=measure(x,ids(),z,[0u32,2,1],axis)? else { assert false; return }
+    assert near(h.distance,-0.25)
+}
+
+test "висока внутрішня точка нижньої сітки" {
+    let top=[0.0f32,1.0,0.0, 4.0,1.0,0.0, 0.0,1.0,4.0]
+    let floor=[1.0f32,0.0,1.0,2.0,0.0,1.0,1.0,0.0,2.0,1.5,1.125,1.5]
+    let .Some(g)=measure(top,ids(),floor,[0u32,1,2,0,1,3],[0.0f32,8.0,0.0])? else { assert false; return }
+    assert g.upper_id==0 && g.lower_id==1 && g.distance== -0.125
+    assert g.lower_weights[2]==1.0 && g.upper_weights[0]==0.25
+    assert g.upper[0]==1.5 && g.lower[1]==1.125
+}
+
+test "зазор уздовж похилого напрямку в обох орієнтаціях" {
+    let a=[3.0f32,4.0,0.0, 3.0,4.0,1.0, 7.0,1.0,0.0]
+    let b=[0.0f32,0.0,0.0, 0.0,0.0,1.0, 4.0,-3.0,0.0]
+    let .Some(g)=measure(a,ids(),b,ids(),[3.0f32,4.0,0.0])? else { assert false; return }
+    let .Some(h)=measure(a,ids(),b,ids(),[-6.0f32,-8.0,0.0])? else { assert false; return }
+    assert near(g.distance,5.0) && near(h.distance,-5.0)
+    assert near(g.upper[0]-g.lower[0],3.0) && near(g.upper[1]-g.lower[1],4.0)
+}
+
+test "спільний край, окрема точка й незалежні висоти вертикальних граней" {
+    let a=[0.0f32,5.0,1.0, 0.0,1.0,2.0, 0.0,2.0,2.0]
+    let b=[0.0f32,0.0,2.0, 0.0,3.0,2.0, 0.0,3.0,4.0]
+    let axis=[0.0f32,1.0,0.0]
+    let .Some(g)=measure(a,ids(),b,ids(),axis)? else { assert false; return }
+    assert near(g.distance,-2.0)
+    assert g.upper[2]==2.0 && g.lower[2]==2.0
+    let .Some(p)=measure(a,[1u32,1,1],b,[1u32,1,1],axis)? else { assert false; return }
+    assert p.distance== -2.0
+    let .Some(q)=measure(a,[0u32,1,1],a,[0u32,2,2],axis)? else { assert false; return }
+    assert q.distance== -1.0
+}
+
+test "та сама проєкція, стійкий порядок граней і буфери ABI" {
+    let a=[0.0f32,0.0,0.0, 0.0,5.0,0.0, 0.0,0.0,5.0]
+    let b=[1.0f32,0.0,0.0, 1.0,5.0,0.0, 1.0,0.0,5.0]
+    let out=[-1.0f64;13]
+    let pair=[27u64,29]
+    let t=[0u32,1,2,0,1,2]
+    assert ffi_measure(a,t,b,t,[2.0f32,0.0,0.0],mut out,mut pair)==1
+    assert pair[0]==0 && pair[1]==0 && out[0]== -1.0
+    assert out[1]==0.0 && out[4]==1.0 && out[7]==1.0 && out[10]==1.0
+}
+
+test "відсутній перетин або помилка лишають обидва виходи без змін" {
+    let a=[0.0f32,1.0,0.0,1.0,1.0,0.0,0.0,1.0,1.0]
+    let b=[1.0f32,0.0,1.0,1.0,0.0,2.0,2.0,0.0,1.0]
+    let axis=[0.0f32,1.0,0.0]
+    let out=[-4.0f64;13]
+    let pair=[81u64,42]
+    assert ffi_measure(a,ids(),b,ids(),axis,mut out,mut pair)==0
+    assert ffi_measure(a,ids(),b,[],axis,mut out,mut pair)== -1
+    assert ffi_measure(a,ids(),b,[0u32,1,2,1,2,3],axis,mut out,mut pair)== -3
+    assert ffi_measure(a,ids(),b,ids(),[0.0f32;3],mut out,mut pair)== -4
+    b[8]=std.f32.from_bits(0x7fc00000u32)
+    assert ffi_measure(a,ids(),b,ids(),axis,mut out,mut pair)== -2
+    for x in out { assert x== -4.0 }
+    assert pair[0]==81 && pair[1]==42
+}
+
+test "обидві ваги ребра зберігаються біля його кінця" {
+    let s=std.f32.from_bits(0x10000000u32)
+    let point=[s,s+s,0.0]
+    let edge=[1.0f32,1.0,0.0,0.0,0.0,0.0]
+    let axis=[0.0f32,1.0,0.0]
+    let p=[0u32,0,0]
+    let .Some(g)=measure(point,p,edge,[0u32,1,1],axis)? else { assert false; return }
+    assert g.distance==s.to_f64() && g.lower[1]==s.to_f64() && g.lower_weights[0]==s.to_f64()
+    let .Some(h)=measure(point,p,edge,[1u32,0,0],axis)? else { assert false; return }
+    assert h.distance==g.distance && h.lower[0]==g.lower[0]
+}
+
+test "зовнішня точка біля спільної прямої та межа діапазону f32" {
+    let s=std.f32.from_bits(0x01000000u32)
+    let p=[0u32,0,0]
+    let point=[-s,s,0.0]
+    let plane=[1.0f32,0.0,1.0, 0.0,0.0,0.0, 1.0,0.0,0.0]
+    let axis=[0.0f32,s,0.0]
+    let .None=measure(point,p,plane,ids(),axis)? else { assert false; return }
+    let .Some(g)=measure([s,s,s],p,plane,ids(),axis)? else { assert false; return }
+    assert g.distance==s.to_f64() && g.lower[0]==s.to_f64() && g.lower[2]==s.to_f64()
+}
