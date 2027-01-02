@@ -1,0 +1,166 @@
+namespace face
+
+@derive(Show, std.Json)
+pub struct SeamProblem {
+    pub code: i32
+    pub index: u64
+    pub message: str
+}
+
+// Sum the two largest magnitudes first. When they cancel, the
+// remaining (possibly much smaller) input has not yet been rounded off.
+priv fn seam_sum(a: f64, b: f64, c: f64) -> f64 {
+    let x = std.f64.abs(a)
+    let y = std.f64.abs(b)
+    let z = std.f64.abs(c)
+    if x <= y && x <= z { return (b+c)+a }
+    if y <= z { return (a+c)+b }
+    (a+b)+c
+}
+
+// Orthogonal projection onto lo <= joint <= hi, hi-lo >= width.
+// If the two independent bounds do not suffice, the optimum has
+// hi = lo + width. Minimize on that line, then clip to its feasible part.
+// The finite output interval also matters for joints near +/- f32::MAX.
+priv fn seam_pair(low: f32, high: f32, joint: f32, width: f32, close: f32) -> [f32; 2] {
+    if close == 1.0f32 { return [joint, joint] }
+    let a = low.to_f64()
+    let b = high.to_f64()
+    let s = joint.to_f64()
+    let w = width.to_f64()
+    let x = std.num.min(a, s)
+    let y = std.num.max(b, s)
+    let room = 3.4028234663852886e38
+    let short = seam_sum(y, -x, -w) < 0.0
+    // Round each endpoint separately. Recovering one by adding w to
+    // the other would lose a small offset near the opposite edge.
+    let l = if short {
+        std.num.min(std.num.min(s, room-w), std.num.max(std.num.max(-room, s-w), 0.5*seam_sum(a,b,-w)))
+    } else { x }
+    let h = if short {
+        std.num.min(std.num.min(room, s+w), std.num.max(std.num.max(s, w-room), 0.5*seam_sum(a,b,w)))
+    } else { y }
+    let t = close.to_f64()
+    // Weighted endpoints preserve a small coordinate at t=0.
+    let lo = std.num.min(s, (1.0-t)*l+t*s)
+    let hi = std.num.max(s, (1.0-t)*h+t*s)
+    [lo.to_f32(),hi.to_f32()]
+}
+
+// Disjoint rows and output. Validate every row before the first write.
+pub fn seam_pairs(rows: [f32], mut out: [f32]) fails { SeamProblem } {
+    if rows.len()%5 != 0 || out.len() != (rows.len()/5)*2 {
+        fail SeamProblem {code: -1, index: rows.len(), message: "Use 5 input and 2 output values per pair."}
+    }
+    for j in 0u64..rows.len()/5 {
+        let i = 5*j
+        for k in 0u64..5 {
+            if !std.f32.is_finite(rows[i+k]) {
+                fail SeamProblem {code: -2, index: i+k, message: "Use finite coordinates, widths and closure fractions."}
+            }
+        }
+        if rows[i+3] < 0.0f32 {
+            fail SeamProblem {code: -3, index: i+3, message: "Use a nonnegative opening width."}
+        }
+        if rows[i+4] < 0.0f32 || rows[i+4] > 1.0f32 {
+            fail SeamProblem {code: -4, index: i+4, message: "Set the closure fraction between 0 and 1."}
+        }
+    }
+    for j in 0u64..rows.len()/5 {
+        let i = 5*j
+        let pair = seam_pair(rows[i], rows[i+1], rows[i+2], rows[i+3], rows[i+4])
+        out[2*j] = pair[0]
+        out[2*j+1] = pair[1]
+    }
+}
+
+@export("seam_close")
+pub fn seam_close(rows: [f32], mut out: [f32]) -> i32 {
+    try { seam_pairs(rows, mut out)?; 1 } catch { e => e.code }
+}
+
+test "seam: crossing panels, asymmetric target and coincident endpoints" {
+    let dst = [0.0f32; 8]
+    assert seam_close([3.0f32,1.0,2.0,0.5,0.5, -4.0,3.0,2.0,1.0,0.25,
+                       2.0,3.0,5.0,0.0,0.5, -7.0,6.0,-3.0,8.0,1.0], mut dst) == 1
+    assert dst[0] == 1.875f32 && dst[1] == 2.125f32
+    assert dst[2] == -2.5f32 && dst[3] == 2.75f32
+    assert dst[4] == 3.5f32 && dst[5] == 5.0f32
+    assert dst[6] == -3.0f32 && dst[7] == -3.0f32
+}
+
+test "seam: compare the nearest admissible pair with a grid search" {
+    // Integer data have integer or half-integer optima. Enumerate the
+    // feasible pairs on that lattice independently of the projection.
+    for i in 0u64..7 {
+        for j in 0u64..7 {
+            let a = i.to_f32()-3.0f32
+            let b = j.to_f32()-3.0f32
+            for k in 0u64..4 {
+                let width = k.to_f32()
+                let pair = seam_pair(a,b,0.0f32,width,0.0f32)
+                assert pair[0] <= 0.0f32 && pair[1] >= 0.0f32 && pair[1]-pair[0] >= width
+                let cost = (pair[0]-a)*(pair[0]-a)+(pair[1]-b)*(pair[1]-b)
+                for m in 0u64..13 {
+                    for n in 0u64..13 {
+                        let x = -0.5f32*m.to_f32()
+                        let y = 0.5f32*n.to_f32()
+                        if y-x >= width { assert cost <= (a-x)*(a-x)+(b-y)*(b-y) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "seam: order, reflection and monotone approach to the contact" {
+    for i in 0u64..32 {
+        let t = i.to_f32()/32.0f32
+        let p = seam_pair(5.0f32,-2.0,1.0,4.0,t)
+        let r = seam_pair(2.0f32,-5.0,-1.0,4.0,t)
+        let q = seam_pair(5.0f32,-2.0,1.0,4.0,t+0.03125f32)
+        assert p[0] == -r[1] && p[1] == -r[0]
+        assert p[0] <= q[0] && q[0] <= 1.0f32 && q[1] >= 1.0f32 && q[1] <= p[1]
+    }
+}
+
+test "seam: keep finite endpoints at large scales" {
+    let big = 3.4028234663852886e38f32
+    let pair = seam_pair(big,big,big,big,0.0f32)
+    assert pair[0] == 0.0f32 && pair[1] == big
+    let z = seam_pair(-big,big,1.0f32,0.0f32,1.0f32)
+    assert z[0] == 1.0f32 && z[1] == 1.0f32
+}
+
+test "seam: cancellation preserves the small opening and the small endpoint" {
+    let big = 1e20f32
+    let a = seam_pair(big,-big,0.0f32,2.0,0.0)
+    assert a[0] == -1.0f32 && a[1] == 1.0f32
+    let b = seam_pair(2.0f32,-big,0.0,big,0.0)
+    assert b[0] == -big && b[1] == 1.0f32
+    let c = seam_pair(-big,-1.0,-2.0,big,0.0)
+    assert c[0] == -big && c[1] == -0.5f32
+    let mirror = seam_pair(big,-2.0,0.0,big,0.0)
+    assert mirror[0] == -1.0f32 && mirror[1] == big
+}
+
+test "seam: report input position and reject the entire batch before writing" {
+    let out = [9.0f32; 4]
+    let idx = try {
+        seam_pairs([0.0f32,1.0,0.5,0.0,0.0, 0.0,3.0,2.0,-1.0,0.0], mut out)?
+        99u64
+    } catch { e => e.index }
+    assert idx == 8
+    assert seam_close([0.0f32,1.0,2.0,0.0,0.4,1.0,3.0,2.0,1.0,1.1], mut out) == -4
+    assert seam_close([0.0f32,1.0,2.0,0.0,0.4], mut out) == -1
+    let rows = [0.0f32; 10]
+    assert seam_close(rows[0..0], mut out[0..0]) == 1
+    for k in 5u64..10 {
+        for bad in [std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY] {
+            rows[k] = bad
+            assert seam_close(rows, mut out) == -2
+        }
+        rows[k] = 0.0f32
+    }
+    for i in 0u64..4 { assert out[i] == 9.0f32 }
+}

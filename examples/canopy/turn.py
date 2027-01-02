@@ -1,7 +1,6 @@
 """Reproducible turn, stop and recoil in local coordinates.
 
-Choose --blood with the drape and mantle packages in --modules, or
---lib with all three FFI symbols in a single application library.
+Choose --blood, or --lib with the groom symbols in an application library.
 No renderer, file assets, network or third-party Python packages.
 """
 import argparse
@@ -94,25 +93,19 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--blood',type=Path)
     source.add_argument('--lib',type=Path)
-    parser.add_argument('--modules',type=Path,default=ROOT)
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
-        modules = []
-        for name in ('canopy','drape','mantle'):
-            if args.lib:
-                lib = args.lib.resolve(strict=True)
-            else:
-                folder = (ROOT if name=='canopy' else args.modules)/name
-                if not (folder/'package.blood').exists():
-                    parser.error('Supply --modules pointing to a tree containing drape and mantle')
-                work = Path(tmp)/name
-                work.mkdir()
-                for file in folder.glob('*.blood'):
-                    shutil.copyfile(file, work/file.name)
-                lib = work.parent/(name+('.dylib' if sys.platform=='darwin' else '.so'))
-                subprocess.run([args.blood.resolve(strict=True),'build',name,'--emit','cdylib',
-                                '-o','../'+lib.name],cwd=work,stdout=sys.stderr,check=True)
-            modules.append(bind(C.CDLL(str(lib)),name))
+        if args.lib:
+            lib = args.lib.resolve(strict=True)
+        else:
+            work = Path(tmp)/'groom'
+            work.mkdir()
+            for file in (ROOT/'groom').glob('*.blood'):
+                shutil.copyfile(file, work/file.name)
+            lib = work.parent/('groom.dylib' if sys.platform=='darwin' else 'groom.so')
+            subprocess.run([args.blood.resolve(strict=True),'build','groom','--emit','cdylib',
+                            '-o','../'+lib.name],cwd=work,stdout=sys.stderr,check=True)
+        modules = [bind(C.CDLL(str(lib)),name) for name in ('canopy','drape','mantle')]
         results = []
         for profile in PROFILES:
             ref = simulate(modules,profile,1.,1)

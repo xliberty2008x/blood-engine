@@ -1,5 +1,5 @@
 Package {
     name: "fibre"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["fibre_*"] }
+    ffi: Ffi { symbols: ["fibre_*", "layer_flux", "azimuth_*"] }
 }

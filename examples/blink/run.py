@@ -29,10 +29,10 @@ def main():
             src = folder / "blink"
             start = perf_counter()
             src.mkdir()
-            for f in (ROOT / "blink").glob("*.blood"):
+            for f in (ROOT / "face").glob("*.blood"):
                 shutil.copyfile(f, src / f.name)
             lib = folder / ("blink.dylib" if sys.platform == "darwin" else "blink.so")
-            cmd = ["build", "blink", "--emit", "cdylib", "-o", "../" + lib.name]
+            cmd = ["build", "face", "--emit", "cdylib", "-o", "../" + lib.name]
             if args.blood:
                 cmd = [Path(shutil.which(args.blood) or args.blood).resolve(), *cmd]
             else:

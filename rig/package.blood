@@ -1,5 +1,5 @@
 Package {
     name: "rig"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["rig_*"] }
+    ffi: Ffi { symbols: ["rig_*", "linkage_*", "digits_*", "inertial_*"] }
 }

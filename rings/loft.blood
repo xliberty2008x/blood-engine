@@ -1,0 +1,230 @@
+namespace rings
+
+@derive(Copy)
+priv struct P { x: f64, y: f64, z: f64 }
+priv fn xyz(a: [f64], i: u64) -> P { P { x:a[i], y:a[i+1], z:a[i+2] } }
+priv fn P.dot(p: P, b: P) -> f64 { p.x*b.x+p.y*b.y+p.z*b.z }
+priv fn P.mul(p: P, x: f64) -> P { P { x:p.x*x, y:p.y*x, z:p.z*x } }
+priv fn P.plus(p: P, b: P) -> P { P { x:p.x+b.x, y:p.y+b.y, z:p.z+b.z } }
+priv fn P.cross(p: P, b: P) -> P {
+    P { x:p.y*b.z-p.z*b.y, y:p.z*b.x-p.x*b.z, z:p.x*b.y-p.y*b.x }
+}
+priv fn P.unit(p: P) -> P { p.mul(1.0/std.f64.sqrt(p.dot(p))) }
+priv fn P.rotate(p: P, v: P, w: f64) -> P {
+    let twice = v.cross(p).mul(2.0)
+    p.plus(twice.mul(w)).plus(v.cross(twice))
+}
+priv fn P.put(p: P, mut out: [f32], i: u64) {
+    out[i]=p.x.to_f32()
+    out[i+1]=p.y.to_f32()
+    out[i+2]=p.z.to_f32()
+}
+priv fn P.fits(p: P) -> bool {
+    std.f32.is_finite(p.x.to_f32()) && std.f32.is_finite(p.y.to_f32()) && std.f32.is_finite(p.z.to_f32())
+}
+
+priv fn P.project(t: P, hint: P) -> P {
+    let u = t.unit()
+    let d = hint.plus(u.mul(-hint.dot(u)))
+    if d.dot(d) > 1.0e-10*hint.dot(hint) { return d.unit() }
+    let axis = if std.f64.abs(u.z)<0.9 { P{x:0.0,y:0.0,z:1.0} } else { P{x:1.0,y:0.0,z:0.0} }
+    u.cross(axis).unit()
+}
+
+priv fn shape(sides: u64, rows: u64, flags: u32, size: u64) -> bool {
+    sides>=3 && rows>=2 && sides<=4294967296u64/rows && flags<=3 && !(rows==2 && flags==3)
+        && size==6*rows*sides
+}
+
+// path contains (cx,cy,cz,half-width,half-depth) per row. Project the
+// preceding width onto the next normal plane, using hint for row zero.
+// The first/last ring may collapse to a point (bits 0/1 as in rings).
+pub fn sections(path: [f64], hint: [f64], sides: u64, flags: u32, mut out: [f32]) -> i32 {
+    let rows = path.len()/5
+    if path.len()%5!=0 || hint.len()!=3 || !shape(sides,rows,flags,out.len()) { return -1 }
+    for x in path { if !std.f32.is_finite(x.to_f32()) { return -2 } }
+    let across = xyz(hint,0)
+    if !across.fits() || !(across.dot(across)>0.0) { return -2 }
+    for pass in 0u64..2u64 {
+        let side = across
+        for j in 0u64..rows {
+            let lo = if j==0 { 0u64 } else { j-1 }
+            let hi = if j+1<rows { j+1 } else { j }
+            let center = xyz(path,5*j)
+            let a = xyz(path,5*lo)
+            let b = xyz(path,5*hi)
+            let d = b.plus(a.mul(-1.0))
+            if !(d.dot(d)>0.0) || (j>0 && center.x==a.x && center.y==a.y && center.z==a.z) { return -3 }
+            let t = d.unit()
+            side = t.project(side)
+            let depth = t.cross(side)
+            let pole = (j==0 && flags&1u32!=0) || (j+1==rows && flags&2u32!=0)
+            let rx = path[5*j+3]
+            let rz = path[5*j+4]
+            if rx<0.0 || rz<0.0 || (!pole && (rx.to_f32()==0.0f32 || rz.to_f32()==0.0f32)) { return -4 }
+            for k in 0u64..sides {
+                let angle = 2.0*std.f64.PI*(k.to_f64()/sides.to_f64())
+                let p = if pole { center } else {
+                    center.plus(side.mul(rx*std.f64.cos(angle))).plus(depth.mul(rz*std.f64.sin(angle)))
+                }
+                let i = 6*(j*sides+k)
+                if pass==0 {
+                    if !p.fits() { return -5 }
+                } else {
+                    p.put(mut out,i)
+                    for h in 3u64..6u64 { out[i+h]=0.0f32 }
+                }
+            }
+        }
+    }
+    1
+}
+
+// Closed meridians with a shared pole per end. Analytic normals and
+// optional unit-sphere coordinates for caller-defined material fields.
+pub fn ellipsoid(center: [f64], radii: [f64], rotation: [f64], sides: u64, rows: u64,
+                 mut out: [f32], mut sphere: [f64]) -> i32 {
+    if center.len()!=3 || radii.len()!=3 || rotation.len()!=4 || !shape(sides,rows,3,out.len())
+        || (sphere.len()!=0 && sphere.len()!=3*rows*sides) { return -1 }
+    let origin = xyz(center,0)
+    let size = xyz(radii,0)
+    let axis = xyz(rotation,0)
+    let w = rotation[3]
+    let length2 = axis.dot(axis)+w*w
+    if !origin.fits() || !size.fits() || !(std.f64.abs(length2-1.0)<=1.0e-5) { return -2 }
+    // Keep full precision authoring values and normalize float inputs.
+    let factor = if std.f64.abs(length2-1.0)>1.0e-12 {1.0/std.f64.sqrt(length2)} else {1.0}
+    let vq = axis.mul(factor)
+    let qw = w*factor
+    for v in radii { if !(v.to_f32()>0.0f32) { return -4 } }
+    for pass in 0u64..2u64 {
+        for j in 0u64..rows {
+            let beta = std.f64.PI*(j.to_f64()/(rows-1).to_f64()-0.5)
+            let r = if j==0 || j+1==rows { 0.0 } else { std.f64.cos(beta) }
+            for k in 0u64..sides {
+                let a = 2.0*std.f64.PI*(k.to_f64()/sides.to_f64())
+                let x = r*std.f64.cos(a)
+                let y = std.f64.sin(beta)
+                let z = -r*std.f64.sin(a)
+                let local = P { x:x*size.x, y:y*size.y, z:z*size.z }
+                let point = origin.plus(local.rotate(vq,qw))
+                if pass == 0 {
+                    if !point.fits() { return -5 }
+                } else {
+                    let i = j*sides+k
+                    let grad = P { x:x/size.x, y:y/size.y, z:z/size.z }
+                    point.put(mut out,6*i)
+                    grad.unit().rotate(vq,qw).put(mut out,6*i+3)
+                    if sphere.len()>0 {
+                        sphere[3*i]=x
+                        sphere[3*i+1]=y
+                        sphere[3*i+2]=z
+                    }
+                }
+            }
+        }
+    }
+    1
+}
+
+@export("loft_sections")
+pub fn ffi_sections(path: [f64], hint: [f64], sides: u64, flags: u32, mut out: [f32]) -> i32 {
+    sections(path,hint,sides,flags,mut out)
+}
+
+@export("loft_ellipsoid")
+pub fn ffi_ellipsoid(center: [f64], radii: [f64], rotation: [f64], sides: u64, rows: u64,
+                     mut out: [f32], mut sphere: [f64]) -> i32 {
+    ellipsoid(center,radii,rotation,sides,rows,mut out,mut sphere)
+}
+test "positive Y maps ordered quarter turns to X and negative Z" {
+    let p = [1.0f64,-1.0,3.0,0.5,0.2, 1.0,1.0,3.0,2.0,1.0]
+    let hint = [3.0f64,2.0,0.0]
+    let x = [0.0f32;48]
+    assert ffi_sections(p,hint,4,0,mut x)==1
+    assert x[0]==1.5 && x[1]==-1.0 && x[2]==3.0
+    assert x[6]==1.0 && x[8]==2.8
+    assert x[24]==3.0 && x[32]==2.0 && x[36]== -1.0 && x[44]==4.0
+}
+
+test "a bend lies in its bisector plane with different half widths" {
+    let path = [0.0f64,0.0,0.0,0.0,0.0, 0.0,1.0,0.0,2.0,0.25, 0.0,1.0,1.0,0.0,0.0]
+    let hint = [1.0f64,0.0,0.0]
+    let x = [0.0f32;144]
+    assert sections(path,hint,8,3,mut x)==1
+    for j in 0u64..8u64 {
+        let i = 6*j
+        assert x[i]==0.0 && x[i+1]==0.0 && x[i+2]==0.0
+        assert x[i+96]==0.0 && x[i+97]==1.0 && x[i+98]==1.0
+        let a = x[i+48].to_f64()
+        let b = x[i+49].to_f64()-1.0
+        let c = x[i+50].to_f64()
+        assert std.f64.abs(b+c)<0.000001
+        assert std.f64.abs(a*a/4.0+16.0*(b*b+c*c)-1.0)<0.000001
+    }
+}
+
+test "parallel guide has deterministic nonzero fallback on the Z axis" {
+    let p = [3.0f64,2.0,-1.0,1.0,1.0, 3.0,2.0,1.0,1.0,1.0]
+    let hint = [0.0f64,0.0,1.0]
+    let x = [0.0f32;48]
+    assert sections(p,hint,4,0,mut x)==1
+    assert x[0]==3.0 && x[1]==3.0 && x[2]== -1.0
+    assert x[6]==2.0 && x[7]==2.0 && x[8]== -1.0
+    for j in 0u64..4u64 { assert x[6*j]==x[24+6*j] && x[6*j+1]==x[25+6*j] }
+}
+
+test "rotated triaxial ellipsoid, analytic normal and local coordinates" {
+    let root = [1.0f64,2.0,3.0]
+    let radii = [3.0f64,1.0,0.5]
+    let q = [0.0f64,0.0,0.7071067811865476,0.7071067811865476]
+    let x = [0.0f32;240]
+    let d = [0.0f64;120]
+    let q32 = [0.0f64,0.0,0.70710677,0.70710677]
+    let none: Vec<f64> = []
+    assert ellipsoid(root,radii,q32,8,5,mut x,mut none)==1
+    assert std.f32.abs(x[97]-5.0f32)<0.000001f32
+    assert ffi_ellipsoid(root,radii,q,8,5,mut x,mut d)==1
+    for j in 0u64..40u64 {
+        // Undo a positive 90 degree turn about Z. Compare the stored
+        // normal to the gradient of the implicit quadratic surface.
+        let a = x[6*j+1].to_f64()-2.0
+        let b = 1.0-x[6*j].to_f64()
+        let c = x[6*j+2].to_f64()-3.0
+        assert std.f64.abs(a*a/9.0+b*b+4.0*c*c-1.0)<0.000001
+        assert std.f64.abs(d[3*j]-a/3.0)+std.f64.abs(d[3*j+1]-b)+std.f64.abs(d[3*j+2]-c*2.0)<0.000001
+        let g = std.f64.sqrt(a*a/81.0+b*b+c*c*16.0)
+        assert std.f64.abs(x[6*j+3].to_f64()*g+b)<0.000001
+        assert std.f64.abs(x[6*j+4].to_f64()*g-a/9.0)<0.000001
+        assert std.f64.abs(x[6*j+5].to_f64()*g-c*4.0)<0.000001
+    }
+}
+
+test "reject malformed or folded path before writing" {
+    let p = [0.0f64,0.0,0.0,1.0,1.0, 0.0,1.0,0.0,1.0,1.0, 0.0,0.0,0.0,1.0,1.0]
+    let hint = [1.0f64,0.0,0.0]
+    let x = [-7.0f32;72]
+    assert sections(p,hint,18446744073709551615u64,0,mut x)== -1
+    assert sections(p,hint,4,0,mut x)== -3
+    p[11]=1.0
+    assert sections(p,hint,4,0,mut x)== -3
+    p[11]=2.0
+    p[14]=0.0
+    assert sections(p,hint,4,0,mut x)== -4
+    p[14]=1.0e-100
+    assert sections(p,hint,4,0,mut x)== -4
+    p[14]=std.f64.sqrt(-1.0)
+    assert sections(p,hint,4,0,mut x)== -2
+    p[14]=3.0e38
+    p[2]=3.0e38
+    p[7]=3.0e38
+    p[12]=3.0e38
+    assert sections(p,hint,4,0,mut x)== -5
+    let q = [1.0f64,0.0,0.0,0.0]
+    let d = [5.0f64;36]
+    assert ellipsoid(hint,hint,q,4,3,mut x,mut d)== -4
+    q[0]=0.0
+    assert ellipsoid(hint,hint,q,4,3,mut x,mut d)== -2
+    for v in x { assert v== -7.0 }
+    for v in d { assert v==5.0 }
+}

@@ -1,5 +1,0 @@
-Package {
-    name: "vane"
-    version: "0.1.0"
-    ffi: Ffi { symbols: ["vane_*"] }
-}

@@ -39,16 +39,16 @@ cp "$here"/core/*.blood "$tmp/src/"
 # A single runtime owns the FFI error channel. Merge only the selected translation
 # units into one namespace, preserving the @export names of shared packages.
 units=(
-    lens/aperture azimuth/profile bend/bendarc blink/fold blink/sky blink/sweep bend/bulk
-    canopy/drag canopy/response capillary/bridge cushion/shape digits/solve drape/beam
-    drive/drive fibre/scatter fixation/aim fleece/field bend/flexure optics/glint_arc optics/glint
-    groom/fibers groom/spring groom/strand inertial/reaction labial/fold lens/optics
-    lidarc/curve bend/loadlag mantle/offset particles/mote muscle/activation orbit/socket
-    lens/photometry pile/contact pulse/envelope reed/profile optics/refract
+    lens/aperture fibre/azimuth bend/bendarc face/blink_fold face/blink_sky face/blink bend/bulk
+    groom/canopy_drag groom/canopy groom/capillary rings/cushion rig/digits groom/drape
+    drive/drive fibre/scatter face/fixation groom/fleece bend/flexure optics/glint_arc optics/glint
+    groom/fibers groom/spring groom/strand rig/inertial face/labial lens/optics
+    face/lidarc bend/loadlag groom/mantle particles/mote muscle/activation face/orbit
+    lens/photometry groom/pile pulse/envelope groom/reed optics/refract
     optics/relief rig/anchors rig/curve rig/cursor rig/pose bend/rimarc rings/contact
-    rings/grid rings/tests sculpt/brush seam/pair bend/seatspan bend/seatspan_tests
-    optics/skylobe subpixel/filter collide/sweep tuft/contact bend/twist twostream/layer
-    vellus/ribbon weave/pull particles/wetfilm
+    rings/grid rings/tests sculpt/brush face/seam bend/seatspan bend/seatspan_tests
+    optics/skylobe groom/subpixel collide/sweep groom/tuft bend/twist fibre/twostream
+    groom/vellus groom/weave particles/wetfilm
     curlspan/strip sectionfan/profile sectionfan/profile_tests
 )
 for unit in "${units[@]}"; do

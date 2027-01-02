@@ -51,7 +51,7 @@ pub fn Mesh.oval(mut m:Mesh,center:V,size:V,orient:Q,paint:V,skin:Bind,n:u64,ste
     let pivot=[center.x,center.y,center.z]
     let radii=[size.x,size.y,size.z]
     let rot=[orient.x,orient.y,orient.z,orient.w]
-    if loft.ellipsoid(pivot,radii,rot,n,rows,mut grid,mut sphere)!=1 { m.fault="oval"; return }
+    if rings.ellipsoid(pivot,radii,rot,n,rows,mut grid,mut sphere)!=1 { m.fault="oval"; return }
     for i in 0u64..(rows*n) {
         let d=sphere[3*i+1]*gradient.y+gradient.z*sphere[3*i+2]+gradient.x*sphere[3*i]
         let c=paint.mul(1.0+variation*d)
@@ -71,7 +71,7 @@ pub fn Mesh.pipe(mut m:Mesh,path:[Knot],across:V,n:u64,caps:bool) {
     }
     let flags=if caps {3u32}else{0u32}
     let hint=[across.x,across.y,across.z]
-    if loft.sections(profile,hint,n,flags,mut flat)!=1 ||
+    if rings.sections(profile,hint,n,flags,mut flat)!=1 ||
         rings.ring_normals(n,count,flags,6,mut flat)!=1 { m.fault="pipe"; return }
     for j in 0u64..count {
         for k in 0u64..n {
