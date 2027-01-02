@@ -133,13 +133,10 @@ pub fn prepare(p: Profile) -> (Setup, State) fails { Problem } {
         }
     }
     // Форма спокою один раз. Рух і поправка до дотику застосовуються у кожній позі.
-    let pad = try { cloth.drape(cloth.Grid { cols:p.cols, rows:p.rows, width:p.width, length:p.length, height:0.0 },
-        .Pins(p.pins.clone()), cloth.Motion { dt:1.0/120.0, steps:60 })? }
-    catch { e => fail problem(e.code,e.at,e.hint) }
+    let pad = sheet(p.cols.to_u64(),p.rows.to_u64(),p.width,p.length,0.0)
+    hang(p,mut pad.positions)?
     let span = (side-1).to_f32()*p.pitch
-    let bed = try { cloth.drape(cloth.Grid { cols:p.side, rows:p.side, width:span, length:span, height:p.layer },
-        .Pins([0]),cloth.Motion { dt:1.0/120.0, steps:0 })? }
-    catch { e => fail problem(e.code,e.at,e.hint) }
+    let bed = sheet(side,side,span,span,p.layer)
     let rest = part("pad",pad.positions,pad.indices)?
     let skin = Vec.filled(n*14,0.0f32)
     let sag = 0.0f32

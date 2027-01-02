@@ -4,6 +4,7 @@ Package {
         Dep { name: "core" }
         Dep { name: "rig" }
         Dep { name: "cloth" }
+        Dep { name: "contact" }
         Dep { name: "collide" }
         Dep { name: "groom" }
         Dep { name: "cuepcm" }

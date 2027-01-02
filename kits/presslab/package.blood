@@ -1,6 +1,6 @@
 Package {
-    name: "driver"
-    entry: "driver.main"
+    name: "presslab"
+    entry: "presslab.main"
     caps: [.Fs, .Env, .Stdio]
     deps: [Dep { name: "press" }]
 }

@@ -1,4 +1,15 @@
-namespace driver
+namespace presslab
+
+// Звук без заголовка: f32, молодший байт перший.
+fn little(samples: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in samples { out.push_u32_le(x.to_bits()) }
+    out
+}
+
+test "відліки пишуться молодшим байтом уперед" {
+    assert little([0.25f32,0.125])==[0u8,0,128,62,0,0,0,62]
+}
 
 fn sample(args: [str]) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, press.Problem } {
     let profile = std.json.decode<press.Profile>(std.sys.Fs.read_text(args[0])?)?
@@ -20,15 +31,13 @@ fn sample(args: [str]) needs { std.sys.Fs } fails { std.sys.IoError, std.Malform
         std.sys.write_text("sample_$i.json",std.json.encode(frame.data))?
         all.push(frame.data.clone())
         let block = press.impulses([frame.data],setup.edges[i],setup.edges[i+1])?
-        let bytes: Vec<u8> = []
-        for v in block { bytes.push_u32_le(v.to_bits()) }
+        let bytes = little(block)
         std.sys.Fs.write("block_$i.f32le",bytes)?
         blocks.append_copy(bytes)
         state = after
     }
     let complete = press.impulses(all,first,setup.edges[profile.pts.len()])?
-    let check: Vec<u8> = []
-    for x in complete { check.push_u32_le(x.to_bits()) }
+    let check = little(complete)
     if check.len()!=blocks.len() {
         fail press.Problem { code:"length", at:"pcm", message:"звір довжини блоків" }
     }

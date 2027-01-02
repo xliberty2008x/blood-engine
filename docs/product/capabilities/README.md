@@ -72,7 +72,7 @@
 | Частинки й сипке | Політ частинок, снігопад без кінця наживо, пил, удар об сферу, плівка рідини, пісок і слід, сніг з уламками, рваним краєм і втоптаним кольором ([приклад із кадром](../../../examples/snow/run.sh)) | `particles`, `mote`, `flurry`, `sweep`, `wetfilm`, `sand` |
 | Камера й оптика | Розмиття, діафрагма, витримка, крива плівки, рельєф, заломлення, сферичне джерело | `lens`, `aperture`, `shutter`, `photometry`, `relief`, `refract`, `skylobe` |
 | Звук і час | Акцент, збіг звуку з подією, рух за гучністю, нерівні кадри, доріжка без втрат у MP4 | `pulse`, `cuepcm`, `pcmcurve`, `cadence`, `soundfilm` |
-| Дотик поверхонь | Зазор між сітками, хід опори в часі, ковзання, слід, місцевий зсув із закріпленнями. Лежать у [`kits/`](../../../kits/README.md) | `clearance`, `travel`, `footing`, `fitmesh`, `slip`, `bedstep`, `warp`, `tether` |
+| Дотик поверхонь | Зазор між сітками, хід опори в часі, ковзання, слід, місцевий зсув із закріпленнями. Разом їх показує [щітка на сипкому шарі](../../../examples/press/README.md). Лежать у [`kits/`](../../../kits/README.md) | `clearance`, `travel`, `footing`, `fitmesh`, `slip`, `bedstep`, `warp`, `tether`, `press` |
 | Волосини на рухомій сітці | Від коренів на гранях до стрічок і GLB, згин біля опори. Лежать у [`kits/`](../../../kits/README.md) | `bristle`, `filament`, `tipmesh`, `facebind`, `layers` |
 | Рух із матриць | Локальні ключі скелета з матриць деформації. Лежить у [`kits/`](../../../kits/README.md) | `posekeys` |
 | Спільна основа | Вектори й прості форми, спрощення сітки | `core`, `simplify` |
@@ -93,7 +93,6 @@
 
 | Що вміє | Де | Доказ | Чого чекає |
 | --- | --- | --- | --- |
-| Демо: щітка тисне на сипкий шар | PR [№224](https://github.com/xliberty2008x/blood-engine/pull/224), [№225](https://github.com/xliberty2008x/blood-engine/pull/225) | Тести автора | Переходу на нову `cloth.drape` |
 | Ширина й вигин перерізу смуги | PR [№253](https://github.com/xliberty2008x/blood-engine/pull/253) | Тести автора | Рев’ю після паузи |
 | Згин смуги зі сталою довжиною | PR [№203](https://github.com/xliberty2008x/blood-engine/pull/203) | Тести автора | Повторює `bendarc`, радили закрити |
 | Раніші сніг, стрічки шерсті й крони лісу з демо | Гілка `codex-christmas-161-surface-source`, [параметри](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8284118894) | Окремо не збирається, це витяги для читання | PR не буде, сніг і ліс написано наново вище |
