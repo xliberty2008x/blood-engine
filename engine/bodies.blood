@@ -677,16 +677,41 @@ fn World.judge_things(w: World, d: SceneDoc, lumps: [Lump], laid: [Option<Settle
         for id in t.jammed { r.warn("jammed", at, "${l.id} was modelled so deep in ${if id.len() > 0 { id } else { "something that stays" }} that there is no short way out, so the two don't touch each other; move one of them") }
         if t.drift > FALLING { r.error("falls", at, "${l.id} does not come to rest, it still moves at ${tenths(t.drift)} m/s: it has nothing under it, or it rolls or slides away"); continue }
         if t.drift > 0.005 { r.warn("restless", at, "${l.id} still moves at ${tenths(t.drift * 1000.0)} mm/s; look at it before you trust its place") }
-        // 20 degrees away from how it stood, and lower or higher than it was. A ball only rolls, and what is flat lies
-        // along the slope of a dent.
-        let now = w.box(l, t.place)
-        if t.place.y.y < 0.94 && std.f64.abs(now.1.y - now.0.y - hi.y + lo.y) > 0.1 * (hi.y - lo.y) && t.place.y.dot(w.up_from_dents(lumps, laid, i)) < 0.94 {
+        // 20 degrees away from how it stood. What is round only rolls, and what is flat lies along the slope of a dent.
+        if t.place.y.y < 0.94 && !w.rolled(l, t.place) && t.place.y.dot(w.up_from_dents(lumps, laid, i)) < 0.94 {
             r.warn("toppled", at, "${l.id} has fallen over: what it stands on does not hold it as it was modelled")
         }
     }
 }
 
-/// Which way is away from the dents that a thing lies in, on the whole? Straight up, if it lies in none.
+/// Has a thing only rolled to where it lies now? Then it was as high on all the way there. Something upside down may
+/// have gone there on any side, and a long can rolls on one alone, so they are a degree apart.
+fn World.rolled(w: World, l: Lump, place: contact.Place) -> bool {
+    let now = place.unturn(contact.vec(0.0, 1.0, 0.0))
+    let (high, aside) = (w.height(l, contact.vec(0.0, 1.0, 0.0)), contact.vec(now.x, 0.0, now.z))
+    let sides: Vec<contact.V> = if aside.long() > 0.1 { [aside.unit()] } else { Vec.from_fn(180, |k| contact.vec(std.f64.cos(k.to_f64() * std.f64.PI / 180.0), 0.0, std.f64.sin(k.to_f64() * std.f64.PI / 180.0))) }
+    for side in sides {
+        let same = true
+        for s in 1u64..9 {
+            let a = s.to_f64() / 8.0 * std.f64.acos(std.num.clamp(now.y, -1.0, 1.0))
+            if std.f64.abs(w.height(l, contact.vec(side.x * std.f64.sin(a), std.f64.cos(a), side.z * std.f64.sin(a))) - high) > 0.1 * high { same = false; break }
+        }
+        if same { return true }
+    }
+    false
+}
+/// How high a thing is when this way of it points up.
+priv fn World.height(w: World, l: Lump, up: contact.V) -> f64 {
+    let (lo, hi) = (1.0e30f64, -1.0e30f64)
+    for k in l.parts {
+        if !w.solid_part(k) { continue }
+        for p in w.parts[k].mesh.positions { let h = up.dot(solid(p)); lo = std.f64.min(lo, h); hi = std.f64.max(hi, h) }
+    }
+    hi - lo
+}
+
+/// Which way is away from the dents that a thing lies in, on the whole? Straight up, if it lies in none. What is
+/// steep only leans on the thing, like the side of a mattress from which it fell: nothing lies on that.
 priv fn World.up_from_dents(w: World, lumps: [Lump], laid: [Option<Settled>], i: u64) -> contact.V {
     let up = contact.vec(0.0, 1.0, 0.0)
     let .Some(t) = laid[i] else { return up }
@@ -704,7 +729,7 @@ priv fn World.up_from_dents(w: World, lumps: [Lump], laid: [Option<Settled>], i:
         if k == i { continue }
         for x in s.dents {
             // Its faces go round as they were modelled. Whichever way that is, they look at the thing in the dent.
-            let (sum, side) = (contact.vec(0.0, 0.0, 0.0), 0.0f64)
+            let (ways, side): (Vec<contact.V>, f64) = ([], 0.0)
             for f in 0..x.faces.len() / 3 {
                 let c: [contact.V; 3] = [contact.vec(0.0, 0.0, 0.0); 3]
                 for q in 0u64..3 { let n = 3 * x.faces[3 * f + q].to_u64(); c[q] = s.place.put(contact.vec(x.points[n].to_f64(), x.points[n + 1].to_f64(), x.points[n + 2].to_f64())) }
@@ -712,10 +737,10 @@ priv fn World.up_from_dents(w: World, lumps: [Lump], laid: [Option<Settled>], i:
                 if mid.x < lo.x || mid.x > hi.x || mid.z < lo.z || mid.z > hi.z || mid.y < lo.y - TOUCHES || mid.y > hi.y { continue }
                 if !shape.close_by(mid, TOUCHES, mut hits) { continue }
                 let way = c[1].sub(c[0]).cross(c[2].sub(c[0]))
-                sum = sum.add(way)
+                ways.push(way)
                 side += way.dot(lo.add(hi).mul(0.5).sub(mid))
             }
-            out = out.add(if side < 0.0 { sum.mul(-1.0) } else { sum })
+            for way in ways { let way = if side < 0.0 { way.mul(-1.0) } else { way }; if way.y > 0.5 * way.long() { out = out.add(way) } }
         }
     }
     if out.long() > 0.0 { out.unit() } else { up }
