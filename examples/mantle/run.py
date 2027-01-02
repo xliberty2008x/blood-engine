@@ -116,12 +116,12 @@ def main():
         if args.lib:
             path = args.lib.resolve(strict=True)
         else:
-            src = Path(tmp)/'mantle'
+            src = Path(tmp)/'groom'
             src.mkdir()
-            for file in (ROOT/'mantle').glob('*.blood'):
+            for file in (ROOT/'groom').glob('*.blood'):
                 shutil.copyfile(file, src/file.name)
             path = src.parent/('mantle.dylib' if sys.platform == 'darwin' else 'mantle.so')
-            subprocess.run([args.blood.resolve(strict=True), 'build', 'mantle',
+            subprocess.run([args.blood.resolve(strict=True), 'build', 'groom',
                             '--emit', 'cdylib', '-o', '../'+path.name],
                            cwd=src, check=True, stdout=sys.stderr)
         api = ct.CDLL(str(path))

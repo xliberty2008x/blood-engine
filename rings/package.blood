@@ -1,5 +1,5 @@
 Package {
     name: "rings"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["rings_*"] }
+    ffi: Ffi { symbols: ["rings_*", "loft_*", "vane_*", "cushion_*"] }
 }

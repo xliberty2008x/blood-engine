@@ -87,7 +87,7 @@ pub fn surfaces(p: Profile, base: Setup, prior: State) -> (State,Surfaces) fails
     try { board.refit(grid)? } catch { e => fail problem(e.code,e.at,e.message) }
 
     let work = Vec.filled(n*(n+1),0.0f64)
-    try { conform.attach(sites,p.rounding,p.radius*p.limit,[0.0f32,1.0,0.0],0.1,6,mut work,mut skin)? }
+    try { sculpt.conform_attach(sites,p.rounding,p.radius*p.limit,[0.0f32,1.0,0.0],0.1,6,mut work,mut skin)? }
     catch { e => fail problem(e.code,e.at,e.message) }
     let pad = meshframe.Part { name:"pad", positions:[], normals:[], indices:base.faces.clone() }
     for v in 0u64..skin.len()/6 {

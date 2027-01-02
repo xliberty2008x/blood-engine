@@ -1,0 +1,39 @@
+namespace face
+
+/// A material point between a sliding edge and the resting skin.
+/// offset = [lateral displacement, signed vertical displacement] on the
+/// flat ribbon. The pin and roll fractions are independent. Use units of
+/// length for edge, radius, offset and anchor. The return pair is Y and
+/// the current distance to this column's free edge in the aperture plane.
+pub fn blink_fold(u: f32, radius: f32, edge: f32, sign: f32, offset: [f32;2],
+                  arc: f32, roll: f32, anchor: f32, pin: f32) -> [f32;2] {
+    let e = edge.to_f64()
+    let r = radius.to_f64()
+    let sec = blink_section(u.to_f64(),e/r,sign.to_f64(),arc.to_f64())
+    let slide = (1.0-roll.to_f64())*(e+offset[1].to_f64()) + roll.to_f64()*r*sec[0]
+    let y = if pin==1.0 { anchor } else if arc==0.0 && offset[1]==0.0 && pin==0.0 {
+        edge
+    } else {
+        ((1.0-pin.to_f64())*slide+pin.to_f64()*anchor.to_f64()).to_f32()
+    }
+    let dx = offset[0].to_f64()
+    let dy = y.to_f64()-e
+    [y,std.f64.sqrt(dx*dx+dy*dy).to_f32()]
+}
+
+test "blink: contact, root and projected pigment distance survive a rolling fold" {
+    for side in [-1.0f32,1.0f32] {
+        for k in 0u64..17 {
+            let closed=k.to_f32()/16.0f32
+            let edge=blink_edge(side*0.4f32,-0.12f32,closed)
+            let free=blink_fold(0.2f32,0.8f32,edge,side,[0.0f32,0.0],0.0f32,closed,side,0.0f32)
+            assert free[0]==edge && free[1]==0.0
+            let fixed=blink_fold(0.2f32,0.8f32,edge,side,[0.03f32,0.2f32*side],0.3f32,closed,side,1.0f32)
+            assert fixed[0]==side
+            let mid=blink_fold(0.2f32,0.8f32,edge,side,[0.03f32,0.2f32*side],0.3f32,closed,side,0.25f32)
+            let dy=mid[0]-edge
+            assert dy*side>0.0 && dy*side<(side-edge)*side
+            assert std.f32.abs(mid[1]*mid[1]-dy*dy-0.0009f32)<1e-6
+        }
+    }
+}

@@ -79,7 +79,7 @@ pub fn strip(g:Guide,shape:[Section],half:u64,first:u64) -> Strip fails {Problem
         result.axis.push(root)
         result.normals.push(crest)
     }
-    if vane.sheet(data,half,first,mut result.grid,mut result.indices)!=1 {
+    if rings.sheet(data,half,first,mut result.grid,mut result.indices)!=1 {
         fail problem("sheet","shape","check finite sections and area of the cells")
     }
     result

@@ -56,12 +56,12 @@ def main():
         if args.lib:
             path=args.lib.resolve(strict=True)
         else:
-            folder=Path(tmp)/'inertial'
+            folder=Path(tmp)/'rig'
             folder.mkdir()
-            for src in (ROOT/'inertial').glob('*.blood'):
+            for src in (ROOT/'rig').glob('*.blood'):
                 shutil.copyfile(src,folder/src.name)
             path=folder.parent/('lib.dylib' if sys.platform=='darwin' else 'lib.so')
-            subprocess.run([args.blood.resolve(strict=True),'build','inertial','--emit','cdylib',
+            subprocess.run([args.blood.resolve(strict=True),'build','rig','--emit','cdylib',
                             '-o','../'+path.name],cwd=folder,check=True,stdout=sys.stderr)
         api=ct.CDLL(str(path))
         start=perf_counter()

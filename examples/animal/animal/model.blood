@@ -2,15 +2,15 @@ namespace animal
 
 @export("orbit_mesh")
 pub fn mesh(shape: [f32], sides: u64, rows: u64, mut out: [f32]) -> i32 {
-    try { orbit.orbit_grids(shape, sides, rows, mut out)?; 1 } catch { e => e.code }
+    try { face.orbit_grids(shape, sides, rows, mut out)?; 1 } catch { e => e.code }
 }
 
 @export("reed_tangents")
 pub fn tangents(angles: [f32], mut out: [f32]) -> i32 {
-    try { reed.profile(angles, mut out)?; 1 } catch { e => e.code }
+    try { groom.reed_profile(angles, mut out)?; 1 } catch { e => e.code }
 }
 
 @export("azimuth_scatter")
 pub fn scatter(rows: [f32], mut out: [f32]) -> i32 {
-    try { azimuth.angular_response(rows, mut out)?; 1 } catch { e => e.code }
+    try { fibre.angular_response(rows, mut out)?; 1 } catch { e => e.code }
 }

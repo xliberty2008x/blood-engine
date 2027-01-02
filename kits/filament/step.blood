@@ -43,11 +43,11 @@ fn constrain(root:[f32], start:[f32;3], desired:[f32;3], link:[f32], j:u64, firs
     let h=std.num.max(0.0,height).to_f32()
     if !std.f32.is_finite(h) { fail error(-5,j,"зменш відстань до площини") }
     let band=if first {link[6]} else {0.0f32}
-    let floor=pile.pile_contact(std.f32.clamp(rise,-1.0f32,1.0f32),h,span,root[7],band)
+    let floor=groom.pile_contact(std.f32.clamp(rise,-1.0f32,1.0f32),h,span,root[7],band)
     let limit=std.num.max(link[5],floor[0])
     // Лише явно задана межа 1 фіксує напрямок. У вільної ланки
     // pile може повернути виміряний нахил, округлений до 1.
-    let fixed=if link[5]==1.0 { n.clone() } else { unit(canopy.canopy_contact(d,n,limit),j)? }
+    let fixed=if link[5]==1.0 { n.clone() } else { unit(groom.canopy_contact(d,n,limit),j)? }
     let q=[0.0f32;3]
     for k in 0u64..3 {
         q[k]=(start[k].to_f64()+span.to_f64()*fixed[k].to_f64()).to_f32()
@@ -77,7 +77,7 @@ pub fn step(roots:[f32], ends:[u32], links:[f32], pairs:[u32], wet:[f32]) -> (Ve
         if root[7]<0.0 || root[6]<root[7] { fail error(-2,i,"розмісти корінь не нижче радіуса") }
         let row=[root[8],root[9],root[10],root[3],root[4],root[5],root[11],root[12],root[13]]
         let offset=[0.0f32;3]
-        try { mantle.mantle_rows(row,mut offset)? } catch { e => fail error(-2,i,e.message) }
+        try { groom.mantle_rows(row,mut offset)? } catch { e => fail error(-2,i,e.message) }
         let p=read3(root,0)
         for j in first..end {
             let link=links[7*j..7*j+7]

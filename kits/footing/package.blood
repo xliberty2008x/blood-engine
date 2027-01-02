@@ -4,7 +4,7 @@ Package {
     deps: [
         Dep { name: "clearance" }
         Dep { name: "travel" }
-        Dep { name: "conform" }
+        Dep { name: "sculpt" }
     ]
     ffi: Ffi { symbols: ["footing_*"] }
 }

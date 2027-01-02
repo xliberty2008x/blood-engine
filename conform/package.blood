@@ -1,5 +1,0 @@
-Package {
-    name: "conform"
-    version: "0.1.0"
-    ffi: Ffi { symbols: ["conform_*"] }
-}

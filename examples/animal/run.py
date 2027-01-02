@@ -11,28 +11,15 @@ from time import perf_counter
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-# До злиття окремих пакетів їх можна прочитати з локальних об'єктів Git.
-PACKAGES = {
-    "orbit": ("socket.blood", "e2e21820495d2d6e03cd6753162ed4d6e8020cbe"),
-    "reed": ("profile.blood", "27bd2249e8fd8b0924530b84a354ddeccba2573f"),
-    "azimuth": ("profile.blood", "7b90b69e105cc8420c2947759f54d472965ba01a"),
-}
+PACKAGES = ("face", "groom", "fibre")
 
 
 def prepare(dst):
     shutil.copytree(HERE / "animal", dst / "animal")
-    for name, (source, ref) in PACKAGES.items():
-        local = ROOT / name
-        if local.is_dir():
-            shutil.copytree(local, dst / name, ignore=shutil.ignore_patterns(".*"))
-            continue
-        print(f"{name} — git {ref}", file=sys.stderr)
-        (dst / name).mkdir()
-        for filename in (source, "package.blood"):
-            content = sp.check_output(["git", "show", f"{ref}:{name}/{filename}"], cwd=ROOT)
-            (dst / name / filename).write_bytes(content)
+    for name in PACKAGES:
+        shutil.copytree(ROOT / name, dst / name, ignore=shutil.ignore_patterns(".*"))
     (dst / "workspace.blood").write_text(
-        'Workspace { members: ["orbit", "reed", "azimuth", "animal"] }\n', encoding="utf-8")
+        'Workspace { members: ["face", "groom", "fibre", "animal"] }\n', encoding="utf-8")
 
 
 def build(dst, compiler):

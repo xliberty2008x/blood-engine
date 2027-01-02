@@ -92,12 +92,12 @@ def main():
         if args.lib:
             path=args.lib.resolve(strict=True)
         else:
-            src=Path(tmp)/"lidarc"
+            src=Path(tmp)/"face"
             src.mkdir()
-            for file in (ROOT/"lidarc").glob("*.blood"):
+            for file in (ROOT/"face").glob("*.blood"):
                 shutil.copyfile(file,src/file.name)
             path=Path(tmp)/("arc.dylib" if sys.platform=="darwin" else "arc.so")
-            subprocess.run([args.blood.resolve(strict=True),"build","lidarc","--emit","cdylib",
+            subprocess.run([args.blood.resolve(strict=True),"build","face","--emit","cdylib",
                             "-o","../"+path.name],cwd=src,check=True,stdout=sys.stderr)
         api=ct.CDLL(str(path))
         start=perf_counter()
