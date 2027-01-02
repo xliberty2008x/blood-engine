@@ -66,7 +66,8 @@ pub fn reach(blockers: [f32], spheres: u64, lamp: [f32], mut out: [u32]) {
     // A table drawn a hair below its balls still has lists.
     floor -= 0.001 * (lamp[1] - floor)
     let words = std.num.max((things + 31)/32, 1u64)
-    let per = [CELLS.to_f32()/(high[0] - low[0]), CELLS.to_f32()/(high[1] - low[1])]
+    // Things without a width still get a cell of their own.
+    let per = [CELLS.to_f32()/std.num.max(high[0] - low[0], 0.001), CELLS.to_f32()/std.num.max(high[1] - low[1], 0.001)]
     let head = [low[0].to_bits(), low[1].to_bits(), per[0].to_bits(), per[1].to_bits(), floor.to_bits(), CELLS.to_u32(), words.to_u32()]
     for i in 0..head.len() { out[i] = head[i] }
     for i in 0..things {
