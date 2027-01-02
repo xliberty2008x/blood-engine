@@ -1,0 +1,79 @@
+namespace posekeys
+
+// Похибки в 1 одиницю можливі вже у спільному переносі 2^53.
+// Розклад добутку Деккера й окремий залишок кожного додавання.
+// Межі вхідних координат перевіряє build, проміжні величини мають запас у f64.
+priv fn product(u:f64,v:f64) -> [f64;2] {
+    let a=u
+    let b=v
+    // Збереження добутку при заміні одиниць поблизу краю f64.
+    // Фізична довжина перевіряється до входу сюди.
+    let big=std.f64.from_bits(0x5ff0000000000000u64)
+    let small=std.f64.from_bits(0x1ff0000000000000u64)
+    if std.f64.abs(a)>1.0e280 { a*=small; b*=big }
+    else if std.f64.abs(b)>1.0e280 { a*=big; b*=small }
+    let p=a*b
+    let x=134217729.0f64*a
+    let y=134217729.0f64*b
+    let hi=x-(x-a)
+    let hj=y-(y-b)
+    let lo=a-hi
+    let lj=b-hj
+    [lo*lj-(((p-hi*hj)-lo*hj)-hi*lj),p]
+}
+
+priv fn add(mut v:[f64],n:u64,x:f64) -> u64 {
+    let y=x
+    let k=0u64
+    for i in 0u64..n {
+        let a=v[i]
+        let s=y+a
+        let z=s-y
+        let tail=(y-(s-z))+(a-z)
+        if tail!=0.0 { v[k]=tail; k+=1 }
+        y=s
+    }
+    if y!=0.0 { v[k]=y; k+=1 }
+    k
+}
+
+// До віднімання переводимо довжини в метри. Сирі координати можуть
+// переповнити f64 при відніманні навіть за малого результату у метрах.
+// Розмір розкладу не перевищує 1 + 3 × 2 × (3 × 2 × 2 + 2) × 2.
+fn offset(rest:[f64],palette:[f64],base:u64,j:u64,parent:u64,metres:f64,
+          axes:[f64;9],axis:u64,origin:f64) -> f64 {
+    let sum=[0.0f64;169]
+    sum[0]=origin
+    let total=1u64
+    for row in 0u64..3 {
+        let parts=[0.0f64;28]
+        let n=0u64
+        for i in 0u64..2 {
+            if i==1 && j==0 { break }
+            let joint=if i==0 { j } else { parent }
+            let sign=if i==0 { 1.0f64 } else { -1.0f64 }
+            let a=base+12*joint+row*4
+            for term in product(sign*palette[a+3],metres) { n=add(mut parts,n,term) }
+            for col in 0u64..3 {
+                for scaled in product(rest[3*joint+col],metres) {
+                    for term in product(palette[a+col]*sign,scaled) { n=add(mut parts,n,term) }
+                }
+            }
+        }
+        for k in 0u64..n {
+            for term in product(parts[k],axes[3*axis+row]) { total=add(mut sum,total,term) }
+        }
+    }
+    let value=0.0f64
+    for k in 0u64..total { value+=sum[k] }
+    value
+}
+
+// Добуток двох f32 точний у f64. Малий доданок може визначати знак,
+// навіть коли старші складові протилежні, а звичайна сума дорівнює нулю.
+fn opposite(keys:[f32],base:u64,q:[f32;4]) -> bool {
+    let terms=[0.0f64;4]
+    let n=0u64
+    for k in 0u64..4 { n=add(mut terms,n,keys[base+k].to_f64()*q[k].to_f64()) }
+    n>0 && terms[n-1]<0.0
+}
