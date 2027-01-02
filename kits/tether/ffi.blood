@@ -1,0 +1,44 @@
+namespace tether
+
+// Спільна точка входу для шаблону Blood і плоского опису через C.
+priv fn unpack(ids:[u32],ends:[u32],drive:[f64],locks:[f64]) -> Profile fails {Problem} {
+    if drive.len()!=8 || (drive[7]!=0.0 && drive[7]!=1.0) ||
+       ends.len()!=1+locks.len()/4 || locks.len()%4!=0 || ids.len()>4294967295u64 {
+        fail issue(-10,0,"перевір розміри і тип спаду")
+    }
+    let profile=Profile{points:[],offset:[drive[0],drive[1],drive[2]],shift:[drive[3],drive[4],drive[5]],
+                        radius:drive[6],gaussian:drive[7]==1.0,grips:[]}
+    let start=0u64
+    for j in 0u64..ends.len() {
+        let next=ends[j].to_u64()
+        if next<=start || next>ids.len() { fail issue(-10,j,"перевір кінець групи") }
+        let points:Vec<u32>=[]
+        for i in start..next { points.push(ids[i]) }
+        if j==0 {
+            profile.points=points
+        } else {
+            let k=4*(j-1)
+            if locks[k]!=0.0 && locks[k]!=1.0 { fail issue(-10,j,"потрібен стан 0 або 1") }
+            profile.grips.push(Grip{points,enabled:locks[k]==1.0,minimum:locks[k+1],margin:locks[k+2],span:locks[k+3]})
+        }
+        start=next
+    }
+    if start!=ids.len() { fail issue(-10,ends.len(),"зайві індекси") }
+    profile
+}
+
+@export("tether_move")
+pub fn ffi_move(xyz:[f32],ids:[u32],ends:[u32],drive:[f64],locks:[f64],steps:u32,
+                min_det:f64,tolerance:f64,stride:u64,mut data:[f32],mut info:[f64]) -> i32 {
+    if info.len()!=4 { return -10 }
+    try {
+        let profile=unpack(ids,ends,drive,locks)?
+        let plan=bind(profile,xyz)?
+        let r=apply(plan,steps,min_det,tolerance,stride,mut data)?
+        info[0]=r.min_step
+        info[1]=r.min_det
+        info[2]=r.max_shift
+        info[3]=r.touched.to_f64()
+        1
+    } catch { e => e.code }
+}

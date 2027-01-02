@@ -1,0 +1,60 @@
+namespace travel
+
+/// Додатне зміщення вздовж axis. Нульовий суглоб лишається нерухомим.
+/// Формат входу й виходу поверхні збігається з rig.skin.
+pub fn apply(distance:[f64],axis:[f32],src:[f32]) -> Vec<f32> fails {Problem} {
+    let n=distance.len()+1
+    if n<2 || n>16777217 || axis.len()!=3 || src.len()==0 || src.len()%14!=0 {
+        fail issue(-1,0,"потрібні зміщення, напрямок і 14 чисел на вершину")
+    }
+    let sq=0.0f64
+    for j in 0u64..3 {
+        if !std.f32.is_finite(axis[j]) { fail issue(-6,j,"перевір напрямок") }
+        sq+=axis[j].to_f64()*axis[j].to_f64()
+    }
+    if sq==0.0 { fail issue(-6,0,"дай ненульовий напрямок") }
+    let len=std.f64.sqrt(sq)
+    let world=Vec.filled(12*n,0.0f32)
+    for i in 0u64..n {
+        for j in 0u64..3 { world[i*12+j*5]=1.0 }
+    }
+    let palette=world.clone()
+    for i in 1u64..n {
+        let s=distance[i-1]
+        if !supported(s) { fail issue(-6,i,"перевір зміщення") }
+        let goal=[0.0f32;3]
+        for k in 0u64..3 { goal[k]=(s*axis[k].to_f64()/len).to_f32() }
+        if rig.anchor(i,goal,goal,0.0,mut world,mut palette)!=1 {
+            fail issue(-6,i,"опора поза діапазоном")
+        }
+    }
+    // Усі матриці мають одиничну лінійну частину. Змішуємо тільки
+    // переміщення, щоб не втратити точку між великими протилежними зсувами.
+    let local=Vec.filled(src.len(),0.0f32)
+    for i in 0u64..src.len() {
+        if i%14>=3 { local[i]=src[i] }
+        if !std.f32.is_finite(src[i]) { fail issue(-7,i,"потрібні скінченні атрибути") }
+    }
+    let out=Vec.filled(src.len()/14*6,0.0f32)
+    if rig.skin(local,palette,mut out)!=1 { fail issue(-7,0,"перевір вершини, ваги, індекси і напрямки нормалей") }
+    for i in 0u64..src.len()/14 {
+        let weight=0.0f64
+        for j in 0u64..4 { weight+=src[14*i+6+j].to_f64() }
+        for j in 0u64..3 {
+            let x=(src[14*i+j].to_f64()+out[6*i+j].to_f64()/weight).to_f32()
+            if !std.f32.is_finite(x) { fail issue(-7,i,"вершина поза діапазоном") }
+            out[6*i+j]=x
+        }
+    }
+    out
+}
+
+@export("travel_apply")
+pub fn ffi_apply(distance:[f64],axis:[f32],src:[f32],mut output:[f32]) -> i32 {
+    if output.len()!=src.len()/14*6 { return -1 }
+    try {
+        let result=apply(distance,axis,src)?
+        for i in 0u64..result.len() { output[i]=result[i] }
+        1
+    } catch { e => e.code }
+}

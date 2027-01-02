@@ -1,0 +1,105 @@
+{
+  "format": "blood.scene/1",
+  "name": "press",
+  "source": {
+    "glb": "frame.glb"
+  },
+  "materials": [
+    {
+      "id": "ochre",
+      "color": "#de9346",
+      "roughness": 0.42,
+      "metallic": 0.16
+    },
+    {
+      "id": "tufts",
+      "color": "#145357",
+      "roughness": 0.5
+    },
+    {
+      "id": "fabric",
+      "color": "#f8e6c0",
+      "roughness": 0.78
+    },
+    {
+      "id": "granules",
+      "color": "#d9bb89",
+      "roughness": 0.84
+    },
+    {
+      "id": "backdrop",
+      "color": "#354052",
+      "roughness": 0.64
+    },
+    {
+      "id": "rim",
+      "color": "#96633c",
+      "roughness": 0.78
+    }
+  ],
+  "bind": [
+    {"nodes": "mount", "material": "ochre"},
+    {"nodes": "brush", "material": "tufts"},
+    {"nodes": "pad", "material": "fabric"},
+    {"nodes": "bed", "material": "granules"},
+    {"nodes": "wall", "material": "rim"}
+  ],
+  "objects": [
+    {
+      "id": "floor",
+      "shape": {
+        "kind": "box",
+        "size": [25,0.035,25]
+      },
+      "at": [0,-0.0175,0],
+      "material": "backdrop"
+    }
+  ],
+  "cameras": [
+    {
+      "id": "side",
+      "eye": [0.3,0.297,0.78],
+      "target": [0,0.128,0],
+      "fov_deg": 25
+    },
+    {
+      "id": "top",
+      "eye": [-0.44,0.75,0.48],
+      "target": [0,0.1,0],
+      "fov_deg": 34
+    }
+  ],
+  "lights": [
+    {
+      "id": "window",
+      "at": [-0.5,0.88,0.62],
+      "color": "#fff2d8",
+      "power": 11,
+      "kind": {
+        "kind": "area",
+        "size": [0.57,0.57],
+        "target": [0,0.11,0]
+      }
+    },
+    {
+      "id": "edge",
+      "at": [0.28,0.52,-0.49],
+      "color": "#c9e8ff",
+      "power": 4,
+      "kind": {
+        "kind": "area",
+        "size": [0.4,0.4],
+        "target": [0,0.1,0]
+      }
+    }
+  ],
+  "render": {
+    "width": 480,
+    "height": 288,
+    "samples": 12,
+    "bounces": 2,
+    "ambient": "#bcd8f4",
+    "ambient_power": 0.44,
+    "exposure": 1
+  }
+}

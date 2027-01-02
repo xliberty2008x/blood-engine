@@ -1,0 +1,14 @@
+namespace travel
+
+// Найбільший хід за цілу кількість тактів.
+priv fn reachable(hz:u64,speed:f64,delta:u64) -> f64 { speed*(delta.to_f64()/hz.to_f64()) }
+
+// На скільки x−y перевищує досяжний хід. Запас на округлення береться від самих чисел.
+fn excess(x:f64,y:f64,hz:u64,speed:f64,delta:u64) -> f64 {
+    let far=reachable(hz,speed,delta)
+    let over=x-y-far
+    if std.f64.abs(over)<=1.0e-14*(std.f64.abs(x)+std.f64.abs(y)+far) { 0.0f64 } else { over }
+}
+
+// Межа від опори через delta тактів.
+fn reach(x:f64,hz:u64,speed:f64,delta:u64) -> f64 { x-reachable(hz,speed,delta) }

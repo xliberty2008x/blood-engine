@@ -1,0 +1,128 @@
+namespace tipmesh
+
+@derive(Show)
+pub struct Problem { pub code:i32, pub at:u64, pub message:str }
+fn issue(code:i32,at:u64,msg:str) -> Problem {
+    Problem{code,at,message:msg.clone()}
+}
+
+/// Праві межі в парах (кількість вершин, кількість трикутників).
+/// У вимкненого ланцюга обидві межі збігаються з попередніми.
+pub struct Batch {
+    pub positions:Vec<f32>
+    pub normals:Vec<f32>
+    pub colors:Vec<f32>
+    pub indices:Vec<u32>
+    pub ends:Vec<u32>
+}
+
+priv fn sized(n:u64,m:u64) -> bool {
+    m>0 && m<=n/2 && n<=4294967295u64 && 2*n-m<=4294967295u64
+}
+
+priv fn face(mut mesh:Batch,a:u64,b:u64,c:u64,id:u64) fails {Problem} {
+    if !has_area(row(mesh.positions,3*a),row(mesh.positions,3*b),row(mesh.positions,3*c)) {
+        fail issue(-6,id,"після округлення грань має нульову площу")
+    }
+    mesh.indices.push(a.to_u32())
+    mesh.indices.push(b.to_u32())
+    mesh.indices.push(c.to_u32())
+}
+
+/// По одному перерізу на вузол ламаної, останній вироджений у єдину точку.
+/// Точки належать одному простору. Усі масиви задаються за порядком ланцюгів.
+pub fn build(points:[f32],ends:[u32],frame:[f32],look:[f32]) -> Batch fails {Problem} {
+    let n=points.len()/3
+    let m=ends.len()
+    if points.len()%3!=0 || !sized(n,m) || frame.len()!=7*m || look.len()!=7*n {
+        fail issue(-1,0,"перевір кількість вузлів, ланцюгів та атрибутів")
+    }
+    let start=0u64
+    for j in 0u64..m {
+        let last=ends[j].to_u64()
+        if last<start+2 || last>n { fail issue(-2,j,"потрібні хоча б два вузли у кожному ланцюгу") }
+        start=last
+    }
+    if start!=n { fail issue(-2,m,"зайві вузли після останнього вістря") }
+    for i in 0u64..points.len() {
+        if !std.f32.is_finite(points[i]) { fail issue(-3,i/3,"нескінченна координата або NaN") }
+    }
+    for i in 0u64..frame.len() {
+        if !std.f32.is_finite(frame[i]) { fail issue(-4,i/7,"потрібні скінченні осі та кут") }
+    }
+    for i in 0u64..look.len() {
+        let v=look[i]
+        if !std.f32.is_finite(v) || (i%7>=4 && (v<0.0 || v>1.0)) {
+            fail issue(-5,i/7,"потрібні скінченні атрибути та колір у межах 0..1")
+        }
+    }
+    let cap=3*(2*n-m)
+    let mesh=Batch{
+        positions:Vec.with_capacity(cap),normals:Vec.with_capacity(cap),colors:Vec.with_capacity(cap),
+        indices:Vec.with_capacity(3*(2*n-3*m)),ends:Vec.with_capacity(2*m)
+    }
+    start=0
+    for j in 0u64..m {
+        let end=ends[j].to_u64()
+        let tip=end-1
+        let active=look[7*start]>0.0
+        for i in start..end {
+            let w=look[7*i]
+            if w<0.0 || ((w>0.0)!=(active && i!=tip)) {
+                fail issue(-5,i,"півширина нульова на вістрі або в усьому вимкненому ланцюгу")
+            }
+        }
+        if active {
+            let axis=lateral(row(points,3*start),row(points,3*tip),frame,j)?
+            for i in start..end {
+                let t=7*i
+                let normal=row(look,t+1)
+                if square(normal)==0.0 { fail issue(-5,i,"потрібна ненульова нормаль") }
+                let u=unit(normal)
+                let count=if i==tip {1u64} else {2u64}
+                let a=mesh.positions.len()/3
+                for side in 0u64..count {
+                    let dist=if side==0 { -look[t].to_f64() } else { look[t].to_f64() }
+                    for k in 0u64..3 {
+                        let x=(points[3*i+k].to_f64()+dist*axis[k]).to_f32()
+                        if !std.f32.is_finite(x) { fail issue(-3,i,"точка краю поза діапазоном f32") }
+                        mesh.positions.push(x)
+                        mesh.normals.push(u[k].to_f32())
+                        mesh.colors.push(look[t+4+k])
+                    }
+                }
+                if i>start {
+                    face(mut mesh,a-2,a,a-1,j)?
+                    if i<tip { face(mut mesh,a-1,a,a+1,j)? }
+                }
+            }
+        }
+        mesh.ends.push((mesh.positions.len()/3).to_u32())
+        mesh.ends.push((mesh.indices.len()/3).to_u32())
+        start=end
+    }
+    mesh
+}
+
+// C отримує явні буфери максимальної місткості, включно з вимкненими.
+// Змінюємо тільки використаний префікс, коли всі ланцюги вже перевірено.
+@export("tipmesh_build")
+pub fn ffi_build(points:[f32],ends:[u32],frame:[f32],look:[f32],
+                 mut data:[f32],mut index:[u32],mut ranges:[u32]) -> i32 {
+    let n=points.len()/3
+    let m=ends.len()
+    if !sized(n,m) || data.len()!=9*(2*n-m) || index.len()!=3*(2*n-3*m) || ranges.len()!=2*m { return -1 }
+    try {
+        let mesh=build(points,ends,frame,look)?
+        for i in 0u64..mesh.positions.len()/3 {
+            for j in 0u64..3 {
+                data[9*i+j]=mesh.positions[3*i+j]
+                data[9*i+3+j]=mesh.normals[3*i+j]
+                data[9*i+6+j]=mesh.colors[3*i+j]
+            }
+        }
+        for i in 0u64..mesh.indices.len() { index[i]=mesh.indices[i] }
+        for i in 0u64..mesh.ends.len() { ranges[i]=mesh.ends[i] }
+        1
+    } catch { e => e.code }
+}

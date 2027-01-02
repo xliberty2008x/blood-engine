@@ -1,0 +1,148 @@
+namespace tether
+
+priv fn shape() -> Profile {
+    Profile { points:[2],offset:[0.0,0.0,0.0],shift:[0.0,0.015625,0.0],
+              radius:0.5,gaussian:true,grips:[Grip{points:[0,1],span:0.0625}] }
+}
+
+priv fn samples(z:f32) -> Vec<f32> {
+    [-0.015625,0.0,z, 0.0,2.0,0.0,4.0,
+      0.015625,0.0,z, 0.0,2.0,0.0,8.0,
+      0.25,0.0,z, 0.0,1.0,0.0,16.0]
+}
+
+priv fn points(z:f32) -> Vec<f32> { [-0.015625,0.0,z, 0.015625,0.0,z, 0.25,0.0,z] }
+
+priv fn equal(a:[f32],b:[f32]) -> bool {
+    if a.len()!=b.len() { return false }
+    for i in 0u64..a.len() { if a[i]!=b[i] { return false } }
+    true
+}
+
+test "дві пози затиску з одного профілю, додатковий атрибут цілий" {
+    let p=std.json.decode<Profile>(std.json.encode(shape()))?
+    for z in [0.0f32,0.125] {
+        let x=samples(z)
+        let plan=bind(p,points(z))?
+        let count=apply(plan,2,0.2,0.0,7,mut x)?
+        assert count.touched==1 && count.min_det>0.99
+        assert equal(x[0..14],samples(z)[0..14])
+        assert std.f32.abs(x[15]-0.015623093)<0.0000001 && x[20]==16.0
+    }
+    // Переміщено центр дії. Лише затиск помилково лишився на попередній мітці.
+    let mixed=points(0.0)
+    mixed[8]=0.125
+    let stale=bind(p,mixed)?
+    let x=samples(0.125)
+    let _=apply(stale,2,0.2,0.0,7,mut x)?
+    assert std.f32.abs(x[1]-0.011782039)<0.0000001
+    assert std.f32.abs(x[8]-0.012541799)<0.0000001
+}
+
+test "вимкнена група лишається перевіреною, рівно один кінець вільний" {
+    let p=shape()
+    p.grips[0].enabled=false
+    p.grips.push(Grip{points:[2],minimum:0.02,margin:0.1,span:0.02})
+    let plan=bind(p,points(0.0))?
+    let x=samples(0.0)
+    let r=apply(plan,1,0.2,0.0,7,mut x)?
+    assert r.touched==2 && x[1]>0.01 && x[8]>0.01 && x[15]==0.0
+    p.grips[0].points[1]=3
+    let rejected=try {
+        let _=bind(p,points(0.0))?
+        false
+    } catch { e => e.code== -11 && e.at==1 }
+    assert rejected
+}
+
+test "розмір затиску з крайніх точок, незалежно від густини і порядку" {
+    let xyz=[1.0f32,1.0,1.0, -1.0,-1.0,-1.0, 2.0,0.0,0.0, 0.5,0.25,0.125]
+    let p=shape()
+    p.grips[0].points=[0,1,3]
+    p.grips[0].span=1.0e-30
+    let r=bind(p,xyz)?
+    p.grips[0].points=[3,1,3,0]
+    let s=bind(p,xyz)?
+    for i in 0u64..8 { assert r.gates[i]==s.gates[i] }
+    assert std.f64.abs(r.gates[6]-std.f64.sqrt(3.0))<1.0e-13
+    let x=[1.0f32,1.0,1.0,1.0,2.0,3.0]
+    let a=apply(r,1,0.2,0.0,6,mut x)?
+    assert a.touched==0 && x[1]==1.0 && x[5]==3.0
+}
+
+test "повтор на двох шарах і явне поле з тією самою нормаллю переходу" {
+    let p=shape()
+    p.grips[0].minimum=0.03125
+    p.offset=[-0.25,0.0,0.0]
+    let plan=bind(p,points(0.0))?
+    for x in [0.0f32,0.046875,0.078125,0.25] {
+        let a=[x,0.0,0.0,0.0,1.0,0.0]
+        let b=a
+        let _=apply(plan,2,0.1,0.0,6,mut a)?
+        let _=warp.apply([0.0f64,0.0,0.0, 0.0,0.015625,0.0,0.5,1.0],[1u32],
+              [0.0f64,0.0,0.0,0.0,0.0,0.0,0.03125,0.0625],2,0.1,0.0,6,mut b)?
+        assert equal(a,b)
+        if x>0.0 { assert a[1]>0.0 && a[3]!=0.0 }
+    }
+}
+
+test "точка без обмежень і різні набори для поля та сітки" {
+    let p=shape()
+    p.grips=[]
+    p.points=[1,0]
+    p.gaussian=false
+    p.radius=0.125
+    let plan=bind(p,points(0.0))?
+    let v=[0.0f32,0.0,0.0,0.0,1.0,0.0, 0.125,0.0,0.0,0.0,1.0,0.0]
+    let s=apply(plan,1,0.5,0.0,6,mut v)?
+    assert s.touched==1 && v[1]==0.015625 && v[7]==0.0
+}
+
+test "плоский запис, збій останнього затиску та останньої нормалі" {
+    let d=[0.0f64,0.0,0.0, 0.0,0.015625,0.0,0.5,1.0]
+    let mask=[1.0f64,0.0,0.0,0.0625, 0.0,0.0,0.0,0.125]
+    let ids=[2u32,0,1,2]
+    let ends=[1u32,3,4]
+    let xyz=points(0.125)
+    let y=[0.25f32,0.0,0.125,0.0,1.0,0.0, -0.015625,0.0,0.125,0.0,0.0,0.0]
+    let r=[-2.0f64;4]
+    let ok=y
+    let a=ffi_move(xyz,ids,ends,d,mask,2,0.2,0.0,6,mut y,mut r)
+    assert a== -4 && equal(y,ok)
+    ids[3]=3
+    assert ffi_move(xyz,ids,ends,d,mask,2,0.2,0.0,6,mut y,mut r)== -11
+    ids[3]=2
+    mask[7]=0.0
+    assert ffi_move(xyz,ids,ends,d,mask,2,0.2,0.0,6,mut y,mut r)== -13
+    mask[7]=0.125
+    mask[4]=0.5
+    assert ffi_move(xyz,ids,ends,d,mask,2,0.2,0.0,6,mut y,mut r)== -10
+    mask[4]=0.0
+    d[6]=std.f64.from_bits(0x7ff0000000000000u64)
+    assert ffi_move(xyz,ids,ends,d,mask,2,0.2,0.0,6,mut y,mut r)== -12
+    for value in r { assert value== -2.0 }
+    assert equal(y,ok)
+    y[10]=1.0
+    d[6]=0.5
+    assert ffi_move(xyz,ids,ends,d,mask,2,0.2,0.0,6,mut y,mut r)==1
+    assert r[3]==1.0 && y[7]==0.0 && y[1]>0.015
+}
+
+test "роздільні канали двох різних шарів, вхідна поза збережена" {
+    let src=points(0.125)
+    let plan=bind(shape(),src)?
+    let first=surface(plan,src,[1.0f32,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0],2,0.2,0.0)?
+    assert first.positions.len()==9 && first.report.touched==1
+    assert first.positions[7]>0.015 && equal(src,points(0.125))
+    let guide=[0.046875f32,0.0,0.125]
+    let second=surface(plan,guide,[0.0f32,1.0,0.0],2,0.2,0.0)?
+    let check=[0.046875f32,0.0,0.125,0.0,1.0,0.0]
+    let _=apply(plan,2,0.2,0.0,6,mut check)?
+    assert equal(second.positions,check[0..3]) && equal(second.normals,check[3..6])
+    assert second.positions[1]>0.0 && second.normals[0]<0.0
+    let rejected=try {
+        let _=surface(plan,guide,[0.0f32,1.0],1,0.1,0.0)?
+        false
+    } catch { e => e.code== -10 }
+    assert rejected && guide[1]==0.0
+}

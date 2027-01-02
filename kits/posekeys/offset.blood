@@ -1,0 +1,26 @@
+namespace posekeys
+
+// Зсув суглоба в метрах уздовж однієї осі батька: де палітра ставить його центр без центра батька.
+fn offset(rest:[f64],palette:[f64],base:u64,j:u64,parent:u64,metres:f64,
+          axes:[f64;9],axis:u64,origin:f64) -> f64 {
+    let value=origin
+    for row in 0u64..3 {
+        let a=base+12*j+row*4
+        let d=palette[a+3]
+        for col in 0u64..3 { d+=palette[a+col]*rest[3*j+col] }
+        if j>0 {
+            let b=base+12*parent+row*4
+            d-=palette[b+3]
+            for col in 0u64..3 { d-=palette[b+col]*rest[3*parent+col] }
+        }
+        value+=d*metres*axes[3*axis+row]
+    }
+    value
+}
+
+// Чи лежать два кватерніони в протилежних півкулях.
+fn opposite(keys:[f32],base:u64,q:[f32;4]) -> bool {
+    let sum=0.0f64
+    for k in 0u64..4 { sum+=keys[base+k].to_f64()*q[k].to_f64() }
+    sum<0.0
+}

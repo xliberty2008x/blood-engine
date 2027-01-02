@@ -1,0 +1,201 @@
+namespace fitmesh
+
+pub struct Problem { pub code:str, pub row:u64, pub message:str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Contact {
+    pub upper:str
+    pub lower:str
+    pub followers:Vec<str> = []
+    pub radius:f32
+    pub down:f64
+    pub up:f64
+    pub speed:f64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Profile {
+    pub axis:Vec<f32>
+    pub contacts:Vec<Contact>
+    pub flexible:Vec<str> = []
+    pub smooth:f32 = 0.0
+    pub limit:f32 = 0.0
+    pub min_det:f32 = 0.1
+}
+
+pub struct Frame {
+    pub parts:Vec<meshframe.Part>
+    pub held:Vec<bool>
+}
+
+pub struct Pose {
+    pub parts:Vec<meshframe.Part>
+    pub glb:Vec<u8>
+    pub before:Vec<clearance.Gap>
+    pub after:Vec<clearance.Gap>
+    pub field:footing.Field
+}
+
+priv fn error(code:str,row:u64,message:str) -> Problem {
+    Problem{code:code.clone(),row,message:message.clone()}
+}
+
+priv fn find(parts:[meshframe.Part],name:str,row:u64) -> u64 fails {Problem} {
+    for i in 0u64..parts.len() {
+        if name==parts[i].name { return i }
+    }
+    fail error("missing",row,"у кадрі немає вузла $name")
+}
+
+// Для кожного імені рівно одне правило руху або нерухомий стан.
+priv fn assignment(p:Profile,parts:[meshframe.Part],row:u64) -> Vec<u64> fails {Problem} {
+    let n=p.contacts.len()
+    let target=Vec.filled(parts.len(),n+1)
+    for i in 0u64..parts.len() {
+        for j in 0u64..i {
+            if parts[i].name==parts[j].name { fail error("duplicate",row,"повтор імені вузла") }
+        }
+    }
+    for j in 0u64..n {
+        let pair=p.contacts[j]
+        let t=find(parts,pair.upper,row)?
+        // Різні нижні опори гнучкої деталі задають одне спільне поле.
+        // Для жорсткої деталі два незалежні ходи залишаються неоднозначними.
+        if target[t]<n { fail error("duplicate",row,"вузол має два переміщення") }
+        if target[t]==n {
+            for k in 0u64..j {
+                if p.contacts[k].upper==pair.upper && p.contacts[k].lower==pair.lower {
+                    fail error("duplicate",row,"повтор тієї самої пари опор")
+                }
+            }
+        }
+        target[t]=if p.flexible.contains(pair.upper) { n } else { j }
+        for name in pair.followers {
+            let k=find(parts,name,row)?
+            if target[k]!=n+1 { fail error("duplicate",row,"вузол має два переміщення") }
+            target[k]=j
+        }
+    }
+    for i in 0u64..p.flexible.len() {
+        let name=p.flexible[i]
+        let t=find(parts,name,row)?
+        for j in 0u64..i {
+            if p.flexible[j]==name { fail error("duplicate",row,"повтор у списку гнучких вузлів") }
+        }
+        if target[t]<n { fail error("duplicate",row,"гнучкий вузол у жорсткій групі") }
+        target[t]=n
+    }
+    for pair in p.contacts {
+        if target[find(parts,pair.lower,row)?]!=n+1 {
+            fail error("fixed",row,"нижня поверхня має залишитися нерухомою")
+        }
+    }
+    target
+}
+
+priv fn read_gaps(p:Profile,parts:[meshframe.Part],row:u64) -> Vec<clearance.Gap> fails {Problem} {
+    let all:Vec<clearance.Gap>=[]
+    for pair in p.contacts {
+        let a=parts[find(parts,pair.upper,row)?]
+        let b=parts[find(parts,pair.lower,row)?]
+        let hit=try { clearance.measure(a.positions,a.indices,b.positions,b.indices,p.axis)? }
+            catch { e => fail error("measure",row,e.message) }
+        let .Some(gap)=hit else { fail error("disjoint",row,"проєкції поверхонь не перекриваються") }
+        all.push(gap)
+    }
+    all
+}
+
+priv fn move_part(p:Profile,field:footing.Field,k:u64,row:u64,mut part:meshframe.Part) fails {Problem} {
+    let flex=k==p.contacts.len()
+    let step=if flex {6u64} else {14u64}
+    let count=part.positions.len()/3
+    if count==0 || count*3!=part.positions.len() || part.normals.len()!=count*3 {
+        fail error("layout",row,"узгодь положення та нормалі")
+    }
+    let v=Vec.filled(count*step,0.0f32)
+    for i in 0u64..count {
+        for j in 0u64..3 {
+            v[i*step+j]=part.positions[i*3+j]
+            v[i*step+3+j]=part.normals[i*3+j]
+        }
+        if !flex {
+            // rig.skin нормалізує у f32. Лишаємо окіл одиничної сфери без
+            // другого округлення, решту зводимо до одиничної довжини у f64.
+            let sq=0.0f64
+            for j in 0u64..3 {
+                let x=v[i*step+3+j].to_f64()
+                sq+=x*x
+            }
+            if !(sq>0.0 && std.f64.is_finite(sq)) {
+                fail error("normal",row,"вкажи ненульову скінченну нормаль")
+            }
+            if sq<0.25 || sq>4.0 {
+                let length=std.f64.sqrt(sq)
+                for j in 0u64..3 {
+                    v[i*step+3+j]=(v[i*step+3+j].to_f64()/length).to_f32()
+                }
+            }
+            v[i*step+6]=1.0
+            v[i*step+10]=1.0
+        }
+    }
+    if flex {
+        try { footing.deform(field,p.axis,p.min_det,6,mut v)? }
+            catch { e => fail error("flex",row,e.message) }
+    } else {
+        v=try { travel.apply([field.goals[k]],p.axis,v)? }
+            catch { e => fail error("travel",row,e.message) }
+    }
+    for i in 0u64..count {
+        for j in 0u64..3 {
+            part.positions[3*i+j]=v[6*i+j]
+            part.normals[3*i+j]=v[6*i+3+j]
+        }
+    }
+}
+
+/// Виміряти пари на всіх мітках, узгодити хід, перемістити та знову виміряти.
+/// Повертає нові поверхні у початковому порядку кожного кадру. Вхід лише для читання.
+pub fn solve(p:Profile,ticks:[u64],hz:u64,frames:[Frame]) -> Vec<Pose> fails {Problem} {
+    let n=p.contacts.len()
+    if n==0 || n>512 || frames.len()!=ticks.len() || ticks.len()==0 || ticks.len()>4294967295u64/n {
+        fail error("shape",0,"потрібна мітка на кадр та від 1 до 512 контактів")
+    }
+    if !(p.min_det>=0.0 && p.min_det<=1.0) {
+        fail error("threshold",0,"поріг визначника має бути в межах від нуля до одиниці")
+    }
+    let strokes:Vec<travel.Stroke>=[]
+    for pair in p.contacts {
+        strokes.push(travel.Stroke{down:pair.down,up:pair.up,speed:pair.speed})
+    }
+    let names:Vec<Vec<u64>>=[]
+    let raw:Vec<Vec<clearance.Gap>>=[]
+    let pins:Vec<footing.Pin>=[]
+    for i in 0u64..frames.len() {
+        if frames[i].held.len()!=n { fail error("shape",i,"вкажи стан кожної опори") }
+        names.push(assignment(p,frames[i].parts,i)?)
+        let hits=read_gaps(p,frames[i].parts,i)?
+        for j in 0u64..n {
+            pins.push(footing.pin(hits[j],p.contacts[j].radius,frames[i].held[j]))
+        }
+        raw.push(hits)
+    }
+    let fields=try { footing.plan(ticks,hz,pins,strokes,p.smooth,p.limit)? }
+        catch { e => fail error("plan",e.row/n,e.message) }
+    let output:Vec<Pose>=[]
+    for i in 0u64..frames.len() {
+        let parts=frames[i].parts.clone()
+        for j in 0u64..parts.len() {
+            let k=names[i][j]
+            if k<=n { move_part(p,fields[i],k,i,mut parts[j])? }
+        }
+        let after=read_gaps(p,parts,i)?
+        let glb=try { meshframe.encode(parts)? }
+            catch { e => fail error("glb",i,e.message) }
+        output.push(Pose{parts,glb,before:raw[i].clone(),after,field:fields[i].clone()})
+    }
+    output
+}
