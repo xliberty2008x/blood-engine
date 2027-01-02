@@ -191,6 +191,37 @@ test "engine: what lies flat on the slope of a dent has not fallen over, and wha
         assert codes(r) == ""
         let stick = scene.replace("[0.012,0.006,0.06]", "[0.012,0.06,0.012]").replace("[0.051,0.103,0.005]", "[0.051,0.13,0.005]")
         assert stick != scene && settled(stick, path)? == "toppled bodies[1]"
+        // A post at the edge of the cushion falls off, and its foot then leans on the side of that. It doesn't lie there.
+        // Another one turns upside down, and is as high as before.
+        for (size, mid, how) in [("[0.03,0.12,0.03]", "[0.15,0.16,0]", -0.3f64), ("[0.03,0.06,0.03]", "[0.145,0.13,0]", -1.0)] {
+            let post = shelf_with(r##",{"id":"cushion","shape":{"kind":"box","size":[0.3,0.1,0.2]},"at":[0,0.05,0],"material":"wool"},{"id":"post","shape":{"kind":"box","size":SIZE},"at":PLACE,"material":"wood"}"##.replace("SIZE", size).replace("PLACE", mid),
+                r##"{"node":"post","kind":"rigid","mass_kg":0.1},{"node":"cushion","kind":"soft","depth_mm":80,"half_kpa":1.5,"spread_mm":40}"##)
+            assert settled(post, path)? == "toppled bodies[0]"
+            let .Some(t) = kept_things(path)?.find(|t| t.id == "post") else { assert false; return }
+            assert std.f64.abs(t.place.y.y - how) < 0.05
+        }
+    }
+}
+
+test "engine: a ball and a can that lies on its side roll down into a trough, and neither has fallen over" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("roll")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "shelf.rest.glb")
+        let scene = shelf_with(r##",{"id":"left","shape":{"kind":"box","size":[0.3,0.01,0.3]},"at":[-0.14,0.06,0],"turn":[0,0,-20],"material":"wood"},
+{"id":"right","shape":{"kind":"box","size":[0.3,0.01,0.3]},"at":[0.14,0.06,0],"turn":[0,0,20],"material":"wood"},
+{"id":"ball","shape":{"kind":"sphere","radius":0.03},"at":[-0.15,0.11,0.08],"material":"wood"},
+{"id":"can","shape":{"kind":"cylinder","radius":0.03,"height":0.1},"at":[-0.15,0.11,-0.05],"turn":[90,0,0],"material":"wood"}"##,
+            r##"{"node":"ball","kind":"rigid","mass_kg":0.1},{"node":"can","kind":"rigid","mass_kg":0.2}"##)
+        assert settled(scene, path)? == ""
+        for t in kept_things(path)? { if t.id == "ball" || t.id == "can" { assert t.place.y.y < 0.94 } }
+        // The can has rolled half a turn too, whichever way it lies.
+        for deg in [0.0f64, 15.0, 40.5] {
+            let (d, w) = opened(scene.replace("\"turn\":[90,0,0]", "\"turn\":[90,$deg,0]"))?
+            let .Some(can) = w.lumps(d, mut Report.new("settle")).find(|l| l.id == "can") else { assert false; return }
+            assert w.rolled(can, contact.Place { x: contact.vec(-1.0, 0.0, 0.0), y: contact.vec(0.0, -1.0, 0.0), z: contact.vec(0.0, 0.0, 1.0) })
+        }
     }
 }
 
