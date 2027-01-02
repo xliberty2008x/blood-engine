@@ -6,7 +6,7 @@ fn problem(code:str, at:str, message:str) -> Problem {
     Problem{code:code.clone(),at:at.clone(),message:message.clone()}
 }
 
-// Coordinates stay in f64 until the package boundaries (loft, vane, skinclip).
+// Coordinates stay in f64 until the package boundaries (rings, skinclip).
 @derive(Copy,Show,std.Json)
 @std.Json(deny_unknown_fields)
 pub struct V { pub x:f64=0.0, pub y:f64=0.0, pub z:f64=0.0 }

@@ -69,7 +69,7 @@ pub fn plan(ticks:[u64],hz:u64,rows:[Pin],stroke:[travel.Stroke],
             sites.push(goals[j].to_f32())
             wanted.push(goals[j])
         }
-        try { conform.fit(sites,smooth,limit,mut work)? }
+        try { sculpt.conform_fit(sites,smooth,limit,mut work)? }
             catch { e => fail error(-21,i*m,e.message) }
         let weights=Vec.with_capacity(m)
         for j in 0u64..m { weights.push(work[j]) }
@@ -79,6 +79,6 @@ pub fn plan(ticks:[u64],hz:u64,rows:[Pin],stroke:[travel.Stroke],
 }
 
 /// Одне поле можна повторно прикласти до різних сіток у тій самій системі.
-pub fn deform(field:Field,axis:[f32],min_det:f32,stride:u64,mut data:[f32]) fails {conform.Problem} {
-    conform.apply(field.sites,field.weights,axis,min_det,stride,mut data)?
+pub fn deform(field:Field,axis:[f32],min_det:f32,stride:u64,mut data:[f32]) fails {sculpt.Problem} {
+    sculpt.conform_apply(field.sites,field.weights,axis,min_det,stride,mut data)?
 }

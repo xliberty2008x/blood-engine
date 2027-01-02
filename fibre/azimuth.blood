@@ -1,0 +1,162 @@
+namespace fibre
+
+@derive(Show, std.Json)
+pub struct AzimuthProblem {
+    pub code: i32
+    pub at: str
+    pub index: u64
+    pub message: str
+}
+
+// Squaring finite f32 components in f64 preserves both range extremes.
+priv fn azimuth_unit(rows: [f32], start: u64) -> [f64;3] {
+    let x=rows[start].to_f64()
+    let y=rows[start+1].to_f64()
+    let z=rows[start+2].to_f64()
+    let scale=1.0/std.f64.sqrt(x*x+y*y+z*z)
+    [x*scale,y*scale,z*scale]
+}
+
+// The cross product rotates the projected direction by a quarter turn.
+// Both projections undergo the same rotation and retain their lengths.
+priv fn azimuth_cross(t: [f64;3], v: [f64;3]) -> [f64;3] {
+    [t[1]*v[2]-t[2]*v[1],t[2]*v[0]-t[0]*v[2],t[0]*v[1]-t[1]*v[0]]
+}
+
+priv fn azimuth_dot(a: [f64;3], b: [f64;3]) -> f64 {
+    a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
+}
+
+/// Input rows: tangent, light and view vectors, reflection roughness and
+/// transmission roughness. Output rows: two densities per radian. Each
+/// integrates to one over the azimuth, holding both inclinations fixed.
+/// Use disjoint slices. Validate every row before writing the first result.
+pub fn angular_response(rows: [f32], mut out: [f32]) fails { AzimuthProblem } {
+    if rows.len()%11!=0 || out.len()!=rows.len()/11*2 {
+        fail AzimuthProblem {code: -1, at: "shape", index: rows.len(), message: "Use 11 inputs and two outputs per sample."}
+    }
+    for j in 0u64..rows.len() {
+        if !std.f32.is_finite(rows[j]) {
+            fail AzimuthProblem {code: -2, at: "rows", index: j, message: "Supply finite components and roughness values."}
+        }
+        if j%11>=9 && (rows[j]<0.0 || rows[j]>1.0) {
+            fail AzimuthProblem {code: -3, at: "rows", index: j, message: "Use a roughness between zero and one inclusive."}
+        }
+    }
+    for i in 0u64..rows.len()/11 {
+        for k in 0u64..3 {
+            let j=11*i+3*k
+            if rows[j]==0.0 && rows[j+1]==0.0 && rows[j+2]==0.0 {
+                fail AzimuthProblem {code: -4, at: "rows", index: j, message: "Supply a nonzero direction at this offset."}
+            }
+        }
+    }
+    for i in 0u64..rows.len()/11 {
+        let j=11*i
+        let t=azimuth_unit(rows,j)
+        let l=azimuth_cross(t,azimuth_unit(rows,j+3))
+        let v=azimuth_cross(t,azimuth_unit(rows,j+6))
+        // d = p*cos(phi), p = |l|*|v|. Keep p in both the numerator
+        // and the normalization. No division by a vanishing projection.
+        let d=std.f64.clamp(azimuth_dot(l,v),-1.0,1.0)
+        let p2=std.num.min(1.0,azimuth_dot(l,l)*azimuth_dot(v,v))
+        let a=1.0-rows[j+9].to_f64()
+        let b=1.0-rows[j+10].to_f64()
+        let r=1.0+a*d
+        let h=1.0-b*d
+        let u=b*b*p2
+        // The circular means of cos^2 and cos^4 are 1/2 and 3/8.
+        out[2*i]=(r*r/(std.f64.TAU*(1.0+0.5*a*a*p2))).to_f32()
+        out[2*i+1]=(h*h*h*h/(std.f64.TAU*(1.0+3.0*u+0.375*u*u))).to_f32()
+    }
+}
+
+@export("azimuth_scatter")
+pub fn azimuth_scatter(rows: [f32], mut out: [f32]) -> i32 {
+    try { angular_response(rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "azimuth: opposed peaks, transverse incidence and isotropic limit" {
+    let x=[0.0f32,0.0,1.0, 1.0,0.0,0.0, 1.0,0.0,0.0, 0.0,0.0]
+    let y=[0.0f32;2]
+    assert azimuth_scatter(x,mut y)==1
+    assert std.f32.abs(y[0]-0.424413182)<0.000001 && y[1]==0.0
+    x[6]= -1.0
+    assert azimuth_scatter(x,mut y)==1
+    assert y[0]==0.0 && std.f32.abs(y[1]-0.582052363)<0.000001
+    x[9]=1.0
+    x[10]=1.0
+    assert azimuth_scatter(x,mut y)==1
+    assert std.f32.abs(y[0]-0.159154943)<0.000001 && y[0]==y[1]
+}
+
+test "azimuth: numerical quadrature at multiple inclinations and roughnesses" {
+    let x=[0.0f32,0.0,1.0, 1.0,0.0,0.0, 0.0,0.0,0.0, 0.0,0.0]
+    let y=[0.0f32;2]
+    for elevation in [0.0f32,0.7,5.0,1.0e5] {
+        x[5]=elevation
+        x[8]=elevation*0.37
+        for rough in [0.0f32,0.37,1.0] {
+            x[9]=rough
+            x[10]=1.0-rough
+            let mass=[0.0f64;2]
+            for k in 0u64..64 {
+                let (sn,cs)=std.f64.sin_cos(std.f64.TAU*(k.to_f64()+0.5)/64.0)
+                x[6]=cs.to_f32()
+                x[7]=sn.to_f32()
+                assert azimuth_scatter(x,mut y)==1
+                for n in 0u64..2 {
+                    assert y[n]>=0.0 && y[n]<1.0
+                    mass[n]+=y[n].to_f64()
+                }
+            }
+            for v in mass {assert std.f64.abs(v*std.f64.TAU/64.0-1.0)<0.000001}
+        }
+    }
+}
+
+test "azimuth: exactly axial and near axial directions have no unstable peak" {
+    let x=[0.0f32,0.0,1.0, 0.0,0.0,-3.0, 0.0,4.0,0.0, 0.03,0.19]
+    let y=[0.0f32;2]
+    assert azimuth_scatter(x,mut y)==1
+    assert std.f32.abs(y[0]-0.159154943)<0.000001 && y[1]==y[0]
+    x[4]=0.000001
+    assert azimuth_scatter(x,mut y)==1
+    for v in y {assert std.f32.abs(v-0.159154943)<0.000001}
+}
+
+test "azimuth: rotation, light and eye exchange, tangent reversal and extreme scales" {
+    let x=[0.0f32,0.0,1.0, 3.0,4.0,0.0, 0.0,4.0,3.0, 0.23,0.84,
+          -1.0e30,0.0,0.0, 3.0e-30,0.0,4.0e-30, 0.0,3.0e30,4.0e30, 0.23,0.84]
+    let y=[0.0f32;4]
+    assert azimuth_scatter(x,mut y)==1
+    for i in 0u64..2 {assert std.f32.abs(y[i]-y[i+2])<0.000001}
+}
+
+test "azimuth: reject the entire batch before writing" {
+    let x=[1.0f32;22]
+    let y=[7.0f32;4]
+    assert azimuth_scatter(x[0..0],mut y[0..0])==1
+    assert azimuth_scatter(x[0..21],mut y)== -1
+    assert azimuth_scatter(x,mut y[0..3])== -1
+    for j in 17u64..20 {x[j]=0.0}
+    assert azimuth_scatter(x,mut y)== -4
+    x[21]= -0.1
+    assert azimuth_scatter(x,mut y)== -3
+    x[21]=1.1
+    assert azimuth_scatter(x,mut y)== -3
+    x[21]=std.f32.sqrt(-1.0f32)
+    assert azimuth_scatter(x,mut y)== -2
+    for v in y {assert v==7.0}
+}
+
+test "azimuth: inclined samples attenuate both lobes even at the same projected angle" {
+    // Both transverse projections point to +X. At zero roughness with
+    // |L_perp|=3/5 and |V_perp|=1 the direct peak is 2.56/(1.18*TAU).
+    // Transmission has roughness 1/6, hence projected amplitude 1/2.
+    let x=[0.0f32,2.0,0.0, 3.0,4.0,0.0, 1.0,0.0,0.0, 0.0,0.16666667]
+    let y=[0.0f32;2]
+    assert azimuth_scatter(x,mut y)==1
+    assert std.f64.abs(y[0].to_f64()*std.f64.TAU-2.56/1.18)<0.000001
+    assert std.f64.abs(y[1].to_f64()*std.f64.TAU-8.0/227.0)<0.000001
+}

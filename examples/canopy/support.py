@@ -77,13 +77,13 @@ def main():
         if args.lib:
             path = args.lib.resolve(strict=True)
         else:
-            base = Path(__file__).resolve().parents[2]/'canopy'
-            work = Path(tmp)/'canopy'
+            base = Path(__file__).resolve().parents[2]/'groom'
+            work = Path(tmp)/'groom'
             work.mkdir()
             for file in base.glob('*.blood'):
                 shutil.copyfile(file, work/file.name)
             path = work.parent/('canopy.dylib' if sys.platform=='darwin' else 'canopy.so')
-            subprocess.run([args.blood.resolve(strict=True), 'build', 'canopy', '--emit', 'cdylib',
+            subprocess.run([args.blood.resolve(strict=True), 'build', 'groom', '--emit', 'cdylib',
                             '-o', '../'+path.name], cwd=work, stdout=sys.stderr, check=True)
         api = C.CDLL(str(path))
         profiles = [(.05,.012,.01), (.12,.03,.02), (.2,.06,.03)]

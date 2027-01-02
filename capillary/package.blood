@@ -1,5 +1,0 @@
-Package {
-    name: "capillary"
-    version: "0.1.0"
-    ffi: Ffi { symbols: ["wick_pull"] }
-}

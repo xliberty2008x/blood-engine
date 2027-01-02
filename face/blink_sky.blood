@@ -1,0 +1,37 @@
+namespace face
+
+// Cosine-weighted view of a diffuse hemisphere through an infinitely
+// long slit parallel to the tangent plane. The near and far edges
+// bracket the projected point. All three arguments are lengths.
+pub fn blink_view(low: f64, high: f64, depth: f64) -> f64 {
+    0.5*(low/std.f64.sqrt(low*low+depth*depth)+high/std.f64.sqrt(high*high+depth*depth))
+}
+
+pub fn blink_visibility(rows: [f32], mut out: [f32]) fails { BlinkProblem } {
+    if rows.len()%3!=0 || rows.len()/3!=out.len() {
+        fail BlinkProblem {code:-1,index:rows.len(),message:"Use two distances and a positive setback per output."}
+    }
+    for i in 0u64..rows.len() {
+        if !std.f32.is_finite(rows[i]) || rows[i]<0.0 || (i%3==2 && rows[i]==0.0) {
+            fail BlinkProblem {code:-2,index:i,message:"Use finite nonnegative distances and a strictly positive setback."}
+        }
+    }
+    for i in 0u64..out.len() {
+        out[i]=blink_view(rows[i*3].to_f64(),rows[i*3+1].to_f64(),rows[i*3+2].to_f64()).to_f32()
+    }
+}
+
+@export("blink_sky")
+pub fn blink_sky(rows: [f32], mut out: [f32]) -> i32 {
+    try { blink_visibility(rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "blink: slit blocks a closed pair, is symmetric, and scales with the surface" {
+    let out=[0.0f32;6]
+    assert blink_sky([0.0f32,0.0,1.0, 3.0,0.0,4.0, 0.0,3.0,4.0, 6.0,6.0,8.0,
+                      3e30,3e30,4e30, 3e-30,3e-30,4e-30],mut out)==1
+    assert out[0]==0.0 && out[1]==out[2] && out[1]==0.3f32
+    for i in 3u64..6 {assert std.f32.abs(out[i]-0.6f32)<1e-6}
+    assert blink_sky([1.0f32,1.0,1.0,1.0,2.0,0.0],mut out[0..2])==-2
+    assert out[0]==0.0
+}

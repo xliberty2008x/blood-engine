@@ -1,0 +1,156 @@
+namespace face
+
+@derive(Show, std.Json)
+pub struct OrbitProblem {
+    pub code: i32
+    pub index: u64
+    pub message: str
+}
+
+// Fraction of the axial radius at a point in the unit disk. The same
+// profile serves moving apertures and the permanent mesh. Outside the
+// disk there is no front surface, so callers must test membership.
+pub fn orbit_sag(u: f64, v: f64) -> f64 {
+    let a = std.f64.abs(u)
+    let b = std.f64.abs(v)
+    if a>=1.0 || b>=1.0 { return 0.0 }
+    let x = std.num.max(a,b)
+    let y = std.num.min(a,b)
+    std.f64.sqrt(std.num.max(0.0, (1.0-x)*(1.0+x)-y*y))
+}
+
+// Both grids start at the posterior pole. The globe ends at the front
+// pole. The cavity ends at z = rim and has inward-facing normals.
+// Units and orientation are chosen by the caller. The buffers are disjoint.
+pub fn orbit_grids(shape: [f32], sides: u64, rows: u64, mut out: [f32]) fails { OrbitProblem } {
+    if shape.len()!=5 || sides<3 || rows<3 || sides>out.len()/12 ||
+       rows>out.len()/12/sides || sides*rows*12!=out.len() {
+        fail OrbitProblem {code:-1,index:out.len(),message:"Use five parameters and two XYZ-normal grids, at least three rows and three sides."}
+    }
+    for k in 0u64..5 {
+        if !std.f32.is_finite(shape[k]) {
+            fail OrbitProblem {code:-2,index:k,message:"Supply finite parameters."}
+        }
+    }
+    for k in 0u64..3 {
+        if shape[k]<=0.0f32 {
+            fail OrbitProblem {code:-3,index:k,message:"Use positive semiaxes."}
+        }
+    }
+    if shape[3]<=1.0f32 {
+        fail OrbitProblem {code:-4,index:3,message:"Scale the cavity above one to leave clearance."}
+    }
+    if shape[4]<0.0f32 || shape[4]>shape[2] {
+        fail OrbitProblem {code:-5,index:4,message:"Place the rim between the equator and the front pole."}
+    }
+    let scale = shape[3].to_f64()
+    for k in 0u64..3 {
+        if shape[k].to_f64()*scale>3.4028234663852886e38 {
+            fail OrbitProblem {code:-6,index:k,message:"Choose smaller units so the outer axes fit f32."}
+        }
+    }
+    let a = shape[0].to_f64()
+    let b = shape[1].to_f64()
+    let c = shape[2].to_f64()
+    for layer in 0u64..2 {
+        let radius = if layer==0 { 1.0 } else { scale }
+        let sign = if layer==0 { 1.0 } else { -1.0 }
+        let end = if layer==0 { 1.0 } else { shape[4].to_f64()/(radius*c) }
+        for j in 0u64..rows {
+            let t = j.to_f64()/(rows-1).to_f64()
+            let z = if j==rows-1 { end } else { -1.0+(1.0+end)*(0.5-0.5*std.f64.cos(std.f64.PI*t)) }
+            let rho = orbit_sag(z,0.0)
+            for i in 0u64..sides {
+                let theta = 2.0*std.f64.PI*i.to_f64()/sides.to_f64()
+                let x = rho*std.f64.cos(theta)
+                let y = rho*std.f64.sin(theta)
+                let nx = x/a
+                let ny = y/b
+                let nz = z/c
+                let inv = sign/std.f64.sqrt(nx*nx+ny*ny+nz*nz)
+                let k = 6*((layer*rows+j)*sides+i)
+                out[k]=(radius*a*x).to_f32()
+                out[k+1]=(radius*b*y).to_f32()
+                out[k+2]=(radius*c*z).to_f32()
+                out[k+3]=(nx*inv).to_f32()
+                out[k+4]=(ny*inv).to_f32()
+                out[k+5]=(nz*inv).to_f32()
+            }
+        }
+    }
+}
+
+@export("orbit_mesh")
+pub fn orbit_mesh(shape: [f32], sides: u64, rows: u64, mut out: [f32]) -> i32 {
+    try { orbit_grids(shape,sides,rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "orbit: posterior clearance and the opening plane" {
+    let v=[0.0f32;240]
+    assert orbit_mesh([2.0f32,1.0,1.0,1.25,0.75],4,5,mut v)==1
+    assert v[2]==-1.0f32 && v[98]==1.0f32
+    assert v[122]==-1.25f32 && v[218]==0.75f32
+    assert v[216]==2.0f32 && v[223]==1.0f32
+    assert v[5]==-1.0f32 && v[125]==1.0f32
+}
+
+test "orbit: round and oblate shapes match implicit equations and gradients" {
+    let v=[0.0f32;1008]
+    for a in [1.0f32,1.7f32] {
+        assert orbit_mesh([a,1.0,1.0,1.08,0.68],12,7,mut v)==1
+        for i in 0u64..168 {
+            let k=6*i
+            let x=v[k]/a
+            let y=v[k+1]
+            let z=v[k+2]
+            let s=if i<84 {1.0f32} else {1.08f32}
+            assert std.f32.abs(x*x+y*y+z*z-s*s)<1e-6f32
+            let u=v[k+3]
+            let w=v[k+4]
+            let h=v[k+5]
+            assert std.f32.abs(u*u+w*w+h*h-1.0f32)<1e-6f32
+            let dot=x*u/a+y*w+z*h
+            assert (i<84 && dot>0.0f32) || (i>=84 && dot<0.0f32)
+            assert std.f32.abs(y*h-z*w)+std.f32.abs(z*u-x*h/a)+std.f32.abs(x*w/a-y*u)<1e-6f32
+        }
+    }
+}
+
+test "orbit: scaling changes positions only" {
+    let p=[0.0f32;240]
+    let q=[0.0f32;240]
+    assert orbit_mesh([1.7f32,1.1,1.0,1.2,0.6],4,5,mut p)==1
+    assert orbit_mesh([3.4f32,2.2,2.0,1.2,1.2],4,5,mut q)==1
+    for i in 0u64..240 {
+        let s=if i%6<3 {2.0f32} else {1.0f32}
+        assert q[i]==p[i]*s
+    }
+    assert std.f64.abs(orbit_sag(0.3,0.4)-std.f64.sqrt(0.75))<1e-14
+    assert orbit_sag(1.0,0.0)==0.0 && orbit_sag(0.8,0.9)==0.0
+}
+
+test "orbit: detect invalid inputs before writing" {
+    let p=[7.0f32;240]
+    let a=[2.0f32,1.0,1.0,1.25,0.75]
+    assert orbit_mesh(a,4,5,mut p[0..239])==-1
+    assert orbit_mesh(a,18446744073709551615u64,5,mut p)==-1
+    assert orbit_mesh(a,4,18446744073709551615u64,mut p)==-1
+    for k in 0u64..5 {
+        let old=a[k]
+        a[k]=std.f32.NAN
+        assert orbit_mesh(a,4,5,mut p)==-2
+        a[k]=old
+    }
+    a[1]=0.0f32
+    assert orbit_mesh(a,4,5,mut p)==-3
+    a[1]=1.0f32
+    a[3]=1.0f32
+    assert orbit_mesh(a,4,5,mut p)==-4
+    a[3]=2.0f32
+    a[4]=1.1f32
+    assert orbit_mesh(a,4,5,mut p)==-5
+    a[4]=0.0f32
+    a[0]=3e38f32
+    assert orbit_mesh(a,4,5,mut p)==-6
+    for k in 0u64..240 { assert p[k]==7.0f32 }
+}

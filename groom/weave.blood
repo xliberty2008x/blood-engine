@@ -1,0 +1,152 @@
+namespace groom
+
+@derive(Show, std.Json)
+pub struct WeaveProblem {
+    pub code: i32
+    pub at: str
+    pub index: u64
+    pub message: str
+}
+
+// Pull a posed tangent back to the original triangle. One row comprises
+// five XYZ vectors: direction, two posed edges, two matching rest edges.
+// The zero vector signals a missing tangent or a collapsed triangle.
+pub fn pull_tangent(rows: [f32], mut out: [f32]) fails { WeaveProblem } {
+    if rows.len()%15!=0 || out.len()!=3*(rows.len()/15) {
+        fail WeaveProblem {code: -1, at: "shape", index: rows.len(), message: "Provide 15 inputs and 3 outputs per triangle."}
+    }
+    for i in 0u64..rows.len() {
+        if !std.f32.is_finite(rows[i]) {
+            fail WeaveProblem {code: -2, at: "rows", index: i, message: "Provide finite directions and edges."}
+        }
+    }
+    for j in 0u64..rows.len()/15 {
+        let i=15*j
+        let sx=rows[i].to_f64()
+        let sy=rows[i+1].to_f64()
+        let sz=rows[i+2].to_f64()
+        let ux=rows[i+3].to_f64()
+        let uy=rows[i+4].to_f64()
+        let uz=rows[i+5].to_f64()
+        let vx=rows[i+6].to_f64()
+        let vy=rows[i+7].to_f64()
+        let vz=rows[i+8].to_f64()
+        let ax=rows[i+9].to_f64()
+        let ay=rows[i+10].to_f64()
+        let az=rows[i+11].to_f64()
+        let bx=rows[i+12].to_f64()
+        let by=rows[i+13].to_f64()
+        let bz=rows[i+14].to_f64()
+
+        // t = (u cross v) cross s removes any component normal to the
+        // posed triangle. The omitted area-squared divisor is positive
+        // and cancels when taking the direction of the final vector.
+        let nx=uy*vz-uz*vy
+        let ny=uz*vx-ux*vz
+        let nz=ux*vy-uy*vx
+        let tx=ny*sz-nz*sy
+        let ty=nz*sx-nx*sz
+        let tz=nx*sy-ny*sx
+        let alpha=tx*vx+ty*vy+tz*vz
+        let beta=tx*ux+ty*uy+tz*uz
+        let x=alpha*ax-beta*bx
+        let y=alpha*ay-beta*by
+        let z=alpha*az-beta*bz
+
+        // A product of five finite f32 values fits in f64, its square
+        // need not. Rescale before measuring the norm.
+        let peak=std.num.max(std.f64.abs(x),std.num.max(std.f64.abs(y),std.f64.abs(z)))
+        if peak==0.0 || (ay*bz==az*by && az*bx==ax*bz && ax*by==ay*bx) {
+            for k in 0u64..3 { out[3*j+k]=0.0f32 }
+        } else {
+            let dx=x/peak
+            let dy=y/peak
+            let dz=z/peak
+            let norm=std.f64.sqrt(dx*dx+dy*dy+dz*dz)
+            out[3*j]=(dx/norm).to_f32()
+            out[3*j+1]=(dy/norm).to_f32()
+            out[3*j+2]=(dz/norm).to_f32()
+        }
+    }
+}
+
+@export("weave_axis")
+pub fn weave_axis(rows: [f32], mut out: [f32]) -> i32 {
+    try { pull_tangent(rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "weave: undo shear and ignore normal motion" {
+    // u=(2,0,0), v=(1,3,0). The projected vector (3,-3,0)
+    // equals 2u-v. Its rest counterpart 2a-b is (3,0,-4).
+    let out=[0.0f32;6]
+    assert weave_axis([3.0f32,-3.0,9.0, 2.0,0.0,0.0, 1.0,3.0,0.0, 1.5,0.0,0.0, 0.0,0.0,4.0,
+                       3.0,-3.0,0.0, 1.0,3.0,0.0, 2.0,0.0,0.0, 0.0,0.0,4.0, 1.5,0.0,0.0],mut out)==1
+    for i in 0u64..2 {
+        assert out[3*i]==0.6f32 && out[3*i+1]==0.0f32 && out[3*i+2]== -0.8f32
+    }
+}
+
+test "weave: forward mapping of material lines through an oblique patch" {
+    // Independently construct a grid of posed lines from known material
+    // coordinates. Add a normal multiple without changing their rest image.
+    let out=[0.0f32;3]
+    for i in 0u64..17 {
+        for j in 0u64..17 {
+            let p=i.to_f32()-8.0f32
+            let q=j.to_f32()-8.0f32
+            // u=(1,2,0), v=(0,1,3), n=(6,-3,1)
+            assert weave_axis([p+12.0f32,2.0f32*p+q-6.0f32,3.0f32*q+2.0f32,
+                               1.0,2.0,0.0, 0.0,1.0,3.0,
+                               2.0,0.0,1.0, 1.0,3.0,-2.0],mut out)==1
+            let x=2.0f32*p+q
+            let y=3.0f32*q
+            let z=p-2.0f32*q
+            let r=std.f32.sqrt(x*x+y*y+z*z)
+            if r==0.0f32 {
+                for a in out { assert a==0.0f32 }
+            } else {
+                assert std.f32.abs(out[0]-x/r)<0.000001f32
+                assert std.f32.abs(out[1]-y/r)<0.000001f32
+                assert std.f32.abs(out[2]-z/r)<0.000001f32
+            }
+        }
+    }
+}
+
+test "weave: zero axis or collapsed surface has no tangent" {
+    let x=[0.0f32;15]
+    x[0]=1.0f32
+    x[3]=1.0f32
+    x[7]=1.0f32
+    x[9]=1.0f32
+    x[13]=1.0f32
+    let out=[9.0f32;3]
+    for i in [0u64,7,13] {
+        x[i]=0.0f32
+        assert weave_axis(x,mut out)==1
+        for v in out { assert v==0.0f32 }
+        x[i]=1.0f32
+    }
+}
+
+test "weave: rescale before squaring" {
+    let out=[0.0f32;3]
+    for c in [std.f32.from_bits(1u32),1.0f32,3.4e38f32] {
+        assert weave_axis([c,c,0.0f32, c,0.0,0.0, 0.0,c,0.0, 0.0,c,0.0, 0.0,0.0,c],mut out)==1
+        assert out[0]==0.0f32 && out[1]==out[2]
+        assert std.f32.abs(out[1]-0.70710678f32)<0.000001f32
+    }
+}
+
+test "weave: invalid rows leave all output intact" {
+    let rows=[0.0f32;30]
+    let out=[9.0f32;6]
+    assert weave_axis(rows[0..0],mut out[0..0])==1
+    assert weave_axis(rows[0..29],mut out)== -1
+    assert weave_axis(rows,mut out[0..5])== -1
+    for value in [std.f32.NAN,std.f32.INFINITY, -std.f32.INFINITY] {
+        rows[29]=value
+        assert weave_axis(rows,mut out)== -2
+        for a in out { assert a==9.0f32 }
+    }
+}

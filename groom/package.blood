@@ -1,5 +1,5 @@
 Package {
     name: "groom"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["groom_*"] }
+    ffi: Ffi { symbols: ["groom_*", "tuft_*", "wick_pull", "weave_axis", "pile_*", "vellus_*", "fleece_*", "reed_tangents", "drape_*", "mantle_*", "canopy_*", "subpixel_*"] }
 }
