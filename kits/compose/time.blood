@@ -194,6 +194,28 @@ pub fn hold(h:Contact,t:f64,pivots:[articulation.V],mut pose:[articulation.Pose]
 
 pub fn animate(bones:[action.Bone],c:action.Clock,drives:[Drive],contacts:[Contact],pcm:[f32],takes:[Vec<f32>])
     -> Vec<Vec<articulation.Pose>> fails {action.Problem} {
+    perform(bones,c,drives,contacts,[],[],pcm,takes)?
+}
+
+// The channels of a gait come first, so links in the profile can use them by
+// number: 0 side, 1 height, 2 forward, 3 pitch, 4 roll, 5 bend.
+fn paced(g:action.Gait,track:action.Track,own:[Drive]) -> Vec<Drive> {
+    let axes=[articulation.V{x:1.0},articulation.V{y:1.0},articulation.V{z:1.0}]
+    let out:Vec<Drive>=[]
+    for k in 0u64..3u64 {out.push(Drive{joint:0,shift:axes[k],samples:track.channels[k].clone()})}
+    out.push(Drive{joint:0,axis:axes[0],samples:track.channels[3].clone()})
+    out.push(Drive{joint:0,axis:axes[2],samples:track.channels[4].clone()})
+    out.push(Drive{joint:0,samples:track.channels[5].clone()})
+    for d in own {out.push(d.clone())}
+    for s in g.spine {out.push(Drive{joint:s.joint,axis:axes[0],links:[Link{channel:5,gain:s.gain}]})}
+    for j in 0u64..g.limbs.len() {
+        out.push(Drive{joint:g.limbs[j].toe,axis:axes[0],samples:track.tilt[j].clone(),world:true})
+    }
+    out
+}
+
+fn perform(bones:[action.Bone],c:action.Clock,drives:[Drive],contacts:[Contact],limbs:[action.Limb],
+           tracks:[action.Track],pcm:[f32],takes:[Vec<f32>]) -> Vec<Vec<articulation.Pose>> fails {action.Problem} {
     c.check()?
     if pcm.len()!=2*c.tick(c.count()-1) {
         fail action.Problem{code:"length",at:"pcm",message:"provide stereo samples for the whole clip"}
@@ -222,8 +244,8 @@ pub fn animate(bones:[action.Bone],c:action.Clock,drives:[Drive],contacts:[Conta
         channels.push(move y)
     }
     let pivots=Vec.from_fn(bones.len(),|i|bones[i].pivot)
-    for a in contacts {
-        let k=a.chain
+    for n in 0u64..contacts.len()+limbs.len() {
+        let k=if n<contacts.len() {contacts[n].chain} else {limbs[n-contacts.len()].chain}
         if k.end>=bones.len() || k.start>=bones.len() || k.mid>=bones.len() ||
            bones[k.start].parent!=0 || bones[k.mid].parent!=k.start.to_i32() ||
            bones[k.end].parent!=k.mid.to_i32() {
@@ -236,6 +258,24 @@ pub fn animate(bones:[action.Bone],c:action.Clock,drives:[Drive],contacts:[Conta
             }
             fixed[i]=true
         }
+        if n>=contacts.len() {
+            let i=n-contacts.len()
+            for j in 0u64..c.count() {
+                let goal=tracks[0].goals[i][j]
+                let q=rows[j][0].r.inv()
+                let base=pivots[k.start].sub(pivots[0]).add(tracks[0].bases[i][j])
+                let aim=articulation.Pose{x:q.rot(goal.x.sub(rows[j][0].x)),r:q.cat(goal.r)}
+                try {
+                    action.solve(k,pivots,limbs[i].root(pivots,base,aim.x)?,aim,mut rows[j])?
+                } catch {e=>{
+                    let far=std.f64.floor(aim.x.sub(base).len()*1000.0+0.5)
+                    fail action.Problem{code:e.code.clone(),at:"limbs[$i] at ${c.time(j)} s",
+                        message:"${e.message}. The leg must span $far mm here"}
+                }}
+            }
+            continue
+        }
+        let a=contacts[n]
         if a.offsets.len()!=0 && a.offsets.len()!=c.count() {
             fail action.Problem{code:"count",at:"offsets",message:"supply one base offset per pose"}
         }
