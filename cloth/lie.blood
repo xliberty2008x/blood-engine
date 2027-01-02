@@ -27,7 +27,7 @@ fn Sheet.lie(mut s: Sheet, ground: contact.Shape, dt: f64) {
         let way = now.sub(was)
         let reach = gap * 2.0 + way.long()
         if !s.near[i].holds(was, reach) {
-            s.near[i] = ground.look(was, reach + around, mut hits)
+            s.near[i] = ground.look_on(s.near[i], was, reach + around, mut hits)
             s.walls[i] = ground.walls(s.near[i], was, reach)
             s.seen[i] = was
         }

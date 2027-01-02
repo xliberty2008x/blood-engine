@@ -43,6 +43,20 @@ pub fn Shape.look(s: Shape, p: V, radius: f64, mut hits: Vec<collide.Hit>) -> Ne
     out
 }
 
+/// The same for a point that has moved on since it looked. Among very many faces that look tells how far away the
+/// nearest ones can be at most, so no others are gone through.
+pub fn Shape.look_on(s: Shape, was: Near, p: V, radius: f64, mut hits: Vec<collide.Hit>) -> Near {
+    let most = was.free + p.sub(was.at).long() + ROUNDED
+    if was.count == FACES && most < radius {
+        let out = s.look(p, most, mut hits)
+        if hits.len() > FACES { return out }
+    }
+    s.look(p, radius, mut hits)
+}
+
+/// How much farther away a face may seem, because a mesh has coordinates of 32 bits, in metres.
+const ROUNDED: f64 = 0.000001
+
 /// Is there a face within `radius` metres of a point? That is found much sooner than what `look` tells. `hits` is
 /// room to work in.
 pub fn Shape.close_by(s: Shape, p: V, radius: f64, mut hits: Vec<collide.Hit>) -> bool {

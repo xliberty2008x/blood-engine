@@ -47,6 +47,8 @@ pub struct Bead {
 @inline priv fn Bead.off(b: Bead, d: contact.V) -> f64 { let along = d.dot(b.way); std.f64.sqrt(std.f64.max(0.0, d.dot(d) - along * along)) }
 /// Is a spot of the sheet in the way out that the bead looks after? `least` is the cosine of the widest turn.
 @inline priv fn Bead.faces(b: Bead, d: contact.V, least: f64) -> bool { d.dot(b.nose) >= least * b.off(d) }
+/// Does it look for threads at this spot of the edge already?
+priv fn Bead.has(b: Bead, p: contact.V) -> bool { let along = p.sub(b.home).dot(b.way); along >= b.from && along <= b.to && std.f64.abs(along) <= b.half }
 /// Is it behind both faces of the edge?
 @inline priv fn Bead.under(b: Bead, d: contact.V) -> bool { d.dot(b.mid) < -b.inner * b.off(d) }
 
@@ -164,15 +166,14 @@ priv fn Sheet.hatch(mut s: Sheet, ground: contact.Shape, f: u64) {
         let (r, i) = (s.crests[id.to_u64()], place.to_u64())
         let (far, half) = (r.far(i), r.half(i))
         let p = r.a.add(r.way.mul(far))
-        if ground.shuts(p, r.mid, 0.0, BURIED) { continue }
         // Its part of the edge.
         let (from, to) = (std.f64.min(far, half), std.f64.min(r.long - far, half))
         let c = Cube.around(p, room)
         let turns = if r.bend > 2.0 * LEAN { std.f64.ceil(r.bend / (2.0 * LEAN)).to_u64() } else { 0 }
+        let sure = false
         for t in 0..=turns {
             let turn = if turns > 0 { r.bend * (t.to_f64() / turns.to_f64() - 0.5) } else { 0.0 }
             let nose = r.mid.mul(std.f64.cos(turn)).add(r.side.mul(std.f64.sin(turn)))
-            if ground.shuts(p, nose, 2.0 * s.gap(), 2.0 * s.gap()) { continue }
             // The nearest one that does the same already.
             let (same, near) = (0u64, room)
             for q in 0i64..27 {
@@ -184,13 +185,26 @@ priv fn Sheet.hatch(mut s: Sheet, ground: contact.Shape, f: u64) {
                     b = before[b - 1]
                 }
             }
+            // It looks after the threads that would have been for this one.
+            let ends = [p.sub(r.way.mul(from)), p.add(r.way.mul(to))]
+            let more = false
             if same > 0 {
                 if i < 2 { continue }
-                // It looks after the threads that would have been for this one.
+                let k = first + same - 1
+                for n in [k, if s.beads[k].part == .Weft { k + 1 } else { k - 1 }] {
+                    for e in ends { if !s.beads[n].has(e) { more = true } }
+                }
+                if !more { continue }
+            }
+            // Only now is it worth looking whether there is room for it at all.
+            if !sure && ground.shuts(p, r.mid, 0.0, BURIED) { break }
+            sure = true
+            if ground.shuts(p, nose, 2.0 * s.gap(), 2.0 * s.gap()) { continue }
+            if same > 0 {
                 let k = first + same - 1
                 for n in [k, if s.beads[k].part == .Weft { k + 1 } else { k - 1 }] {
                     let o = s.beads[n]
-                    for e in [p.sub(r.way.mul(from)), p.add(r.way.mul(to))] {
+                    for e in ends {
                         let along = e.sub(o.home).dot(o.way)
                         o.from = std.f64.min(o.from, along)
                         o.to = std.f64.max(o.to, along)
