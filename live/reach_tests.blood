@@ -1,0 +1,121 @@
+namespace live
+
+// What lamp_seen reads for a point, or nothing when it has to look at everything.
+priv fn listed(cells: [u32], p: [f32; 3], thing: u64) -> Option<bool> {
+    if cells[5] == 0 || p[1] < std.f32.from_bits(cells[4]) { return .None }
+    let side = cells[5].to_u64()
+    let at: [u64; 2] = [0, 0]
+    for k in 0u64..2 {
+        let t = (p[2*k] - std.f32.from_bits(cells[k])) * std.f32.from_bits(cells[2+k])
+        at[k] = std.f32.clamp(t, 0.0, side.to_f32() - 0.5).to_u64()
+    }
+    let words = cells[6].to_u64()
+    .Some((cells[8 + (at[1]*side + at[0])*words + thing/32] >> (thing%32).to_u32()) & 1 == 1)
+}
+
+// Whether the straight way from p to q passes through a box along the axes.
+priv fn crosses(p: [f32; 3], q: [f32; 3], low: [f32; 3], high: [f32; 3]) -> bool {
+    let near: f32 = 0.0
+    let far: f32 = 1.0
+    for k in 0u64..3 {
+        let d = q[k] - p[k]
+        if std.f32.abs(d) < 1.0e-6 {
+            if p[k] <= low[k] || p[k] >= high[k] { return false }
+            continue
+        }
+        let a = (low[k] - p[k])/d
+        let b = (high[k] - p[k])/d
+        near = std.num.max(near, std.num.min(a, b))
+        far = std.num.min(far, std.num.max(a, b))
+    }
+    near < far
+}
+
+// Forty balls, a box, a slanted rod, a ball above the lamp and a pole that nearly reaches it.
+priv const BALLS: u64 = 40
+priv fn crowd() -> Vec<f32> {
+    let all = Vec.new<f32>()
+    for i in 0..BALLS {
+        let a = i.to_f32()
+        for x in [1.2*std.f32.sin(a*2.4), 0.05 + 0.002*a, 0.6*std.f32.cos(a*1.7), 0.03 + 0.0005*a] { all.push(x) }
+    }
+    for x in [0.2f32, 1.4, 0.1, 0.3] { all.push(x) }
+    for x in [0.3f32, 0.02, 0.5, 0.0, 0.4, 0.02, 0.03, 0.0] { all.push(x) }
+    for x in [-0.9f32, 0.05, -0.2, 0.006, -0.3, 0.4, 0.3, 0.014] { all.push(x) }
+    for x in [1.1f32, 0.4, -0.5, 0.0, 0.02, 0.3998, 0.02, 0.0] { all.push(x) }
+    // The paints of every sphere and of a box, a rod and a pole.
+    for _ in 0..8*(BALLS + 1 + 3) { all.push(0.0) }
+    all
+}
+priv const LAMP: [f32; 5] = [0.1, 0.8, -0.05, 0.75, 0.15]
+
+test "live: a list names everything that stands between its cell and the lamp" {
+    let all = crowd()
+    let things = BALLS + 4
+    let cells = Vec.filled<u32>(reach_size(things), 7)
+    assert write_reach(all, BALLS.to_u32() + 1, LAMP, mut cells) == 1
+    let low = Vec.new<[f32; 3]>()
+    let high = Vec.new<[f32; 3]>()
+    for i in 0..=BALLS {
+        let c = all[4*i..4*i+4]
+        low.push([c[0]-c[3], c[1]-c[3], c[2]-c[3]])
+        high.push([c[0]+c[3], c[1]+c[3], c[2]+c[3]])
+    }
+    low.push([-0.1, 0.0, 0.47]); high.push([0.7, 0.04, 0.53])
+    low.push([-0.914, 0.036, -0.214]); high.push([-0.286, 0.414, 0.314])
+    low.push([1.08, 0.0002, -0.52]); high.push([1.12, 0.7998, -0.48])
+    let met: u64 = 0
+    let seen: u64 = 0
+    let named: u64 = 0
+    // Far outside the things, among them, on the lowest plane and high over it.
+    for i in 0u64..4000 {
+        let a = i.to_f32()
+        let p = [1.9*std.f32.sin(a*0.731), 0.35*std.num.max(0.0, std.f32.sin(a*1.37)), 1.3*std.f32.cos(a*0.377)]
+        for thing in 0..things {
+            let .Some(inside) = listed(cells, p, thing) else { assert false; return }
+            seen += 1
+            if inside { named += 1 }
+            for s in 0u64..25 {
+                let q = [LAMP[0] + LAMP[3]*((s%5).to_f32()/2.0 - 1.0), LAMP[1], LAMP[2] + LAMP[4]*((s/5).to_f32()/2.0 - 1.0)]
+                if p[1] < high[thing][1] && crosses(p, q, low[thing], high[thing]) {
+                    assert inside
+                    met += 1
+                    break
+                }
+            }
+        }
+    }
+    // The ball above the lamp is in no list, the pole is in all, and the rest are where they are needed.
+    for cell in 0..CELLS*CELLS {
+        assert cells[8 + 2*cell + 1] & 0x100 == 0
+        assert cells[8 + 2*cell + 1] & 0x800 != 0
+    }
+    assert met > 1000
+    assert named * 8 < seen
+}
+
+test "live: without things, and below the lowest of them, there are no lists" {
+    let none = Vec.filled<f32>(4, 0.0)
+    let cells = Vec.filled<u32>(reach_size(0), 7)
+    assert write_reach(none, 0, LAMP, mut cells) == 1
+    assert cells[5] == 0
+    let ball = [0.0f32, 0.5, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert write_reach(ball, 1, LAMP, mut cells) == 1
+    assert listed(cells, [0.0, 0.3, 0.0], 0) == .None
+    assert listed(cells, [0.0, 0.4, 0.0], 0) == .Some(true)
+    let above = [0.0f32, 1.5, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert write_reach(above, 1, LAMP, mut cells) == 1
+    assert cells[5] == 0
+}
+
+test "live: lists refuse wrong lengths and numbers" {
+    let ball = [0.0f32, 0.5, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let cells = Vec.filled<u32>(reach_size(1), 0)
+    let short = Vec.filled<u32>(8, 0)
+    assert write_reach(ball, 1, LAMP, mut short) == 0
+    assert write_reach(ball, 2, LAMP, mut cells) == 0
+    assert write_reach(ball[0..11], 0, LAMP, mut cells) == 0
+    assert write_reach(ball, 1, LAMP[0..4], mut cells) == 0
+    ball[1] = std.f32.NAN
+    assert write_reach(ball, 1, LAMP, mut cells) == 0
+}

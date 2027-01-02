@@ -166,6 +166,34 @@ test "engine: a thing that falls over keeps its pattern, and what finds no groun
     }
 }
 
+test "engine: what lies flat on the slope of a dent has not fallen over, and what stood there has" {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let dir = folder("slope")
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.make_dir_all(dir)?
+        let path = std.path.join(dir, "shelf.rest.glb")
+        // A block that weighs 1 kg on something very soft, and a clip or a stick right beside it.
+        let scene = shelf_with(r##",{"id":"cushion","shape":{"kind":"box","size":[0.3,0.1,0.2]},"at":[0,0.05,0],"material":"wool"},
+{"id":"block","shape":{"kind":"box","size":[0.08,0.08,0.08]},"at":[0,0.14,0],"material":"wood"},{"id":"clip","shape":{"kind":"box","size":[0.012,0.006,0.06]},"at":[0.051,0.103,0.005],"material":"wood"}"##,
+            r##"{"node":"block","kind":"rigid","mass_kg":1},{"node":"clip","kind":"rigid","mass_kg":0.005},{"node":"cushion","kind":"soft","depth_mm":80,"half_kpa":1.5,"spread_mm":40}"##)
+        assert settled(scene, path)? == ""
+        let .Some(clip) = kept_things(path)?.find(|t| t.id == "clip") else { assert false; return }
+        assert clip.place.y.y < 0.94 && clip.place.y.y > 0.85
+        // So it is when the faces of the cushion go round the other way.
+        let (d, w) = opened(scene)?
+        for k in 0..w.parts.len() {
+            if w.parts[k].id != "cushion" { continue }
+            let was = w.parts[k].mesh.indices.clone()
+            for f in 0..was.len() / 3 { w.parts[k].mesh.indices[3 * f + 1] = was[3 * f + 2]; w.parts[k].mesh.indices[3 * f + 2] = was[3 * f + 1] }
+        }
+        let r = Report.new("settle")
+        w.settle(d, path, mut r)?
+        assert codes(r) == ""
+        let stick = scene.replace("[0.012,0.006,0.06]", "[0.012,0.06,0.012]").replace("[0.051,0.103,0.005]", "[0.051,0.13,0.005]")
+        assert stick != scene && settled(stick, path)? == "toppled bodies[1]"
+    }
+}
+
 test "engine: a thing that begins a little way inside a long board comes out on top of it" {
     provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
         let dir = folder("sunk")
