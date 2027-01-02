@@ -1,5 +1,5 @@
 Package {
     name: "pulse"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["pulse_*"] }
+    ffi: Ffi { symbols: ["pulse_*", "cuepcm_*", "pcmcurve_*"] }
 }

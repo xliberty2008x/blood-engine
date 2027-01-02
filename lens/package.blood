@@ -1,5 +1,5 @@
 Package {
     name: "lens"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["lens_*"] }
+    ffi: Ffi { symbols: ["lens_*", "photometry_*", "aperture_*", "shutter_*"] }
 }

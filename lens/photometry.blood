@@ -1,0 +1,114 @@
+namespace lens
+
+// Camera settings are linear. Fit two points of x*(x+a)/(x*x+b*x+c)
+// and the derivative at black. Fit once, then reuse six floats on the GPU.
+priv fn photo_eval(x: f64, a: f32, b: f32, c: f32) -> f64 {
+    x*(x+a.to_f64())/(x*(x+b.to_f64())+c.to_f64())
+}
+
+@export("photometry_fit")
+pub fn fit_response(settings: [f32], mut coefficients: [f32]) -> i32 {
+    if settings.len()!=9 || coefficients.len()!=6 {return -1}
+    for x in settings {if !std.f32.is_finite(x) || x<0.0 {return -2}}
+    let gain=[0.0f32;3]
+    for i in 0u64..3 {
+        gain[i]=settings[0]*settings[i+1]
+        if gain[i]<=0.0 || !std.f32.is_finite(gain[i]) {return -2}
+    }
+    let x=settings[4].to_f64()
+    let y=settings[5].to_f64()
+    let u=settings[6].to_f64()
+    let v=settings[7].to_f64()
+    let slope=settings[8].to_f64()
+    if !(x>0.0 && x<u && y>0.0 && y<v && v<1.0) {return -3}
+    // Each anchor gives a linear equation in b,c since a = slope*c.
+    let m=x*y
+    let n=y-slope*x
+    let p=u*v
+    let q=v-slope*u
+    let det=m*q-n*p
+    if det==0.0 {return -4}
+    let r=x*x*(1.0-y)
+    let s=u*u*(1.0-v)
+    let b=((r*q-s*n)/det).to_f32()
+    let base=(m*s-p*r)/det
+    let c=base.to_f32()
+    let a=(slope*base).to_f32()
+    // The derivative numerator is (b-a)*x^2 + 2*c*x + a*c.
+    if !std.f32.is_finite(a) || !std.f32.is_finite(b) || !std.f32.is_finite(c) {return -4}
+    if c<=0.0 || b<a || a<0.0 || (slope>0.0 && a==0.0) {return -4}
+    if std.f64.abs(photo_eval(x,a,b,c)-y)>0.00001*y || std.f64.abs(photo_eval(u,a,b,c)-v)>0.00001*v {return -4}
+    if std.f64.abs(a.to_f64()/c.to_f64()-slope)>0.00001*slope {return -4}
+    for j in 0u64..3 {coefficients[j]=gain[j]}
+    coefficients[3]=a
+    coefficients[4]=b
+    coefficients[5]=c
+    1
+}
+
+// Evaluate *after* compositing scene radiance and the lens footprint.
+// No transfer function or display encoding is applied here.
+@export("photometry_map")
+pub fn map_radiance(coeff: [f32], rgb: [f32], mut output: [f32]) -> i32 {
+    if coeff.len()!=6 || rgb.len()%3!=0 || rgb.len()!=output.len() {return -1}
+    for k in coeff {if !std.f32.is_finite(k) || k<0.0 {return -2}}
+    if coeff[0]<=0.0 || coeff[1]<=0.0 || coeff[2]<=0.0 || coeff[4]<coeff[3] || coeff[5]<=0.0 {return -2}
+    for f in rgb {if !std.f32.is_finite(f) || f<0.0 {return -3}}
+    for j in 0u64..rgb.len() {
+        let x=rgb[j].to_f64()*coeff[j%3].to_f64()
+        output[j]=photo_eval(x,coeff[3],coeff[4],coeff[5]).to_f32()
+    }
+    1
+}
+
+test "response recovers a known rational curve and linear gains" {
+    let z=[2.0f32,1.0,0.5,0.25,0.25,0.285714286,1.0,0.714285714,1.0]
+    let c=[0.0f32;6]
+    assert fit_response(z,mut c)==1
+    assert c[0]==2.0 && c[1]==1.0 && c[2]==0.5
+    assert std.f32.abs(c[3]-0.25)<0.00001 && std.f32.abs(c[4]-0.5)<0.00001 && std.f32.abs(c[5]-0.25)<0.00001
+    let rgb=[0.125f32,0.5,2.0]
+    let m=[0.0f32;3]
+    assert map_radiance(c,rgb,mut m)==1
+    assert std.f32.abs(m[0]-z[5])<0.000001 && std.f32.abs(m[1]-0.5)<0.000001 && std.f32.abs(m[2]-z[7])<0.000001
+}
+
+test "response retains bright detail and exposes once after averaging" {
+    let c=[1.0f32,1.0,1.0,0.25,0.5,0.25]
+    let rgb=[0.0f32,0.5,1.0,2.0,8.0,3.0e38]
+    let m=[0.0f32;6]
+    assert map_radiance(c,rgb,mut m)==1
+    assert m[0]==0.0 && m[1]==0.5 && m[1]>(m[0]+m[2])*0.5
+    for i in 1u64..6 {assert m[i]>m[i-1] && m[i]<=1.0}
+}
+
+test "response malformed input cannot partially fill a frame" {
+    let c=[1.0f32,1.0,1.0,0.25,0.5,0.25]
+    let rgb=[1.0f32,1.0,1.0,0.0,2.0,-1.0]
+    let m=[7.0f32;6]
+    assert map_radiance(c,rgb,mut m)==-3
+    rgb[5]=std.f32.sqrt(-1.0f32)
+    assert map_radiance(c,rgb,mut m)==-3
+    c[4]=0.1
+    assert map_radiance(c,rgb,mut m)==-2
+    let short=[0.0f32;2]
+    assert map_radiance(c,short,mut m)==-1
+    for f in m {assert f==7.0}
+}
+
+test "response rejects unordered, impossible and singular anchors" {
+    let z=[1.0f32,1.0,1.0,1.0,0.25,0.125,0.5,0.25,0.5]
+    let c=[7.0f32;6]
+    assert fit_response(z,mut c)==-4
+    z[5]=0.24
+    z[7]=0.92
+    assert fit_response(z,mut c)==-4
+    z[4]=0.5
+    assert fit_response(z,mut c)==-3
+    z[0]=3.0e38
+    z[1]=2.0
+    assert fit_response(z,mut c)==-2
+    let tiny=[0.0f32;1]
+    assert fit_response(z,mut tiny)==-1
+    for f in c {assert f==7.0}
+}

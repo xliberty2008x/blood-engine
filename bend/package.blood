@@ -1,0 +1,5 @@
+Package {
+    name: "bend"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["flexure_bend", "bendarc_*", "twist_*", "loadlag_*", "bulk_*", "rimarc_*", "seatspan_*"] }
+}

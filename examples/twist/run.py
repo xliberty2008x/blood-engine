@@ -54,13 +54,13 @@ def main():
         if args.lib:
             path = args.lib.resolve(strict=True)
         else:
-            base = Path(__file__).resolve().parents[2]/'twist'
-            work = Path(tmp)/'twist'
+            base = Path(__file__).resolve().parents[2]/'bend'
+            work = Path(tmp)/'bend'
             work.mkdir()
             for file in base.glob('*.blood'):
                 shutil.copyfile(file, work/file.name)
             path = work.parent/('twist.dylib' if sys.platform=='darwin' else 'twist.so')
-            subprocess.run([args.blood.resolve(strict=True), 'build', 'twist', '--emit', 'cdylib',
+            subprocess.run([args.blood.resolve(strict=True), 'build', 'bend', '--emit', 'cdylib',
                             '-o', '../'+path.name], cwd=work, stdout=sys.stderr, check=True)
         api = C.CDLL(str(path))
         profiles = [(.3,.04,.01,.1), (.8,-.02,-.06,.9), (1.2,0.,0.,.5)]

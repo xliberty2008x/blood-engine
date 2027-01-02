@@ -1,1 +1,5 @@
-Package { name: "particles" }
+Package {
+    name: "particles"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["mote_sample", "wetfilm_step"] }
+}

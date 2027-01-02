@@ -54,13 +54,13 @@ def main():
         if args.lib:
             path = args.lib.resolve(strict=True)
         else:
-            base = Path(__file__).resolve().parents[2]/'skylobe'
-            work = Path(tmp)/'skylobe'
+            base = Path(__file__).resolve().parents[2]/'optics'
+            work = Path(tmp)/'optics'
             work.mkdir()
             for file in base.glob('*.blood'):
                 shutil.copyfile(file, work/file.name)
             path = work.parent/('skylobe.dylib' if sys.platform=='darwin' else 'skylobe.so')
-            subprocess.run([args.blood.resolve(strict=True), 'build', 'skylobe', '--emit', 'cdylib',
+            subprocess.run([args.blood.resolve(strict=True), 'build', 'optics', '--emit', 'cdylib',
                             '-o', '../'+path.name], cwd=work, stdout=sys.stderr, check=True)
         api = C.CDLL(str(path))
         profiles = [(.05,.4,.22), (.12,.24,.1), (.2,.25,.32)]
