@@ -43,6 +43,46 @@ test "bodies: a tight cover over a cushion carries a board as its equation says"
     assert near(r.things[1].place.at.y, -deep, 0.0001) && far < 0.0001 && count > 1000
 }
 
+/// A disc that stands on y = 0.
+priv fn disc(radius: f64, high: f64, sides: u64) -> Thing {
+    let t = Thing { positions: [], indices: [] }
+    for (r, y) in [(0.0f64, 0.0f64), (0.0, high)] { for q in [r, y, 0.0] { t.positions.push(q.to_f32()) } }
+    for i in 0..sides { for y in [0.0f64, high] {
+        let a = 2.0 * std.f64.PI * i.to_f64() / sides.to_f64()
+        for q in [radius * std.f64.cos(a), y, radius * std.f64.sin(a)] { t.positions.push(q.to_f32()) }
+    } }
+    for i in 0..sides.to_u32() {
+        let (a, b) = (2 + 2 * i, 2 + 2 * ((i + 1) % sides.to_u32()))
+        for q in [0u32, a, b, 1, b + 1, a + 1, a, a + 1, b, b, a + 1, b + 1] { t.indices.push(q) }
+    }
+    t
+}
+
+test "bodies: foam gives way by a quarter under the disc that its firmness is measured with" {
+    // ASTM D3574, test B1: so many pounds press a disc of 50 square inches a quarter into 4 inches of foam.
+    for pounds in [17.0f64, 25.0, 35.0] {
+        let foam = thing(contact.vec(-0.25, -0.1016, -0.25), contact.vec(0.25, 0.0, 0.25))
+        foam.soft = .Some(Layer { depth: 0.085, half: 216.0 * pounds, spread: 0.03 })
+        let load = disc(0.10133, 0.05, 64)
+        load.mass = pounds * 0.45359237
+        let r = settle([foam, load], 8.0)?
+        assert near(r.things[1].place.at.y, -0.0254, 0.0003)
+    }
+}
+
+test "bodies: a tall toy on four thin legs stands on firm foam and falls over on what is too soft for its feet" {
+    // Its middle is 15 cm high and 1 mm off, and its feet are 3 cm apart. It stands as long as they push back with
+    // more than its weight pulls it over: the sum of their stiffness times the square of 1.5 cm is over m·g·h.
+    for (half, stands) in [(7500.0f64, true), (1500.0, false)] {
+        let foam = thing(contact.vec(-0.3, -0.1, -0.3), contact.vec(0.3, 0.0, 0.3))
+        foam.soft = .Some(Layer { depth: 0.085, half, spread: 0.03 })
+        let parts: Vec<Thing> = [thing(contact.vec(-0.031, 0.12, -0.019), contact.vec(0.031, 0.22, 0.023))]
+        for (x, z) in [(-0.025f64, -0.015f64), (0.025, -0.015), (-0.025, 0.015), (0.025, 0.015)] { parts.push(thing(contact.vec(x - 0.006, 0.0, z - 0.006), contact.vec(x + 0.006, 0.12, z + 0.006))) }
+        let r = settle([foam, joined(parts, 0.15)], 12.0)?
+        assert r.drift < 0.005 && (r.things[1].place.y.y > 0.999) == stands
+    }
+}
+
 test "bodies: two loads far apart on one cushion sink as if each were alone" {
     let cushion = thing(contact.vec(-0.5, -0.2, -0.35), contact.vec(0.5, 0.0, 0.35))
     cushion.soft = .Some(Layer { depth: 0.06, half: 1500.0 })
