@@ -8,6 +8,7 @@
 #include <time.h>
 #include <webgpu/wgpu.h>
 #include "live.h"
+#include "rig.h"
 #ifdef __APPLE__
 #import <AppKit/AppKit.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -21,6 +22,10 @@ static const char wgsl[] = {
 #embed "mirror.wgsl"
 ,
 #embed "frame.wgsl"
+,
+#embed "skin.wgsl"
+,
+#embed "marks.wgsl"
 };
 
 static void problem(const char *code, const char *at, const char *message) {
@@ -90,25 +95,34 @@ static WGPUDevice open_device(void *layer, WGPUSurface *surface) {
     return device;
 }
 
-// Every pass but the measuring ones has four samples. Those read a single centre sample.
-static WGPURenderPipeline pipeline(WGPUDevice device, WGPUPipelineLayout layout, WGPUTextureFormat color) {
-    bool linear = color == WGPUTextureFormat_RGBA32Float;
+static WGPUShaderModule program(WGPUDevice device) {
     WGPUShaderSourceWGSL src = WGPU_SHADER_SOURCE_WGSL_INIT;
     src.code = (WGPUStringView){wgsl, sizeof wgsl};
-    WGPUShaderModule shader = wgpuDeviceCreateShaderModule(device,
-        &(WGPUShaderModuleDescriptor){.nextInChain = &src.chain});
+    return wgpuDeviceCreateShaderModule(device, &(WGPUShaderModuleDescriptor){.nextInChain = &src.chain});
+}
+
+// Two pipelines make one picture: the first draws meshes that stand, the second those that bend with a skeleton.
+typedef struct { WGPURenderPipeline still, bent; } Pipelines;
+
+// Every pass but the measuring ones has four samples. Those read a single centre sample.
+static WGPURenderPipeline pipeline(WGPUDevice device, WGPUPipelineLayout layout, WGPUTextureFormat color, bool bent) {
+    bool linear = color == WGPUTextureFormat_RGBA32Float;
+    WGPUShaderModule shader = program(device);
     WGPUVertexAttribute attrs[] = {
         {NULL, WGPUVertexFormat_Float32x3, 0, 0}, {NULL, WGPUVertexFormat_Float32x3, 0, 1},
         {NULL, WGPUVertexFormat_Float32x4, 0, 2}, {NULL, WGPUVertexFormat_Float32x4, 16, 3},
         {NULL, WGPUVertexFormat_Float32x4, 32, 4}, {NULL, WGPUVertexFormat_Float32x3, 0, 5},
-        {NULL, WGPUVertexFormat_Float32x3, 0, 6}
+        {NULL, WGPUVertexFormat_Float32x3, 0, 6},
+        {NULL, WGPUVertexFormat_Float32x4, 0, 7}, {NULL, WGPUVertexFormat_Uint32x4, 0, 8}
     };
     WGPUVertexBufferLayout buffers[] = {
         {.stepMode = WGPUVertexStepMode_Vertex, .arrayStride = 12, .attributeCount = 1, .attributes = attrs},
         {.stepMode = WGPUVertexStepMode_Vertex, .arrayStride = 12, .attributeCount = 1, .attributes = attrs+1},
         {.stepMode = WGPUVertexStepMode_Instance, .arrayStride = 48, .attributeCount = 3, .attributes = attrs+2},
         {.stepMode = WGPUVertexStepMode_Instance, .arrayStride = 12, .attributeCount = 1, .attributes = attrs+5},
-        {.stepMode = WGPUVertexStepMode_Instance, .arrayStride = 12, .attributeCount = 1, .attributes = attrs+6}
+        {.stepMode = WGPUVertexStepMode_Instance, .arrayStride = 12, .attributeCount = 1, .attributes = attrs+6},
+        {.stepMode = WGPUVertexStepMode_Vertex, .arrayStride = 16, .attributeCount = 1, .attributes = attrs+7},
+        {.stepMode = WGPUVertexStepMode_Vertex, .arrayStride = 16, .attributeCount = 1, .attributes = attrs+8}
     };
     WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
     target.format = color;
@@ -119,8 +133,8 @@ static WGPURenderPipeline pipeline(WGPUDevice device, WGPUPipelineLayout layout,
     depth.depthCompare = WGPUCompareFunction_Less;
     WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = layout;
-    desc.vertex = (WGPUVertexState){.module = shader, .entryPoint = {"vs", 2},
-                                    .bufferCount = 5, .buffers = buffers};
+    desc.vertex = (WGPUVertexState){.module = shader, .entryPoint = {bent ? "vs_bent" : "vs", WGPU_STRLEN},
+                                    .bufferCount = bent ? 7 : 5, .buffers = buffers};
     desc.primitive = (WGPUPrimitiveState){.topology = WGPUPrimitiveTopology_TriangleList,
         .frontFace = WGPUFrontFace_CCW, .cullMode = WGPUCullMode_Back};
     desc.fragment = color ? &fs : NULL;
@@ -129,6 +143,15 @@ static WGPURenderPipeline pipeline(WGPUDevice device, WGPUPipelineLayout layout,
     WGPURenderPipeline result = wgpuDeviceCreateRenderPipeline(device, &desc);
     wgpuShaderModuleRelease(shader);
     return result;
+}
+
+static Pipelines pipelines(WGPUDevice device, const WGPUPipelineLayout layouts[2], WGPUTextureFormat color, bool bodies) {
+    return (Pipelines){pipeline(device, layouts[0], color, false), bodies ? pipeline(device, layouts[1], color, true) : NULL};
+}
+
+static void release(Pipelines p) {
+    wgpuRenderPipelineRelease(p.still);
+    if (p.bent) wgpuRenderPipelineRelease(p.bent);
 }
 
 static WGPUBuffer buffer(WGPUDevice device, WGPUBufferUsage usage, size_t size, bool mapped) {
@@ -173,12 +196,28 @@ static void pace(Pace *p, double ms) {
         problem("pace", "time", "Передайте час кадру й бюджет у мілісекундах.");
 }
 
+// A mesh that bends with a skeleton, see body.h.
+enum { JOINTS = 128, SLOT = JOINTS*48 }; // as in skin.wgsl and body.blood
 typedef struct {
-    WGPUBuffer buffers[8]; // xyz, normals, affine rows, RGB, materials, indices, blockers, where each can shade
+    uint64_t sizes[4]; // row of meshes, joints, keys, tick of the first frame
+    int32_t *parents;
+    uint64_t *ticks;
+    float *bind, *world, *matrices, *keys;
+} Body;
+typedef struct {
+    size_t count;
+    Body *list;
+    WGPUBuffer slots; // matrices of every body
+    WGPUBindGroup group;
+} Bodies;
+
+typedef struct {
+    WGPUBuffer buffers[10]; // xyz, normals, affine rows, RGB, materials, indices, blockers, where each can shade, weights, joints
     uint32_t *meshes;
     size_t count;
     float initial[20]; // camera rows, lamp, exposure
     WGPUBindGroup view;
+    Bodies bodies;
 } Scene;
 
 static uint8_t *read_input(const char *name, size_t *size) {
@@ -195,31 +234,31 @@ static uint8_t *read_input(const char *name, size_t *size) {
     return bytes;
 }
 
-static void load(const uint8_t *bytes, size_t size, uint64_t n[9], void *data[8], Scene *scene) {
+static void load(const uint8_t *bytes, size_t size, uint64_t n[12], void *data[10], Scene *scene) {
     uint8_t error[512] = {0};
-    if (live_scene(bytes, size, n, 9, error, sizeof error,
+    if (live_scene(bytes, size, n, 12, error, sizeof error,
         data[0], n[0], data[1], n[1], data[2], n[2], data[3], n[3], data[5], n[4],
         scene->meshes, n[5], data[4], n[6], scene->meshes ? scene->initial : NULL, scene->meshes ? 20 : 0,
-        data[6], n[7], data[7], n[8])) return;
+        data[6], n[7], data[7], n[8], data[8], n[9], data[9], n[10])) return;
     if (!error[0]) problem("length", "buffers", "Звірте довжини буферів з описом сцени.");
     fprintf(stderr, "%s\n", (const char *)error);
     exit(1);
 }
 
 static Scene upload(WGPUDevice device, WGPUBindGroupLayout layout, WGPUBuffer camera,
-                    const uint8_t *bytes, size_t size, uint64_t n[9]) {
+                    const uint8_t *bytes, size_t size, uint64_t n[12]) {
     Scene scene = {.count = n[5], .meshes = calloc(n[5], sizeof(uint32_t))};
     if (!scene.meshes) problem("memory", "meshes", "Перевірте доступну пам’ять.");
-    void *data[8];
-    const uint64_t counts[8] = {n[0], n[1], n[2], n[3], n[6], n[4], n[7], n[8]};
-    for (int i = 0; i < 8; i++) {
-        WGPUBufferUsage usage = i >= 6 ? WGPUBufferUsage_Storage : i == 5 ? WGPUBufferUsage_Index : WGPUBufferUsage_Vertex;
+    void *data[10] = {0};
+    const uint64_t counts[10] = {n[0], n[1], n[2], n[3], n[6], n[4], n[7], n[8], n[9], n[10]};
+    for (int i = 0; i < 10 && counts[i]; i++) {
+        WGPUBufferUsage usage = i == 6 || i == 7 ? WGPUBufferUsage_Storage : i == 5 ? WGPUBufferUsage_Index : WGPUBufferUsage_Vertex;
         scene.buffers[i] = buffer(device, usage, counts[i]*4, true);
         data[i] = wgpuBufferGetMappedRange(scene.buffers[i], 0, counts[i]*4);
         if (!data[i]) problem("memory", "buffers", "Перевірте доступну пам’ять пристрою.");
     }
     load(bytes, size, n, data, &scene);
-    for (int i = 0; i < 8; i++) wgpuBufferUnmap(scene.buffers[i]);
+    for (int i = 0; i < 10 && counts[i]; i++) wgpuBufferUnmap(scene.buffers[i]);
     WGPUBindGroupEntry entries[] = {{.binding = 0, .buffer = camera, .size = sizeof scene.initial},
                                     {.binding = 1, .buffer = scene.buffers[6], .size = WGPU_WHOLE_SIZE},
                                     {.binding = 2, .buffer = scene.buffers[7], .size = WGPU_WHOLE_SIZE}};
@@ -228,7 +267,7 @@ static Scene upload(WGPUDevice device, WGPUBindGroupLayout layout, WGPUBuffer ca
     return scene;
 }
 
-static void draw(WGPUDevice device, WGPUQueue queue, Scene scene, WGPURenderPipeline pipeline,
+static void draw(WGPUDevice device, WGPUQueue queue, Scene scene, Pipelines pipelines,
                  WGPUTextureView depth, WGPUTextureView color, WGPUTextureView resolved, long passes) {
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device, NULL);
     WGPURenderPassColorAttachment rgba = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -246,13 +285,25 @@ static void draw(WGPUDevice device, WGPUQueue queue, Scene scene, WGPURenderPipe
         WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &(WGPURenderPassDescriptor){
             .colorAttachmentCount = color ? 1 : 0, .colorAttachments = color ? &rgba : NULL,
             .depthStencilAttachment = &z});
-        wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+        wgpuRenderPassEncoderSetPipeline(pass, pipelines.still);
         wgpuRenderPassEncoderSetBindGroup(pass, 0, scene.view, 0, NULL);
         for (int i = 0; i < 5; i++)
             wgpuRenderPassEncoderSetVertexBuffer(pass, i, scene.buffers[i], 0, WGPU_WHOLE_SIZE);
         wgpuRenderPassEncoderSetIndexBuffer(pass, scene.buffers[5], WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
         for (size_t i = 0; i < scene.count; i += 4) {
             const uint32_t *mesh = scene.meshes + i;
+            bool bends = false;
+            for (size_t k = 0; k < scene.bodies.count; k++) bends |= scene.bodies.list[k].sizes[0] == i/4;
+            if (!bends) wgpuRenderPassEncoderDrawIndexed(pass, mesh[1], mesh[3], mesh[0], 0, mesh[2]);
+        }
+        for (uint32_t k = 0, slot = 0; k < scene.bodies.count; k++, slot += SLOT) {
+            const uint32_t *mesh = scene.meshes + 4*scene.bodies.list[k].sizes[0];
+            if (!k) {
+                wgpuRenderPassEncoderSetPipeline(pass, pipelines.bent);
+                wgpuRenderPassEncoderSetVertexBuffer(pass, 5, scene.buffers[8], 0, WGPU_WHOLE_SIZE);
+                wgpuRenderPassEncoderSetVertexBuffer(pass, 6, scene.buffers[9], 0, WGPU_WHOLE_SIZE);
+            }
+            wgpuRenderPassEncoderSetBindGroup(pass, 1, scene.bodies.group, 1, &slot);
             wgpuRenderPassEncoderDrawIndexed(pass, mesh[1], mesh[3], mesh[0], 0, mesh[2]);
         }
         wgpuRenderPassEncoderEnd(pass);
@@ -269,12 +320,10 @@ static void mapped(WGPUMapAsyncStatus status, WGPUStringView msg, void *out, voi
     *(bool *)out = status == WGPUMapAsyncStatus_Success;
 }
 
-typedef enum { COLOR, DEPTH, LIGHT } Kind;
-static void save(WGPUDevice device, WGPUQueue queue, WGPUTexture image, WGPUExtent3D size, Kind kind) {
-    bool depth = kind == DEPTH;
-    uint32_t texel = kind == LIGHT ? 16 : 4;
-    uint32_t row = (size.width*texel + 255) & ~255u; // WebGPU wants rows of whole 256 bytes
-    size_t bytes = (size_t)row * size.height;
+// The rows of an image one after another. The caller frees them.
+static uint8_t *pixels(WGPUDevice device, WGPUQueue queue, WGPUTexture image, WGPUExtent3D size, uint32_t texel, bool depth) {
+    size_t wide = size.width*texel, row = (wide + 255) & ~255u; // WebGPU wants rows of whole 256 bytes
+    size_t bytes = row * size.height;
     WGPUBuffer dst = buffer(device, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, bytes, false);
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device, NULL);
     wgpuCommandEncoderCopyTextureToBuffer(encoder, &(WGPUTexelCopyTextureInfo){
@@ -289,19 +338,31 @@ static void save(WGPUDevice device, WGPUQueue queue, WGPUTexture image, WGPUExte
     wgpuBufferMapAsync(dst, WGPUMapMode_Read, 0, bytes, (WGPUBufferMapCallbackInfo){
         .mode = WGPUCallbackMode_AllowSpontaneous, .callback = mapped, .userdata1 = &ok});
     wgpuDevicePoll(device, true, NULL);
-    if (!ok) problem("readback", "map", "Перевірте пам’ять пристрою та повторіть.");
+    uint8_t *rows = malloc(wide*size.height);
+    if (!ok || !rows) problem("readback", "map", "Перевірте пам’ять пристрою та повторіть.");
     const uint8_t *data = wgpuBufferGetConstMappedRange(dst, 0, bytes);
+    for (uint32_t y = 0; y < size.height; y++) memcpy(rows + wide*y, data + row*y, wide);
+    wgpuBufferUnmap(dst);
+    wgpuBufferRelease(dst);
+    return rows;
+}
+
+typedef enum { COLOR, DEPTH, LIGHT } Kind;
+static void save(WGPUDevice device, WGPUQueue queue, WGPUTexture image, WGPUExtent3D size, Kind kind) {
+    bool depth = kind == DEPTH;
+    uint32_t texel = kind == LIGHT ? 16 : 4;
+    uint8_t *data = pixels(device, queue, image, size, texel, depth);
     const char *name = (const char *[]){"frame.ppm", "depth.f32", "light.f32"}[kind];
     FILE *file = fopen(name, "wb");
     if (!file) problem("write", name, "Перевірте права на запис у .work/live.");
     if (kind == COLOR) fprintf(file, "P6\n%u %u\n255\n", size.width, size.height);
-    for (uint32_t y = 0; y < size.height; y++, data += row)
-        for (uint32_t x = 0; x < size.width; x++)
-            fwrite(data+texel*x, kind == LIGHT ? 4 : 1, depth ? 4 : 3, file);
+    for (size_t i = 0; i < (size_t)size.width*size.height; i++)
+        fwrite(data+texel*i, kind == LIGHT ? 4 : 1, depth ? 4 : 3, file);
     if (ferror(file) || fclose(file)) problem("write", name, "Перевірте вільне місце на диску.");
-    wgpuBufferUnmap(dst);
-    wgpuBufferRelease(dst);
+    free(data);
 }
+
+#include "body.h"
 
 static double ms(void) {
     struct timespec t;
@@ -314,11 +375,11 @@ static int compare(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static void headless(WGPUDevice device, WGPUQueue queue, Scene scene, WGPUBuffer camera, WGPUPipelineLayout layout,
-                     WGPURenderPipeline render, WGPUTextureFormat format, Target *to, Pace *speed,
+static void headless(WGPUDevice device, WGPUQueue queue, Scene scene, WGPUBuffer camera, const WGPUPipelineLayout layouts[2],
+                     Pipelines render, WGPUTextureFormat format, Target *to, Pace *speed,
                      WGPUExtent3D full, long frames, long passes, bool animate) {
-    WGPURenderPipeline measure = pipeline(device, layout, WGPUTextureFormat_Undefined);
-    WGPURenderPipeline exact = pipeline(device, layout, WGPUTextureFormat_RGBA32Float);
+    Pipelines measure = pipelines(device, layouts, WGPUTextureFormat_Undefined, scene.bodies.count);
+    Pipelines exact = pipelines(device, layouts, WGPUTextureFormat_RGBA32Float, scene.bodies.count);
     // The last size stays for the files.
     WGPUTexture resolved = texture(device, to->size, format, 1);
     WGPUTextureView r = wgpuTextureCreateView(resolved, NULL);
@@ -338,6 +399,7 @@ static void headless(WGPUDevice device, WGPUQueue queue, Scene scene, WGPUBuffer
         else if (!live_camera(i < 0 ? 0 : i/60.0f, view, 12))
             problem("camera", "time", "Передайте скінченний час у секундах і матрицю 3×4.");
         wgpuQueueWriteBuffer(queue, camera, 0, view, sizeof view);
+        move_bodies(queue, scene.bodies, i < 0 ? 0 : i/60.0);
         draw(device, queue, scene, render, to->z, to->c, r, passes);
         if (i < 0) continue;
         times[i] = (ms() - start)/passes;
@@ -357,10 +419,11 @@ static void headless(WGPUDevice device, WGPUQueue queue, Scene scene, WGPUBuffer
     save(device, queue, resolved, size, COLOR);
     save(device, queue, center, size, DEPTH);
     save(device, queue, light, size, LIGHT);
+    if (scene.bodies.count) save_bent(device, queue, scene, layouts[1]);
 
     wgpuTextureViewRelease(r); wgpuTextureViewRelease(d); wgpuTextureViewRelease(l);
     wgpuTextureRelease(resolved); wgpuTextureRelease(center); wgpuTextureRelease(light);
-    wgpuRenderPipelineRelease(measure); wgpuRenderPipelineRelease(exact);
+    release(measure); release(exact);
 }
 
 #ifdef __APPLE__
@@ -396,8 +459,8 @@ static int run(int argc, char **argv) {
     WGPUExtent3D size = argc >= 3 ? (WGPUExtent3D){1920,1080,1} : (WGPUExtent3D){384,216,1};
     size_t size_bytes = 0;
     uint8_t *bytes = path ? read_input(path, &size_bytes) : NULL;
-    uint64_t lengths[9] = {0};
-    load(bytes, size_bytes, lengths, (void *[8]){0}, &(Scene){0});
+    uint64_t lengths[12] = {0};
+    load(bytes, size_bytes, lengths, (void *[10]){0}, &(Scene){0});
     WGPUTextureFormat format = WGPUTextureFormat_RGBA8Unorm;
     WGPUSurface surface = NULL;
     void *layer = NULL;
@@ -423,11 +486,17 @@ static int run(int argc, char **argv) {
          .buffer = {.type = WGPUBufferBindingType_ReadOnlyStorage, .minBindingSize = sizeof(uint32_t[10])}}};
     WGPUBindGroupLayout group = wgpuDeviceCreateBindGroupLayout(device, &(WGPUBindGroupLayoutDescriptor){
         .entryCount = 3, .entries = bindings});
-    WGPUPipelineLayout layout = wgpuDeviceCreatePipelineLayout(device, &(WGPUPipelineLayoutDescriptor){
-        .bindGroupLayoutCount = 1, .bindGroupLayouts = &group});
-    WGPURenderPipeline render = pipeline(device, layout, format);
+    WGPUBindGroupLayout bones = wgpuDeviceCreateBindGroupLayout(device, &(WGPUBindGroupLayoutDescriptor){
+        .entryCount = 1, .entries = &(WGPUBindGroupLayoutEntry){.binding = 0, .visibility = WGPUShaderStage_Vertex,
+         .buffer = {.type = WGPUBufferBindingType_Uniform, .hasDynamicOffset = true, .minBindingSize = SLOT}}});
+    WGPUPipelineLayout layouts[2];
+    for (int i = 0; i < 2; i++)
+        layouts[i] = wgpuDeviceCreatePipelineLayout(device, &(WGPUPipelineLayoutDescriptor){
+            .bindGroupLayoutCount = 1+i, .bindGroupLayouts = (WGPUBindGroupLayout[]){group, bones}});
+    Pipelines render = pipelines(device, layouts, format, lengths[11]);
     WGPUBuffer camera = buffer(device, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, sizeof(float[20]), false);
     Scene scene = upload(device, group, camera, bytes, size_bytes, lengths);
+    if (lengths[11]) scene.bodies = load_bodies(device, bones, bytes, size_bytes, lengths[11]);
     free(bytes);
     wgpuQueueWriteBuffer(queue, camera, 0, scene.initial, sizeof scene.initial);
     Target target = {0};
@@ -438,13 +507,15 @@ static int run(int argc, char **argv) {
         wgpuSurfaceRelease(surface);
     } else
 #endif
-    headless(device, queue, scene, camera, layout, render, format, &target, &speed, size, frames, passes, path == NULL);
+    headless(device, queue, scene, camera, layouts, render, format, &target, &speed, size, frames, passes, path == NULL);
     resize(device, &target, size, 0, format);
+    if (scene.bodies.count) free_bodies(scene.bodies);
     free(scene.meshes);
     wgpuBindGroupRelease(scene.view); wgpuBufferRelease(camera);
-    for (int i = 0; i < 8; i++) wgpuBufferRelease(scene.buffers[i]);
-    wgpuRenderPipelineRelease(render);
-    wgpuPipelineLayoutRelease(layout); wgpuBindGroupLayoutRelease(group);
+    for (int i = 0; i < 10 && scene.buffers[i]; i++) wgpuBufferRelease(scene.buffers[i]);
+    release(render);
+    for (int i = 0; i < 2; i++) wgpuPipelineLayoutRelease(layouts[i]);
+    wgpuBindGroupLayoutRelease(group); wgpuBindGroupLayoutRelease(bones);
     wgpuQueueRelease(queue); wgpuDeviceRelease(device);
     return 0;
 }

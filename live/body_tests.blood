@@ -1,0 +1,90 @@
+namespace live
+
+// A triangle on two joints. The second one hangs a metre above the first and turns in half a second.
+priv fn puppet() -> Scene {
+    let one = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    let s = Scene {
+        points: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], normals: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+        indices: [0, 1, 2], meshes: [0, 3, 0, 1], transforms: one.to_vec(), colors: [1.0, 1.0, 1.0], camera: one.to_vec()
+        weights: [1.0, 0.0, 0.0, 0.0, 0.25, 0.75, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0], joints: [0, 9, 9, 9, 0, 1, 9, 9, 1, 0, 9, 9]
+    }
+    let b = Body { mesh: 0, parents: [-1, 0], bind: one.to_vec(), times: [0.0, 0.5], keys: [], from: 0.25 }
+    for x in one { b.bind.push(x) }
+    b.bind[19] = -1.0
+    for _ in 0..2 {
+        for y in [0.0f32, 1.0] { for x in [0.0f32, y, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0] { b.keys.push(x) } }
+    }
+    s.bodies.push(b)
+    s
+}
+
+priv fn refused(s: Scene, code: str, at: str) -> bool {
+    let .Err(e) = try s.check() else { return false }
+    e.code == code && e.at == at && !e.message.is_empty()
+}
+
+test "live: a body reaches the host as it stands in the file, its time in microseconds" {
+    let text = std.bytes.of_str(std.json.encode(puppet()))
+    let sizes = Vec.filled<u64>(4, 0)
+    let (no_parents, no_bind, no_ticks, no_keys) = (Vec.new<i32>(), Vec.new<f32>(), Vec.new<u64>(), Vec.new<f32>())
+    assert load_body(text, 0, mut sizes, mut no_parents, mut no_bind, mut no_ticks, mut no_keys) == 1
+    assert sizes == [0, 2, 2, 250000]
+    assert load_body(text, 1, mut sizes, mut no_parents, mut no_bind, mut no_ticks, mut no_keys) == 0
+    let (parents, bind, ticks, keys) = (Vec.filled<i32>(2, 0), Vec.filled<f32>(24, 0.0), Vec.filled<u64>(2, 9), Vec.filled<f32>(40, 0.0))
+    assert load_body(text, 0, mut sizes, mut parents, mut bind, mut ticks, mut keys) == 1
+    assert parents == [-1, 0] && bind[19] == -1.0 && ticks == [0, 500000] && keys[11] == 1.0 && keys[39] == 1.0
+    keys.push(0.0)
+    assert load_body(text, 0, mut sizes, mut parents, mut bind, mut ticks, mut keys) == 0
+}
+
+test "live: the shader never meets a joint that the file names without weight" {
+    let s = puppet()
+    let lengths = Vec.filled<u64>(12, 0)
+    let (points, normals, rows, colors) = (Vec.filled<f32>(9, 0.0), Vec.filled<f32>(9, 0.0), Vec.filled<f32>(12, 0.0), Vec.filled<f32>(3, 0.0))
+    let (indices, meshes, materials) = (Vec.filled<u32>(3, 0), Vec.filled<u32>(4, 0), Vec.filled<f32>(3, 0.0))
+    let (view, things, cells) = (Vec.filled<f32>(20, 0.0), Vec.filled<f32>(4, 0.0), Vec.filled<u32>(reach_size(0), 0))
+    let (weights, joints, error) = (Vec.filled<f32>(12, 0.0), Vec.filled<u32>(12, 7), Vec.new<u8>())
+    assert load(std.bytes.of_str(std.json.encode(s)), mut lengths, mut error, mut points, mut normals, mut rows, mut colors,
+                mut indices, mut meshes, mut materials, mut view, mut things, mut cells, mut weights, mut joints) == 1
+    assert lengths[9] == 12 && lengths[10] == 12 && lengths[11] == 1
+    assert weights == s.weights && joints == [0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0]
+}
+
+test "live: a body that cannot be drawn is refused where it is wrong" {
+    let whole = puppet()
+    whole.check()?
+    let s = whole.clone()
+    s.joints = []
+    assert refused(s, "length", "weights")
+    s = whole.clone()
+    s.bodies.push(s.bodies[0].clone())
+    assert refused(s, "range", "bodies[1].mesh")
+    s.bodies[1].mesh = 1
+    assert refused(s, "range", "bodies[1].mesh")
+    s = whole.clone()
+    s.bodies[0].parents = Vec.filled(JOINTS + 1, -1)
+    assert refused(s, "joints", "bodies[0].parents")
+    s = whole.clone()
+    s.bodies[0].keys.push(1.0)
+    assert refused(s, "length", "bodies[0]")
+    s = whole.clone()
+    s.bodies[0].keys[3] = std.f32.NAN
+    assert refused(s, "nonfinite", "bodies[0].keys")
+    s = whole.clone()
+    s.bodies[0].times[1] = 0.0000004
+    assert refused(s, "times", "bodies[0].times[1]")
+    s = whole.clone()
+    s.bodies[0].from = -1.0
+    assert refused(s, "range", "bodies[0].from")
+    s = whole.clone()
+    s.weights[5] = 0.5
+    assert refused(s, "weights", "weights[4]")
+    s = whole.clone()
+    s.joints[9] = 2
+    assert refused(s, "weights", "weights[9]")
+    // Vertices of other meshes may have no weights at all.
+    s = whole.clone()
+    for x in [9.0f32, 0.0, 0.0] { s.points.push(x); s.normals.push(x) }
+    for _ in 0..4 { s.weights.push(0.0); s.joints.push(0) }
+    s.check()?
+}
