@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+from bodies import figure, swing
 from verify import EXE, ball, looking
 
 R = 0.034
@@ -17,6 +18,7 @@ CLOTH, LACQUER, MATTE = [0, 1, 1], [0, 1.5, 0.03], [0, 1, 1]
 # Eye, target, and how many times everything is larger: the near plane stands 1 m from the eye.
 VIEWS = {"table": ((0.2, 1.4, 1.2), (0.1, 0, 0.05), 1), "balls": ((0.42, 0.2, 0.3), (0.58, 0.02, 0), 5),
          "above": ((0, 1.9, 0.01), (0, 0, 0), 1)}
+BESIDE = ((0.3, 0.9, 2.6), (0, 0.05, -0.3))
 
 
 def table(view="table", lamp=True, shadow=True, coat=True, cue=True):
@@ -59,6 +61,19 @@ def table(view="table", lamp=True, shadow=True, coat=True, cue=True):
     return scene
 
 
+def beside(skeleton):
+    """The table with a body behind it, 20 004 vertices. Without a skeleton the same vertices are one more mesh that stands."""
+    scene, body = dict(table(), camera=looking(*BESIDE)), figure(200, 20)
+    before, first = len(scene["points"])//3, len(scene["indices"])
+    bodies = dict(weights=[0]*4*before+body["weights"], joints=[0]*4*before+body["joints"],
+                  bodies=[dict(mesh=len(scene["meshes"])//4, parents=body["parents"], bind=body["bind"], **swing(body, 2, 31, 0.3, 0))])
+    for name, more in dict(points=body["points"], normals=body["normals"], indices=[before+i for i in body["indices"]],
+                           meshes=[first, len(body["indices"]), len(scene["colors"])//3, 1],
+                           transforms=[1, 0, 0, 0, 0, 1, 0, -0.85, 0, 0, 1, -1.05], colors=[0.3, 0.3, 0.35], materials=MATTE).items():
+        scene[name] = scene[name]+more
+    return dict(scene, **bodies) if skeleton else scene
+
+
 def measure(scene, frames, folder, percent=100, passes=1, exe=EXE):
     path = Path(folder) / "cost.json"
     path.write_text(json.dumps(scene))
@@ -77,6 +92,8 @@ def main():
                 print(f"{view}: {name}: {measure(table(view, **parts), frames, folder, passes=passes):.2f} ms", flush=True)
             for percent in (70, 50):
                 print(f"{view}: everything at {percent}% of the side: {measure(table(view), frames, folder, percent, passes):.2f} ms", flush=True)
+        for name, scene in (("alone", dict(table(), camera=looking(*BESIDE))), ("with a body that stands", beside(False)), ("with a body on 60 joints", beside(True))):
+            print(f"the table {name}: {measure(scene, frames, folder, passes=passes):.2f} ms", flush=True)
 
 
 if __name__ == "__main__":

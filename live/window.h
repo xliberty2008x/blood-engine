@@ -17,7 +17,7 @@ static NSWindow *open_window(void) {
 }
 
 static void present(NSWindow *window, WGPUSurface surface, WGPUDevice device, WGPUQueue queue,
-                    Scene scene, WGPUBuffer camera, WGPURenderPipeline render,
+                    Scene scene, WGPUBuffer camera, Pipelines render,
                     Target *to, Pace *speed, WGPUExtent3D size, WGPUTextureFormat format) {
     WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
     config.device = device;
@@ -27,6 +27,7 @@ static void present(NSWindow *window, WGPUSurface surface, WGPUDevice device, WG
     config.presentMode = WGPUPresentMode_Fifo;
     wgpuSurfaceConfigure(surface, &config);
     float dx = 0, dy = 0;
+    const double opened = ms();
     while (window.visible) {
         @autoreleasepool {
             NSEvent *event;
@@ -67,6 +68,7 @@ static void present(NSWindow *window, WGPUSurface surface, WGPUDevice device, WG
             if (!live_drag(scene.initial, 12, dx, dy, rows, 12))
                 problem("camera", "mouse", "Передайте скінченний зсув миші.");
             wgpuQueueWriteBuffer(queue, camera, 0, rows, sizeof rows);
+            move_bodies(queue, scene.bodies, (start - opened)/1000);
             draw(device, queue, scene, render, to->z, to->c, target, 1);
             double elapsed = ms() - start;
             pace(speed, elapsed);
