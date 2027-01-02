@@ -23,6 +23,8 @@ priv const SUM: u64 = 9
 priv const SOFT: f64 = 6.0
 // The furthest that a joint turns in one step, radians.
 priv const HOP: f64 = 0.5
+// A step under this much, in metres or radians, is no step: the body has come to its place.
+priv const STILL: f64 = 1.0e-4
 // Points closer than this are one point, metres.
 priv const MEET: f64 = 1.0e-9
 // A joint in world: rotation xyzw, then a row-major 3x4 matrix.
@@ -471,6 +473,10 @@ pub fn fit(parents: [i32], offsets: [f64], moves: [f64], rest: [f64], goals: [f6
         if kind == 5.0 || kind == 6.0 {
             let all = solids.len()/SOLID
             if !(index(goals[k+7],all) && goals[k+8] >= 1.0 && index(goals[k+7]+goals[k+8]-1.0,all)) { return -5 }
+            if kind == 5.0 {
+                let first = goals[k+7].to_u64()
+                for i in first..first+goals[k+8].to_u64() { if off(solids[i*SOLID+6..i*SOLID+8]) { return -4 } }
+            }
         }
         // A term of a sum has the next term or the sum itself right after it.
         if kind == 8.0 && !(k+GOAL < goals.len() && (goals[k+GOAL] == 8.0 || goals[k+GOAL] == 9.0)) { return -5 }
@@ -505,11 +511,13 @@ pub fn fit(parents: [i32], offsets: [f64], moves: [f64], rest: [f64], goals: [f6
         }
         if !better { break }
         for k in 0u64..4*n+3 { pose[k] = next[k] }
-        damp = std.num.max(damp/6.0,1.0e-7)
-        let was = cost
         cost = total(parents,moves,rest,goals,solids,pose,world,cols,true,mut row,mut sums)
         done += 1
-        if was-cost < 1.0e-5*was { break }
+        // Enough when the body has stopped. The cost would not tell: a goal out of reach keeps it high whatever the rest does.
+        let far = 0.0
+        for c in 0..cols { far = std.num.max(far,std.f64.abs(x[c])) }
+        if far < STILL && damp < 1.0 { break }
+        damp = std.num.max(damp/6.0,1.0e-7)
     }
     forward(parents,offsets,pose,mut world)
     sums[0] = cost

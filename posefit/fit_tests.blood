@@ -307,6 +307,19 @@ test "posefit: a goal out of reach does not drag the rest of the body along" {
     assert seat(b.world,6).x > 1.5
 }
 
+// The cost stays high for the sake of a goal that no joint can meet, and the other goal still gets its due.
+test "posefit: a goal that cannot be met does not end the search for the rest" {
+    let moves = [-1.0f64,0.0,0.0,0.0,0.0,0.0, 3.0,1.0,0.0,0.0,1.0,0.0]
+    let start = [0.0f64,0.0,0.0,1.0, 0.0,0.0,0.0,1.0, 0.0,0.0,0.0]
+    let rest = [0.0f64,0.0,0.0,1.0, 0.0,0.0,0.0,1.0, 0.0,0.0,0.0, 1.0,1.0,1.0]
+    let goals = [2.0f64,0.0,0.0,0.0,1.0,0.0,10000.0,0.0,0.0,0.0,0.0,0.0, 3.0,1.0,1.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0,0.0,0.0]
+    let pose = start
+    let (world, sums, root, next) = ([0.0f64;32], [0.0f64;20], [0.0f64;16], [0.0f64;11])
+    assert fit([-1, 0],[0.0f64;6],moves,rest,goals,[],60,mut pose,mut world,mut sums,mut root,mut next) == 1
+    assert sums[0] > 1000.0
+    assert apart(quat(pose,4),exp(V {x:0.0,y:0.0,z:std.f64.atan2(1.0,0.0)})) < 1.0e-4
+}
+
 test "posefit: a loose joint does not hold back the others on a long way" {
     for to in [V {x:-1.1,y:0.9,z:-1.25},V {x:-0.8,y:0.9,z:-1.2},V {x:-0.5,y:0.5,z:-0.8}] {
         for bend in [-0.1f64,0.2] {
@@ -379,6 +392,8 @@ test "posefit: input that is not in order is refused and the pose stays" {
         row[8] = 1.0
         assert b.fit(1.0,good,row,[],9) == -4
     }
+    // A box whose cosine and sine were left zero.
+    assert b.fit(1.0,good,[5.0f64,6.0,0.0,0.0,0.0,0.1,1.0,0.0,1.0,0.0,0.0,0.0],[0.0f64,0.0,0.0,1.0,1.0,1.0,0.0,0.0],9) == -4
     // An axis twice too long.
     moves[6] = 3.0
     moves[5*6+4] = 2.0
