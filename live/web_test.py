@@ -33,13 +33,16 @@ p.start(10); p.reset(); once.push(p.start(11));
 
 // Two joints, the second a metre along X. The first goes once around the vertical in 0.8 s, a key every quarter.
 const turn = [0, 1, 2, 3, 4].flatMap(k => [0, 0, 0, 0, Math.sin(Math.PI * k / 4), 0, Math.cos(Math.PI * k / 4), 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1]);
-const move = await skeleton(readFileSync(rig), { parents: [-1, 0], bind: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 0, 1, 0],
-  times: [5, 5.2, 5.4, 5.6, 5.8], keys: turn });
+const body = { parents: [-1, 0], bind: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 0, 1, 0],
+  times: [5, 5.2, 5.4, 5.6, 5.8], keys: turn };
 let off = 0;
-for (const start of [0, 86400]) for (let i = 0; i < 97; i++) {
-  const t = start + i / 60, c = Math.cos(2 * Math.PI * t / 0.8), s = Math.sin(2 * Math.PI * t / 0.8);
-  const right = [c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0], m = move(t);
-  for (let k = 0; k < 24; k++) off = Math.max(off, Math.abs(m[k] - right[k % 12]));
+for (const from of [undefined, 0.25]) {
+  const move = await skeleton(readFileSync(rig), { ...body, from });
+  for (const start of [0, 86400]) for (let i = 0; i < 97; i++) {
+    const t = start + i / 60, a = 2 * Math.PI * (t + (from || 0)) / 0.8, c = Math.cos(a), s = Math.sin(a);
+    const right = [c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0], m = move(t);
+    for (let k = 0; k < 24; k++) off = Math.max(off, Math.abs(m[k] - right[k % 12]));
+  }
 }
 console.log(JSON.stringify({ off, free: await play(0, 20, 0, 1), limited: await play(2, 20, 0, 1), heavy: await play(2, 2, 25, 1), together: await play(3, 2, 25, 2), once }));
 """

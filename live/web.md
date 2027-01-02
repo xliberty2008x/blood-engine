@@ -75,9 +75,9 @@ blood build rig --target wasm32-unknown-unknown --emit cdylib --opt z -o rig.was
 ```
 
 ```js
-// The skeleton of one body, whose clip goes round and round. bytes is rig.wasm, the arrays are those of `bodies`.
+// The skeleton of one body, whose clip goes round and round. bytes is rig.wasm, the arrays and from are those of `bodies`.
 // Returns move(seconds): the matrices of skin.wgsl at that moment, 48 bytes a joint. Copy them before the next call.
-export async function skeleton(bytes, { parents, bind, times, keys }) {
+export async function skeleton(bytes, { parents, bind, times, keys, from = 0 }) {
   const { instance: { exports: e } } = await WebAssembly.instantiate(bytes);
   e.__wasm_call_ctors?.();
   const room = (Type, n) => [e.blood_alloc(n * Type.BYTES_PER_ELEMENT, 16) >>> 0, n];
@@ -86,11 +86,11 @@ export async function skeleton(bytes, { parents, bind, times, keys }) {
   const body = [put(Int32Array, parents), put(Float32Array, bind), put(Float32Array, keys)].flat();
   // rig counts whole microseconds: a long run stays as exact as its beginning.
   const tick = seconds => BigInt(Math.round(seconds * 1e6));
-  const ticks = put(BigUint64Array, Array.from(times, tick));
+  const ticks = put(BigUint64Array, Array.from(times, tick)), first = tick(from);
   const pair = room(BigUint64Array, 2), share = room(Float32Array, 1);
   const world = room(Float32Array, bind.length), matrices = room(Float32Array, bind.length);
   return seconds => {
-    e.rig_cycle(...ticks, tick(seconds), ...pair, ...share);
+    e.rig_cycle(...ticks, first + tick(seconds), ...pair, ...share);
     const code = e.rig_pose(...body, ...view(BigUint64Array, pair), view(Float32Array, share)[0], ...world, ...matrices);
     if (code !== 1) throw new Error(`rig_pose: ${code}`);
     return view(Float32Array, matrices);
