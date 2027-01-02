@@ -1,0 +1,137 @@
+namespace optics
+
+// Ray crossing a transparent interface and hitting a plane through the
+// local origin. Input is P, incident direction I, outward normal N,
+// plane normal B, and the ratio of refractive indices n1/n2.
+// Only a forward hit changes output. See README for the status codes.
+@export("refract_plane")
+pub fn refract_plane(data: [f32], mut hit: [f32]) -> i32 {
+    if data.len()!=13 || hit.len()!=3 { return -1 }
+    for u in data { if !std.f32.is_finite(u) { return -2 } }
+    let eta=data[12].to_f64()
+    if eta<=0.0 { return -2 }
+    let px=data[0].to_f64()
+    let py=data[1].to_f64()
+    let pz=data[2].to_f64()
+    let ix=data[3].to_f64()
+    let iy=data[4].to_f64()
+    let iz=data[5].to_f64()
+    let nx=data[6].to_f64()
+    let ny=data[7].to_f64()
+    let nz=data[8].to_f64()
+    let bx=data[9].to_f64()
+    let by=data[10].to_f64()
+    let bz=data[11].to_f64()
+    let ii=ix*ix+iy*iy+iz*iz
+    let nn=nx*nx+ny*ny+nz*nz
+    let bb=bx*bx+by*by+bz*bz
+    if ii==0.0 || nn==0.0 || bb==0.0 { return -3 }
+    if ix*nx+iy*ny+iz*nz>0.0 { return -4 }
+
+    // Snell's law. Form I cross N before normalization so that even
+    // large index ratios preserve the exact normal-incidence solution.
+    let tx=ix
+    let ty=iy
+    let tz=iz
+    if eta!=1.0 {
+        let cx=iy*nz-iz*ny
+        let cy=iz*nx-ix*nz
+        let cz=ix*ny-iy*nx
+        let k=ii*nn-eta*eta*(cx*cx+cy*cy+cz*cz)
+        if k<0.0 { return 0 }
+        let root=std.f64.sqrt(k)
+        // Equal common scale in the tangent and normal terms cancels
+        // in the ray-plane intersection. No unit inputs are required.
+        tx=eta*(ny*cz-nz*cy)-nx*root
+        ty=eta*(nz*cx-nx*cz)-ny*root
+        tz=eta*(nx*cy-ny*cx)-nz*root
+    }
+    let denominator=tx*bx+ty*by+tz*bz
+    let depth=px*bx+py*by+pz*bz
+    if denominator==0.0 || depth*denominator>0.0 { return 0 }
+    // The start is the exact hit even for a nearly parallel ray. Avoid
+    // cancelling large terms before division by a tiny denominator.
+    if depth==0.0 {
+        for j in 0u64..3 { hit[j]=data[j] }
+        return 1
+    }
+    // Equivalent to P - T*(P dot B)/(T dot B). The cross product
+    // retains small offsets for long rays aimed close to the origin.
+    let ux=py*tz-pz*ty
+    let uy=pz*tx-px*tz
+    let uz=px*ty-py*tx
+    let point=[(by*uz-bz*uy)/denominator,(bz*ux-bx*uz)/denominator,(bx*uy-by*ux)/denominator]
+    for v in point {
+        if !std.f64.is_finite(v) || std.f64.abs(v)>std.f32.MAX.to_f64() { return -5 }
+    }
+    for j in 0u64..3 { hit[j]=point[j].to_f32() }
+    1
+}
+
+test "a 3 4 5 incident ray bends toward the normal" {
+    // sin(theta2) = (3/5)*(2/3) = 2/5. Its tangent is 2/sqrt(21).
+    let data=[1.0f32,0.5f32,3.0f32, 3.0f32,0.0f32,-4.0f32, 0.0f32,0.0f32,5.0f32,
+              0.0f32,0.0f32,-2.0f32,0.66666667f32]
+    let hit=[0.0f32;3]
+    assert refract_plane(data,mut hit)==1
+    assert std.f32.abs(hit[0]-2.30930734f32)<0.000001f32
+    assert hit[1]==0.5f32 && hit[2]==0.0f32
+    data[12]=1.0f32
+    assert refract_plane(data,mut hit)==1 && hit[0]==3.25f32
+}
+
+test "tilted target and oblique interface preserve tangential direction" {
+    // Normal incidence. Travel is (-1, 0, -1) until y+z reaches zero.
+    let data=[2.0f32,1.0f32,2.0f32, -1.0e-28f32,0.0f32,-1.0e-28f32,
+              1.0e28f32,0.0f32,1.0e28f32, 0.0f32,0.25f32,0.25f32,1.4f32]
+    let hit=[0.0f32;3]
+    assert refract_plane(data,mut hit)==1
+    assert hit[0]== -1.0f32 && hit[1]==1.0f32 && hit[2]== -1.0f32
+    data[4]=1.0e-28f32
+    data[12]=0.5f32
+    assert refract_plane(data,mut hit)==1
+    assert hit[1]>1.0f32 && hit[1]== -hit[2] && hit[0]==hit[2]
+}
+
+test "internal reflection parallel and backward misses never write a point" {
+    let data=[0.0f32,0.0f32,1.0f32, 4.0f32,0.0f32,-3.0f32, 0.0f32,0.0f32,1.0f32,
+              0.0f32,0.0f32,1.0f32,1.5f32]
+    let hit=[7.0f32;3]
+    assert refract_plane(data,mut hit)==0
+    data[12]=1.25f32
+    assert refract_plane(data,mut hit)==0
+    data[12]=1.0f32
+    data[2]= -1.0f32
+    assert refract_plane(data,mut hit)==0
+    for v in hit { assert v==7.0f32 }
+    data[2]=0.0f32
+    assert refract_plane(data,mut hit)==1 && hit[2]==0.0f32
+}
+
+test "malformed and out of range projections leave the output untouched" {
+    let data=[0.0f32,0.0f32,1.0f32, 1.0f32,0.0f32,-1.0f32, 0.0f32,0.0f32,1.0f32,
+              0.0f32,0.0f32,1.0f32,1.0f32]
+    let hit=[7.0f32;3]
+    assert refract_plane(data[0..12],mut hit)== -1
+    assert refract_plane(data,mut hit[0..2])== -1
+    data[11]=0.0f32
+    assert refract_plane(data,mut hit)== -3
+    data[11]=1.0f32
+    data[5]=1.0f32
+    assert refract_plane(data,mut hit)== -4
+    data[5]= -1.0e-5f32
+    data[2]=1.0e38f32
+    assert refract_plane(data,mut hit)== -5
+    data[12]=0.0f32
+    assert refract_plane(data,mut hit)== -2
+    for v in hit { assert v==7.0f32 }
+}
+
+test "a nearly parallel ray starting in the target keeps its offset" {
+    let data=[1.0f32,0.0,-1.0, 1.0,-1.0,1.0e-20, 0.0,1.0,0.0, 1.0,1.0,1.0,1.0]
+    let out=[0.0f32;3]
+    assert refract_plane(data,mut out)==1
+    for j in 0u64..3 {assert out[j]==data[j]}
+    data[5]=0.0
+    assert refract_plane(data,mut out)==0
+}
