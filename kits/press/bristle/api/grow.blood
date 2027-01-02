@@ -1,0 +1,73 @@
+namespace bristle
+
+pub struct Cover {
+    pub mesh:tipmesh.Batch
+    pub lines:Vec<f32>
+    pub gaps:Vec<f32>
+}
+
+fn sizes(n:u64,l:u64) -> bool {
+    n>0 && n<=l && l<=4294967295u64 && 2*l+n<=4294967295u64
+}
+
+/// Для кожної трійки індексів вибираємо з поля позицію і нормаль.
+/// Далі кожна опора має свій відгук, діапазон ланок і поперечник.
+/// Координати, напрями та осі належать тому самому простору.
+pub fn grow(field:[f32],ids:[u32],weights:[f32],response:[f32],
+            ends:[u32],links:[f32],pairs:[u32],wet:[f32],
+            frame:[f32],look:[f32]) -> Cover fails {Problem} {
+    let n=ends.len()
+    let l=links.len()/7
+    if !sizes(n,l) || ids.len()!=3*n || response.len()!=8*n ||
+       frame.len()!=7*n || look.len()!=7*(n+l) || links.len()%7!=0 {
+        fail issue(-1,0,"потрібні окремі прив'язки, ланки й поперечники з вузлом основи")
+    }
+    let anchors=bind_rows(field,6,ids,weights,true)?
+    let roots=Vec.with_capacity(n*14)
+    for i in 0u64..n {
+        for k in 6*i..6*i+6 { roots.push(anchors[k]) }
+        for k in 8*i..8*i+8 { roots.push(response[k]) }
+    }
+    let (tips,gaps)=try { filament.step(roots,ends,links,pairs,wet)? }
+        catch { e => fail issue(e.code-10,e.at,e.message) }
+    let lines=Vec.with_capacity(3*(n+l))
+    let bounds=Vec.with_capacity(n)
+    let first=0u64
+    for i in 0u64..n {
+        let last=ends[i].to_u64()
+        for k in 0u64..3 { lines.push(anchors[6*i+k]) }
+        for k in 3*first..3*last { lines.push(tips[k]) }
+        bounds.push((last+i+1).to_u32())
+        first=last
+    }
+    let mesh=try { tipmesh.build(lines,bounds,frame,look)? }
+        catch { e => fail issue(e.code-20,e.at,e.message) }
+    Cover{mesh,lines,gaps}
+}
+
+// Зміни вихідних буферів починаються лише після успішної побудови.
+@export("bristle_grow")
+pub fn ffi_grow(field:[f32],ids:[u32],weights:[f32],response:[f32],
+                ends:[u32],links:[f32],pairs:[u32],wet:[f32],
+                frame:[f32],look:[f32],mut verts:[f32],mut index:[u32],
+                mut limits:[u32],mut lines:[f32],mut gaps:[f32]) -> i32 {
+    let n=ends.len()
+    let l=links.len()/7
+    if !sizes(n,l) || verts.len()!=9*(2*l+n) || index.len()!=3*(2*l-n) ||
+       limits.len()!=2*n || lines.len()!=3*(n+l) || gaps.len()!=pairs.len()/2 { return -1 }
+    try {
+        let q=grow(field,ids,weights,response,ends,links,pairs,wet,frame,look)?
+        for i in 0u64..q.mesh.positions.len()/3 {
+            for k in 0u64..3 {
+                verts[9*i+k]=q.mesh.positions[3*i+k]
+                verts[9*i+3+k]=q.mesh.normals[3*i+k]
+                verts[9*i+6+k]=q.mesh.colors[3*i+k]
+            }
+        }
+        for i in 0u64..q.mesh.indices.len() { index[i]=q.mesh.indices[i] }
+        for i in 0u64..q.mesh.ends.len() { limits[i]=q.mesh.ends[i] }
+        for i in 0u64..q.lines.len() { lines[i]=q.lines[i] }
+        for i in 0u64..q.gaps.len() { gaps[i]=q.gaps[i] }
+        1
+    } catch { e => e.code }
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "bristle"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["bristle_*"] }
+    deps: [
+        Dep { name:"filament" }
+        Dep { name:"tipmesh" }
+    ]
+}
