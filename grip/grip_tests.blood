@@ -59,6 +59,20 @@ test "a segment already resting on the rod does not freeze the chain" {
     assert angles[1] < -0.5f32
 }
 
+test "an overlap with one obstacle gives no way into another" {
+    // A bar 10 mm thick lies 10 mm deep in the floor and rises to a ceiling half a metre up.
+    let points = bar()
+    points[3] = 0.01f32
+    points[7] = 0.01f32
+    let axes = [0.0f32, 0.0f32, 1.0f32]
+    let rods: Vec<f32> = []
+    let planes = [0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, -1.0f32, 0.0f32, -0.5f32]
+    let angle = [0.0f32]
+    assert close(points, axes, [0.0f32, 1.0f32], rods, planes, true, mut angle) == 1
+    // The tip is 0.49 up when its skin meets the ceiling.
+    assert close_to(angle[0], 0.5120898f32, 0.00005f32)
+}
+
 test "a rod that grows thicker is met at its thick end" {
     // Parallel axes 50 mm apart: clear at the thin end, 60 mm inside at the thick one.
     let bar0 = V { x: 0.0f32, y: 0.05f32, z: 0.0f32 }
@@ -146,6 +160,23 @@ test "skin between a rod and a floor ends outside both" {
     clear(rod, floor, 0.0f32, mut skin)
     assert skin[1] > -0.0001f32
     assert depth(rod, floor, skin) < 0.001f32
+}
+
+test "skin in a sharp crease ends in it, outside both surfaces" {
+    // Two planes at 30 degrees: pushed out of one, the vertex is inside the other.
+    let none: Vec<f32> = []
+    let planes = [1.0f32, 0.0f32, 0.0f32, 0.0f32, -0.8660254f32, 0.5f32, 0.0f32, 0.0f32]
+    let skin = [-0.001f32, -0.001f32, 0.0f32, 0.0f32, -1.0f32, 0.0f32]
+    clear(none, planes, 0.0f32, mut skin)
+    assert depth(none, planes, skin) < 0.000001f32
+    assert close_to(skin[0], 0.0f32, 0.000001f32) && close_to(skin[1], 0.0f32, 0.000001f32)
+    // A rod sunk 2 mm into the floor: the crease is 6 mm beside its axis.
+    let rod = [-1.0f32, 0.008f32, 0.0f32, 0.01f32, 1.0f32, 0.008f32, 0.0f32, 0.01f32]
+    let floor = [0.0f32, 1.0f32, 0.0f32, 0.0f32]
+    let beside = [0.0f32, 0.001f32, 0.004f32, 0.0f32, -1.0f32, 0.0f32]
+    clear(rod, floor, 0.0f32, mut beside)
+    assert depth(rod, floor, beside) < 0.000001f32
+    assert beside[2] > 0.0059f32 && beside[2] < 0.007f32
 }
 
 test "a point on the axis still leaves the rod" {

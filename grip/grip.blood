@@ -82,20 +82,26 @@ priv fn apart(p0: V, r0: f32, p1: V, r1: f32, q0: V, s0: f32, q1: V, s1: f32) ->
     if g < best { g } else { best }
 }
 
-// How far the round segment a-b is from the nearest obstacle, negative inside.
+// How far the round segment a-b is from one obstacle, negative inside. The
+// rods are counted first, the planes after them.
+priv fn room(a: V, ra: f32, b: V, rb: f32, rods: [f32], planes: [f32], one: u64) -> f32 {
+    let before = rods.len()/8
+    if one < before {
+        let k = one*8
+        return apart(a, ra, b, rb, v(rods, k), rods[k+3], v(rods, k+4), rods[k+7])
+    }
+    let k = (one-before)*4
+    let n = v(planes, k)
+    let x = dot(n, a)-planes[k+3]-ra
+    let y = dot(n, b)-planes[k+3]-rb
+    if x < y { x } else { y }
+}
+
+// The same for the nearest of all obstacles.
 priv fn near(a: V, ra: f32, b: V, rb: f32, rods: [f32], planes: [f32]) -> f32 {
     let best = 1.0e9f32
-    for i in 0u64..rods.len()/8 {
-        let k = i*8
-        let g = apart(a, ra, b, rb, v(rods, k), rods[k+3], v(rods, k+4), rods[k+7])
-        if g < best { best = g }
-    }
-    for i in 0u64..planes.len()/4 {
-        let k = i*4
-        let n = v(planes, k)
-        let x = dot(n, a)-planes[k+3]-ra
-        let y = dot(n, b)-planes[k+3]-rb
-        let g = if x < y { x } else { y }
+    for one in 0u64..rods.len()/8+planes.len()/4 {
+        let g = room(a, ra, b, rb, rods, planes, one)
         if g < best { best = g }
     }
     best
@@ -136,7 +142,8 @@ const LOOK: f32 = 1.0e-4f32
 
 // Put the links from `stage` on at share t of their motion. Returns how much
 // of the motion is certainly free from there: the room each link has over the
-// way it can go in all of it. Negative when a link is in deeper than it began.
+// way it can go in all of it. Negative when a link is deeper in an obstacle
+// than it began in that one: start has a number for every link and obstacle.
 priv fn look(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32], together: bool,
              stage: u64, t: f32, start: [f32], way: [f32], mut angles: [f32], mut now: [f32], mut hinge: [f32]) -> f32 {
     let n = angles.len()
@@ -145,10 +152,13 @@ priv fn look(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32]
     }
     bent(points, axes, angles, n, mut now, mut hinge)
     let free = 1.0e9f32
+    let count = rods.len()/8+planes.len()/4
     for i in stage..n {
-        let room = near(v(now, i*4), now[i*4+3], v(now, i*4+4), now[i*4+7], rods, planes)-start[i]+1.0e-5f32
-        if room < 0.0f32 { return -1.0f32 }
-        if way[i] > 0.0f32 && room/way[i] < free { free = room/way[i] }
+        for one in 0u64..count {
+            let left = room(v(now, i*4), now[i*4+3], v(now, i*4+4), now[i*4+7], rods, planes, one)-start[i*count+one]+1.0e-5f32
+            if left < 0.0f32 { return -1.0f32 }
+            if way[i] > 0.0f32 && left/way[i] < free { free = left/way[i] }
+        }
     }
     free
 }
@@ -164,8 +174,8 @@ priv fn look(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32]
 /// base joint closes first, until a segment beyond it touches, then the next
 /// one, as fingers wrap a handle.
 ///
-/// A segment that already overlaps at `from` only stops the motion when the
-/// overlap would grow. However thin an obstacle is, the chain does not pass
+/// A segment that already overlaps an obstacle at `from` only stops the motion
+/// when it would go deeper into that one. However thin an obstacle is, the chain does not pass
 /// it, as long as the points of the chain go less than 6 m in all. Returns 1
 /// when something was touched, 0 when every joint reached `to`, -1 for sizes,
 /// -4 for numbers that are not finite.
@@ -178,7 +188,8 @@ pub fn close(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32]
     for j in 0u64..n { angles[j] = span[j*2] }
     let now = [0.0f32; 36]
     let hinge = [0.0f32; 24]
-    let start = [0.0f32; 8]
+    let count = rods.len()/8+planes.len()/4
+    let start = Vec.filled<f32>(n*count, 0.0f32)
     let way = [0.0f32; 8]
     let touched = 0i32
     let stages = if together { 1u64 } else { n }
@@ -188,8 +199,10 @@ pub fn close(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32]
         // links between them, so this bounds the way of each link's far end.
         let most = 0.0f32
         for i in stage..n {
-            let g = near(v(now, i*4), now[i*4+3], v(now, i*4+4), now[i*4+7], rods, planes)
-            start[i] = if g < 0.0f32 { g } else { 0.0f32 }
+            for one in 0u64..count {
+                let g = room(v(now, i*4), now[i*4+3], v(now, i*4+4), now[i*4+7], rods, planes, one)
+                start[i*count+one] = if g < 0.0f32 { g } else { 0.0f32 }
+            }
             way[i] = 0.0f32
             let reach = 0.0f32
             for back in 0u64..i+1-stage {
@@ -261,19 +274,30 @@ priv fn inside(p: V, rods: [f32], planes: [f32], gap: f32) -> Push {
 /// `rig.skin` writes. A moved vertex takes the normal of skin pressed against
 /// the surface, which faces into the obstacle. Returns the deepest overlap
 /// found before the move, in metres, or -1 for sizes.
+///
+/// Where two surfaces meet, a vertex goes to the crease between them. Between
+/// surfaces closer than 15 degrees it would fly far off, so there it may stay
+/// inside: `depth` afterwards tells how deep.
 pub fn clear(rods: [f32], planes: [f32], gap: f32, mut vertices: [f32]) -> f32 {
     if vertices.len()%6 != 0 || rods.len()%8 != 0 || planes.len()%4 != 0 { return -1.0f32 }
     let worst = 0.0f32
     for i in 0u64..vertices.len()/6 {
         let k = i*6
-        // A crease between two obstacles takes a few rounds to leave.
-        for round in 0u64..3u64 {
+        let last = V { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+        for round in 0u64..8u64 {
             let push = inside(v(vertices, k), rods, planes, gap)
-            if push.depth <= 0.0f32 { break }
+            if push.depth <= (if round == 0 { 0.0f32 } else { 1.0e-7f32 }) { break }
             if round == 0 && push.depth > worst { worst = push.depth }
-            vertices[k] += push.way.x*push.depth
-            vertices[k+1] += push.way.y*push.depth
-            vertices[k+2] += push.way.z*push.depth
+            let step = mul(push.way, push.depth)
+            // Straight out of this one leads back into the one just left. Going
+            // along the surface of that one leaves both.
+            let c = dot(push.way, last)
+            let s2 = 1.0f32-c*c
+            if c < 0.0f32 && s2 > 0.0625f32 { step = mul(sub(push.way, mul(last, c)), push.depth/s2) }
+            last = push.way
+            vertices[k] += step.x
+            vertices[k+1] += step.y
+            vertices[k+2] += step.z
             // Blend over the first millimetre, so the crease stays soft.
             let m = sat(push.depth/0.001f32)
             let nx = vertices[k+3]*(1.0f32-m)-push.way.x*m
