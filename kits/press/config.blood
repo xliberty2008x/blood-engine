@@ -132,10 +132,15 @@ pub fn prepare(p: Profile) -> (Setup, State) fails { Problem } {
             fail problem("root","roots[$i]","вибери іншу наявну вершину сітки")
         }
     }
+    let span = (side-1).to_f32()*p.pitch
+    for (at,x) in [("width",p.width),("length",p.length),("pitch",span)] {
+        if !std.f32.is_finite(x) || x<=0.0 { fail problem("scale",at,"задай скінченний додатний розмір у метрах") }
+    }
+    if p.cols<2 || p.rows<2 { fail problem("grid","cols","задай щонайменше 2 × 2 вершини накладки") }
+    if p.pins.len()==0 { fail problem("pin","pins","закріпи хоча б одну вершину накладки") }
     // Форма спокою один раз. Рух і поправка до дотику застосовуються у кожній позі.
     let pad = sheet(p.cols.to_u64(),p.rows.to_u64(),p.width,p.length,0.0)
     hang(p,mut pad.positions)?
-    let span = (side-1).to_f32()*p.pitch
     let bed = sheet(side,side,span,span,p.layer)
     let rest = part("pad",pad.positions,pad.indices)?
     let skin = Vec.filled(n*14,0.0f32)

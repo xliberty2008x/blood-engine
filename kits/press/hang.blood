@@ -60,6 +60,8 @@ fn hang(p: Profile, mut points: [f32]) fails { Problem } {
     let d = try { cloth.drape(cloth.Plan { fabric, width:w, length:l, holds },contact.Shape {})? }
     catch { e => fail problem(e.code,"pins",e.message) }
     for i in 0u64..points.len()/3 {
+        // Вузол сітки тканини може лежати поруч із закріпленням, саме закріплення лишається на місці.
+        if held[i] { continue }
         let u = (points[3*i].to_f64()/w+0.5)*(d.cols-1).to_f64()
         let v = (points[3*i+2].to_f64()/l+0.5)*(d.rows-1).to_f64()
         let a = std.num.min(std.num.max(u,0.0).to_u64(),d.cols-2)
