@@ -1,0 +1,107 @@
+namespace live
+
+/// Cells along X and along Z of the grid that says which things can shade the lamp at which place.
+pub const CELLS: u64 = 64
+// Corner, cells in a metre, the lowest point, cells along an axis, words in a cell and a spare one: struct Reach in shadow.wgsl.
+priv const HEAD: u64 = 8
+
+// One sphere or two rows of a box or a rod, then the paints that mirrors see: as boxes_after in shadow.wgsl.
+priv fn things_in(blockers: [f32], spheres: u64) -> u64 { spheres + (blockers.len()/4 - 3*spheres)/4 }
+
+/// Numbers that the lists take for this many spheres, boxes and rods together.
+pub fn reach_size(things: u64) -> u64 { HEAD + CELLS*CELLS*std.num.max((things + 31)/32, 1u64) }
+
+struct Extent { low: [f32; 3], high: [f32; 3] }
+
+priv fn extent(blockers: [f32], spheres: u64, thing: u64) -> Extent {
+    let e = Extent { low: [0.0, 0.0, 0.0], high: [0.0, 0.0, 0.0] }
+    let one = 4 * if thing < spheres { thing } else { 2*thing - spheres }
+    for k in 0u64..3 {
+        let c = blockers[one+k]
+        if thing < spheres {
+            let r = blockers[one+3]
+            e.low[k] = c - r
+            e.high[k] = c + r
+        } else if blockers[one+3] > 0.0 {
+            // A rod is its two ends. The shader chooses by the same box around both.
+            let r = std.num.max(blockers[one+3], blockers[one+7])
+            e.low[k] = std.num.min(c, blockers[one+4+k]) - r
+            e.high[k] = std.num.max(c, blockers[one+4+k]) + r
+        } else {
+            e.low[k] = c - blockers[one+4+k]
+            e.high[k] = c + blockers[one+4+k]
+        }
+    }
+    e
+}
+
+// Cells that a shadow from low to high touches. The outer cells go on without an end.
+priv fn cells_of(low: f32, high: f32, corner: f32, per: f32) -> (u64, u64) {
+    let last = (CELLS - 1).to_f32()
+    // A hundredth of a cell for the rounding of the shader.
+    (std.f32.clamp(std.f32.floor((low - corner)*per - 0.01), 0.0, last).to_u64(),
+     std.f32.clamp(std.f32.floor((high - corner)*per + 0.01), 0.0, last).to_u64())
+}
+
+/// Lists for lamp_seen in shadow.wgsl. Without them every point looks at every thing of the scene.
+/// blockers are the numbers of that buffer, lamp is its centre and its half sizes along X and Z.
+/// Call it again when a thing or the lamp has moved. A moving camera changes nothing.
+/// The lists hold from the bottom of the lowest thing up. Points below it look at everything, so their shadows stay right.
+pub fn reach(blockers: [f32], spheres: u64, lamp: [f32], mut out: [u32]) {
+    for i in 0..out.len() { out[i] = 0 }
+    let things = things_in(blockers, spheres)
+    let floor = lamp[1]
+    let low = [std.f32.MAX, std.f32.MAX]
+    let high = [-std.f32.MAX, -std.f32.MAX]
+    for i in 0..things {
+        let e = extent(blockers, spheres, i)
+        if e.low[1] > lamp[1] { continue } // above the lamp there is no shadow
+        floor = std.num.min(floor, e.low[1])
+        for k in 0u64..2 {
+            low[k] = std.num.min(low[k], e.low[2*k])
+            high[k] = std.num.max(high[k], e.high[2*k])
+        }
+    }
+    if floor >= lamp[1] { return }
+    // A table drawn a hair below its balls still has lists.
+    floor -= 0.001 * (lamp[1] - floor)
+    let words = std.num.max((things + 31)/32, 1u64)
+    let per = [CELLS.to_f32()/(high[0] - low[0]), CELLS.to_f32()/(high[1] - low[1])]
+    let head = [low[0].to_bits(), low[1].to_bits(), per[0].to_bits(), per[1].to_bits(), floor.to_bits(), CELLS.to_u32(), words.to_u32()]
+    for i in 0..head.len() { out[i] = head[i] }
+    for i in 0..things {
+        let e = extent(blockers, spheres, i)
+        if e.low[1] > lamp[1] { continue }
+        // Seen from the lowest point, the lamp moves by this share of its own way at the top of the thing.
+        // Higher points see less of it there, so their shadows lie inside.
+        let up = (e.high[1] - floor)/(lamp[1] - floor)
+        let first: [u64; 2] = [0, 0]
+        let last = [CELLS - 1, CELLS - 1]
+        // What nearly reaches the lamp can shade any place.
+        if up < 0.999 {
+            for k in 0u64..2 {
+                // The glare takes a part of the lamp that may stand out by a tenth of a millimetre.
+                let half = lamp[3+k] + 0.0002
+                let from = std.num.min(e.low[2*k], (e.low[2*k] - up*(lamp[2*k] + half))/(1.0 - up))
+                let to = std.num.max(e.high[2*k], (e.high[2*k] - up*(lamp[2*k] - half))/(1.0 - up))
+                let (a, b) = cells_of(from, to, low[k], per[k])
+                first[k] = a
+                last[k] = b
+            }
+        }
+        for z in first[1]..=last[1] {
+            for x in first[0]..=last[0] { out[HEAD + (z*CELLS + x)*words + i/32] |= 1u32 << (i%32).to_u32() }
+        }
+    }
+}
+
+// For a host in C or in a browser: fills cells, which are reach_size numbers, and returns 1. Zero when a length is wrong.
+@export("live_reach")
+pub fn write_reach(blockers: [f32], spheres: u32, lamp: [f32], mut cells: [u32]) -> u32 {
+    if blockers.len()%4 != 0 || blockers.len()/4 < 3*spheres.to_u64() || lamp.len() != 5 { return 0 }
+    if cells.len() != reach_size(things_in(blockers, spheres.to_u64())) { return 0 }
+    for x in blockers { if !std.f32.is_finite(x) { return 0 } }
+    for x in lamp { if !std.f32.is_finite(x) { return 0 } }
+    reach(blockers, spheres.to_u64(), lamp, mut cells)
+    1
+}
