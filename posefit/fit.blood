@@ -1,0 +1,436 @@
+namespace posefit
+
+/// Numbers in one row of moves, goals and solids.
+pub const MOVE: u64 = 6
+pub const GOAL: u64 = 12
+pub const SOLID: u64 = 8
+/// The most numbers that the solver looks for: three for the place of the root, then three or one for every group of joints.
+pub const COLUMNS: u64 = 64
+
+// Kinds of goals, the first number of a row.
+priv const POINT: u64 = 1
+priv const TURN: u64 = 2
+priv const ALONG: u64 = 3
+priv const LIMIT: u64 = 4
+priv const BOX: u64 = 5
+priv const LINE: u64 = 6
+priv const PAIR: u64 = 7
+
+// A goal that cannot be met stops growing like a square from here on, so one of them does not bend the whole body.
+priv const SOFT: f64 = 6.0
+// A joint in world: rotation xyzw, then a row-major 3x4 matrix.
+priv const WORLD: u64 = 16
+
+@derive(Copy)
+priv struct V { x: f64, y: f64, z: f64 }
+@derive(Copy)
+priv struct Q { v: V, w: f64 }
+priv fn V.plus(a: V, b: V) -> V { V {x:a.x+b.x,y:a.y+b.y,z:a.z+b.z} }
+priv fn V.sub(a: V, b: V) -> V { V {x:a.x-b.x,y:a.y-b.y,z:a.z-b.z} }
+priv fn V.scale(a: V, k: f64) -> V { V {x:a.x*k,y:a.y*k,z:a.z*k} }
+priv fn V.dot(a: V, b: V) -> f64 { a.x*b.x+a.y*b.y+a.z*b.z }
+priv fn V.cross(a: V, b: V) -> V { V {x:a.y*b.z-a.z*b.y,y:a.z*b.x-a.x*b.z,z:a.x*b.y-a.y*b.x} }
+priv fn V.long(a: V) -> f64 { std.f64.sqrt(a.dot(a)) }
+priv fn Q.inv(a: Q) -> Q { Q {v:a.v.scale(-1.0),w:a.w} }
+priv fn Q.times(a: Q, b: Q) -> Q { Q {v:a.v.scale(b.w).plus(b.v.scale(a.w)).plus(a.v.cross(b.v)),w:a.w*b.w-a.v.dot(b.v)} }
+priv fn Q.unit(a: Q) -> Q {
+    let k = 1.0/std.f64.sqrt(a.v.dot(a.v)+a.w*a.w)
+    Q {v:a.v.scale(k),w:a.w*k}
+}
+// Rotation vector of a turn, the short way round.
+priv fn Q.log(a: Q) -> V {
+    let b = if a.w < 0.0 { Q {v:a.v.scale(-1.0),w:-a.w} } else { a }
+    let s = b.v.long()
+    if s < 1.0e-9 { return b.v.scale(2.0) }
+    b.v.scale(2.0*std.f64.atan2(s,b.w)/s)
+}
+priv fn exp(a: V) -> Q {
+    let t = a.long()
+    if t < 1.0e-9 { return Q {v:a.scale(0.5),w:1.0} }
+    Q {v:a.scale(std.f64.sin(t*0.5)/t),w:std.f64.cos(t*0.5)}
+}
+priv fn vec(a: [f64], i: u64) -> V { V {x:a[i],y:a[i+1],z:a[i+2]} }
+priv fn quat(a: [f64], i: u64) -> Q { Q {v:vec(a,i),w:a[i+3]} }
+// Joint j of world: where a vector or a point of the joint is.
+priv fn way(world: [f64], j: u64, a: V) -> V {
+    let m = j*WORLD+4
+    V {x:world[m]*a.x+world[m+1]*a.y+world[m+2]*a.z,
+       y:world[m+4]*a.x+world[m+5]*a.y+world[m+6]*a.z,
+       z:world[m+8]*a.x+world[m+9]*a.y+world[m+10]*a.z}
+}
+priv fn seat(world: [f64], j: u64) -> V { V {x:world[j*WORLD+7],y:world[j*WORLD+11],z:world[j*WORLD+15]} }
+priv fn place(world: [f64], j: u64, a: V) -> V { way(world,j,a).plus(seat(world,j)) }
+// The same turn backwards: a vector of the world in the axes of the joint.
+priv fn back(world: [f64], j: u64, a: V) -> V {
+    let m = j*WORLD+4
+    V {x:world[m]*a.x+world[m+4]*a.y+world[m+8]*a.z,
+       y:world[m+1]*a.x+world[m+5]*a.y+world[m+9]*a.z,
+       z:world[m+2]*a.x+world[m+6]*a.y+world[m+10]*a.z}
+}
+
+priv fn forward(parents: [i32], offsets: [f64], pose: [f64], mut world: [f64]) {
+    let n = parents.len()
+    for j in 0u64..n {
+        let q = quat(pose,4*j)
+        let at = vec(offsets,3*j)
+        if parents[j] < 0 { at = at.plus(vec(pose,4*n)) } else {
+            let p = parents[j].to_u64()
+            q = quat(world,p*WORLD).times(q)
+            at = place(world,p,at)
+        }
+        let u = q.unit()
+        let (x,y,z,w) = (u.v.x,u.v.y,u.v.z,u.w)
+        let m = j*WORLD
+        let row = [x,y,z,w, 1.0-2.0*(y*y+z*z),2.0*(x*y-w*z),2.0*(x*z+w*y),at.x, 2.0*(x*y+w*z),1.0-2.0*(x*x+z*z),2.0*(y*z-w*x),at.y, 2.0*(x*z-w*y),2.0*(y*z+w*x),1.0-2.0*(x*x+y*y),at.z]
+        for i in 0u64..WORLD { world[m+i] = row[i] }
+    }
+}
+
+// How far a point is from a box and which way is out. Inside, the nearest side counts.
+@derive(Copy)
+priv struct Out { far: f64, way: V }
+priv fn from_box(solids: [f64], k: u64, p: V) -> Out {
+    let s = k*SOLID
+    let d = p.sub(vec(solids,s))
+    let (c,n) = (solids[s+6],solids[s+7])
+    let a = V {x:d.x*c-d.z*n,y:d.y,z:d.x*n+d.z*c}
+    let q = V {x:std.f64.abs(a.x)-solids[s+3],y:std.f64.abs(a.y)-solids[s+4],z:std.f64.abs(a.z)-solids[s+5]}
+    let sign = V {x:if a.x<0.0 {-1.0} else {1.0},y:if a.y<0.0 {-1.0} else {1.0},z:if a.z<0.0 {-1.0} else {1.0}}
+    let far = 0.0
+    let g = V {x:0.0,y:0.0,z:0.0}
+    if q.x <= 0.0 && q.y <= 0.0 && q.z <= 0.0 {
+        if q.x >= q.y && q.x >= q.z { far = q.x
+            g = V {x:sign.x,y:0.0,z:0.0} } else if q.y >= q.z { far = q.y
+            g = V {x:0.0,y:sign.y,z:0.0} } else { far = q.z
+            g = V {x:0.0,y:0.0,z:sign.z} }
+    } else {
+        let o = V {x:std.num.max(q.x,0.0),y:std.num.max(q.y,0.0),z:std.num.max(q.z,0.0)}
+        far = o.long()
+        g = V {x:sign.x*o.x/far,y:sign.y*o.y/far,z:sign.z*o.z/far}
+    }
+    Out {far:far,way:V {x:g.x*c+g.z*n,y:g.y,z:g.z*c-g.x*n}}
+}
+priv fn from_line(solids: [f64], k: u64, p: V) -> Out {
+    let a = vec(solids,k*SOLID)
+    let d = vec(solids,k*SOLID+3).sub(a)
+    let t = std.f64.clamp(p.sub(a).dot(d)/std.num.max(d.dot(d),1.0e-18),0.0,1.0)
+    let r = p.sub(a.plus(d.scale(t)))
+    let far = r.long()
+    Out {far:far,way:if far < 1.0e-9 { V {x:0.0,y:1.0,z:0.0} } else { r.scale(1.0/far) }}
+}
+
+// Slopes of one residual by column. Most columns stay zero, so the ones in use are listed.
+priv struct Row { on: [f64; 64], ids: [u64; 64], used: [bool; 64], n: u64 }
+priv fn blank() -> Row { Row {on:[0.0f64;64],ids:[0u64;64],used:[false;64],n:0} }
+priv fn Row.add(mut r: Row, c: u64, v: f64) {
+    if !r.used[c] {
+        r.used[c] = true
+        r.ids[r.n] = c
+        r.n += 1
+    }
+    r.on[c] += v
+}
+priv fn Row.clear(mut r: Row) {
+    for i in 0u64..r.n {
+        r.on[r.ids[i]] = 0.0
+        r.used[r.ids[i]] = false
+    }
+    r.n = 0
+}
+// The residual grows by m.w when joint j turns by a small w in the world.
+priv fn twist(moves: [f64], world: [f64], j: u64, m: V, mut row: Row) {
+    let k = j*MOVE
+    if moves[k] < 0.0 { return }
+    let c = moves[k].to_u64()
+    let axis = vec(moves,k+2)
+    if axis.dot(axis) > 0.0 { row.add(c,moves[k+1]*way(world,j,axis).dot(m)) } else {
+        let b = back(world,j,m).scale(moves[k+1])
+        row.add(c,b.x)
+        row.add(c+1,b.y)
+        row.add(c+2,b.z)
+    }
+}
+// The residual grows by n.d when point p, carried by joint j, moves by d.
+priv fn lever(parents: [i32], moves: [f64], world: [f64], j: u64, p: V, n: V, mut row: Row) {
+    row.add(0,n.x)
+    row.add(1,n.y)
+    row.add(2,n.z)
+    let i = j.to_i64()
+    while i >= 0 {
+        let k = i.to_u64()
+        if moves[k*MOVE] >= 0.0 { twist(moves,world,k,p.sub(seat(world,k)).cross(n),mut row) }
+        i = parents[k].to_i64()
+    }
+}
+// Cost of one residual. Its slopes go into the normal equations: the matrix, then the right side.
+priv fn put(r: f64, cols: u64, slopes: bool, mut row: Row, mut sums: [f64]) -> f64 {
+    let soft = std.f64.sqrt(1.0+(r/SOFT)*(r/SOFT))
+    if slopes {
+        for a in 0u64..row.n {
+            let i = row.ids[a]
+            let v = row.on[i]/soft
+            sums[cols*cols+i] += v*r
+            for b in 0u64..row.n {
+                let j = row.ids[b]
+                if j <= i { sums[i*cols+j] += v*row.on[j] }
+            }
+        }
+    }
+    row.clear()
+    2.0*SOFT*SOFT*(soft-1.0)
+}
+
+// All residuals for the joints in world: their cost and, when asked, the normal equations.
+priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [f64], pose: [f64], world: [f64],
+              cols: u64, slopes: bool, mut row: Row, mut sums: [f64]) -> f64 {
+    if slopes { for i in 0..cols*cols+cols { sums[i] = 0.0 } }
+    let n = parents.len()
+    let cost = 0.0
+    // Near the sample: the place of the root and the turn of every joint.
+    for a in 0u64..3u64 {
+        let w = rest[4*n+3+a]
+        row.add(a,w)
+        cost += put(w*(pose[4*n+a]-rest[4*n+a]),cols,slopes,mut row,mut sums)
+    }
+    for j in 0u64..n {
+        let k = j*MOVE
+        if moves[k] < 0.0 { continue }
+        let c = moves[k].to_u64()
+        let w = moves[k+5]
+        let s = moves[k+1]*w
+        let e = quat(rest,4*j).inv().times(quat(pose,4*j)).log()
+        let axis = vec(moves,k+2)
+        if axis.dot(axis) > 0.0 {
+            row.add(c,s)
+            cost += put(w*e.dot(axis),cols,slopes,mut row,mut sums)
+        } else {
+            // A small turn d after e adds d + e x d / 2.
+            let h = e.scale(0.5*s)
+            row.add(c,s)
+            row.add(c+1,-h.z)
+            row.add(c+2,h.y)
+            cost += put(w*e.x,cols,slopes,mut row,mut sums)
+            row.add(c,h.z)
+            row.add(c+1,s)
+            row.add(c+2,-h.x)
+            cost += put(w*e.y,cols,slopes,mut row,mut sums)
+            row.add(c,-h.y)
+            row.add(c+1,h.x)
+            row.add(c+2,s)
+            cost += put(w*e.z,cols,slopes,mut row,mut sums)
+        }
+    }
+    for g in 0u64..goals.len()/GOAL {
+        let k = g*GOAL
+        let kind = goals[k].to_u64()
+        let j = goals[k+1].to_u64()
+        if kind == POINT {
+            let p = place(world,j,vec(goals,k+2))
+            let d = vec(goals,k+5)
+            if slopes { lever(parents,moves,world,j,p,d,mut row) }
+            cost += put(d.dot(p)-goals[k+8],cols,slopes,mut row,mut sums)
+        } else if kind == TURN {
+            let w = goals[k+6]
+            let e = quat(world,j*WORLD).times(quat(goals,k+2).inv()).log()
+            let r = [e.x,e.y,e.z]
+            for a in 0u64..3u64 {
+                if slopes { spin(parents,moves,world,j,V {x:if a==0 {w} else {0.0},y:if a==1 {w} else {0.0},z:if a==2 {w} else {0.0}},mut row) }
+                cost += put(w*r[a],cols,slopes,mut row,mut sums)
+            }
+        } else if kind == ALONG {
+            let u = way(world,j,vec(goals,k+2))
+            let d = vec(goals,k+5)
+            let w = goals[k+8]
+            let c = u.cross(d)
+            let r = [c.x,c.y,c.z]
+            for a in 0u64..3u64 {
+                let e = V {x:if a==0 {w} else {0.0},y:if a==1 {w} else {0.0},z:if a==2 {w} else {0.0}}
+                if slopes { spin(parents,moves,world,j,u.cross(d.cross(e)),mut row) }
+                cost += put(w*r[a],cols,slopes,mut row,mut sums)
+            }
+        } else if kind == LIMIT {
+            let m = j*MOVE
+            let q = quat(pose,4*j)
+            let angle = q.log().dot(vec(moves,m+2))
+            let w = goals[k+4]
+            let over = if angle > goals[k+3] { angle-goals[k+3] } else if angle < goals[k+2] { angle-goals[k+2] } else { 0.0 }
+            if over != 0.0 {
+                row.add(moves[m].to_u64(),w*moves[m+1])
+                cost += put(w*over,cols,slopes,mut row,mut sums)
+            }
+        } else if kind == BOX || kind == LINE {
+            let p = place(world,j,vec(goals,k+2))
+            let near = Out {far:std.f64.MAX,way:V {x:0.0,y:1.0,z:0.0}}
+            let first = goals[k+7].to_u64()
+            for i in first..first+goals[k+8].to_u64() {
+                let o = if kind == BOX { from_box(solids,i,p) } else { from_line(solids,i,p) }
+                if o.far < near.far { near = o }
+            }
+            let w = goals[k+6]
+            if near.far < goals[k+5] {
+                if slopes { lever(parents,moves,world,j,p,near.way.scale(-w),mut row) }
+                cost += put(w*(goals[k+5]-near.far),cols,slopes,mut row,mut sums)
+            }
+        } else {
+            let other = goals[k+5].to_u64()
+            let p = place(world,j,vec(goals,k+2))
+            let q = place(world,other,vec(goals,k+6))
+            let d = p.sub(q)
+            let far = d.long()
+            let w = goals[k+10]
+            if far < goals[k+9] && far > 1.0e-9 {
+                let way_out = d.scale(w/far)
+                if slopes {
+                    lever(parents,moves,world,j,p,way_out.scale(-1.0),mut row)
+                    lever(parents,moves,world,other,q,way_out,mut row)
+                }
+                cost += put(w*(goals[k+9]-far),cols,slopes,mut row,mut sums)
+            }
+        }
+    }
+    cost
+}
+priv fn spin(parents: [i32], moves: [f64], world: [f64], j: u64, m: V, mut row: Row) {
+    let i = j.to_i64()
+    while i >= 0 {
+        twist(moves,world,i.to_u64(),m,mut row)
+        i = parents[i.to_u64()].to_i64()
+    }
+}
+
+// Cholesky of the lower part of a with the diagonal raised by damp, then both triangles. False when the matrix is not positive.
+priv fn step(a: [f64], cols: u64, damp: f64, mut l: [f64], mut x: [f64]) -> bool {
+    for i in 0..cols {
+        for j in 0..=i {
+            let s = a[i*cols+j]
+            if i == j { s += damp*s+1.0e-9 }
+            for k in 0..j { s -= l[i*cols+k]*l[j*cols+k] }
+            if i == j {
+                if !(s > 0.0) { return false }
+                l[i*cols+i] = std.f64.sqrt(s)
+            } else { l[i*cols+j] = s/l[j*cols+j] }
+        }
+    }
+    for i in 0..cols {
+        let s = -a[cols*cols+i]
+        for k in 0..i { s -= l[i*cols+k]*x[k] }
+        x[i] = s/l[i*cols+i]
+    }
+    for back in 0..cols {
+        let i = cols-1-back
+        let s = x[i]
+        for k in i+1..cols { s -= l[k*cols+i]*x[k] }
+        x[i] = s/l[i*cols+i]
+    }
+    true
+}
+
+// The pose after a step: the root moves, every joint turns about its own axes.
+priv fn moved(moves: [f64], pose: [f64], x: [f64], k: f64, mut out: [f64]) {
+    let n = moves.len()/MOVE
+    for a in 0u64..3u64 { out[4*n+a] = pose[4*n+a]+k*x[a] }
+    for j in 0u64..n {
+        let q = quat(pose,4*j)
+        let m = j*MOVE
+        if moves[m] >= 0.0 {
+            let c = moves[m].to_u64()
+            let axis = vec(moves,m+2)
+            let d = if axis.dot(axis) > 0.0 { axis.scale(x[c]) } else { vec(x,c) }
+            q = q.times(exp(d.scale(k*moves[m+1]))).unit()
+        }
+        out[4*j] = q.v.x
+        out[4*j+1] = q.v.y
+        out[4*j+2] = q.v.z
+        out[4*j+3] = q.w
+    }
+}
+
+priv fn columns(moves: [f64]) -> u64 {
+    let c = 3u64
+    for j in 0u64..moves.len()/MOVE {
+        let m = j*MOVE
+        if moves[m] < 0.0 { continue }
+        let axis = vec(moves,m+2)
+        c = std.num.max(c,moves[m].to_u64()+if axis.dot(axis) > 0.0 { 1u64 } else { 3u64 })
+    }
+    c
+}
+/// Bends the whole body to its goals, as near to the sample as they allow. The pose comes in as the first guess
+/// and goes out as the answer: local turns xyzw of every joint, then the place of the root.
+/// One step a frame is enough to follow goals that move.
+///
+/// parents: the parent of each joint, earlier in the list, -1 for the root. offsets: xyz from the parent at rest.
+/// moves: a row of six for each joint: first column (-1: does not bend), share of the turn, hinge axis
+/// (zeros: bends every way), pull to the sample. Joints with the same columns bend together.
+/// rest: the sample, as pose, then the pull of the root to its place along x, y and z.
+/// goals and solids: see README.
+/// world: 16 numbers a joint, its turn xyzw and its 3x4 matrix by rows, for the answer.
+/// sums, root and next are the room for the work: cols*cols+cols, cols*cols and 4*joints+3 numbers, where cols
+/// is the first column that moves leave free. sums[0] is then the cost left, sums[1] the steps taken.
+pub fn fit(parents: [i32], offsets: [f64], moves: [f64], rest: [f64], goals: [f64], solids: [f64], steps: u64,
+           mut pose: [f64], mut world: [f64], mut sums: [f64], mut root: [f64], mut next: [f64]) -> i32 {
+    let n = parents.len()
+    if n == 0 || offsets.len() != 3*n || moves.len() != MOVE*n || pose.len() != 4*n+3 || rest.len() != 4*n+6 { return -1 }
+    if goals.len()%GOAL != 0 || solids.len()%SOLID != 0 { return -1 }
+    for list in [offsets,moves,rest,goals,solids] { for x in list { if !std.f64.is_finite(x) { return -4 } } }
+    for x in pose { if !std.f64.is_finite(x) { return -4 } }
+    for j in 0u64..n {
+        if parents[j] < -1 || parents[j].to_i64() >= j.to_i64() || (parents[j] < 0 && j > 0) { return -3 }
+        let c = moves[j*MOVE]
+        if c != -1.0 && !(c >= 3.0 && c <= (COLUMNS-3).to_f64() && std.f64.floor(c) == c) { return -2 }
+        for q in [quat(pose,4*j),quat(rest,4*j)] { if std.f64.abs(q.v.dot(q.v)+q.w*q.w-1.0) > 0.01 { return -4 } }
+    }
+    let cols = columns(moves)
+    if world.len() != n*WORLD || sums.len() != cols*cols+cols || root.len() != cols*cols || next.len() != 4*n+3 { return -1 }
+    for g in 0u64..goals.len()/GOAL {
+        let k = g*GOAL
+        let kind = goals[k]
+        if !(kind >= 1.0 && kind <= 7.0 && std.f64.floor(kind) == kind) { return -5 }
+        if !index(goals[k+1],n) { return -5 }
+        if kind == 7.0 && !index(goals[k+5],n) { return -5 }
+        if kind == 4.0 && moves[goals[k+1].to_u64()*MOVE] < 0.0 { return -5 }
+        if kind == 5.0 || kind == 6.0 {
+            if !(goals[k+7] >= 0.0 && goals[k+8] >= 1.0 && goals[k+7]+goals[k+8] <= (solids.len()/SOLID).to_f64()) { return -5 }
+        }
+    }
+    let row = blank()
+    let x = [0.0f64;64]
+    forward(parents,offsets,pose,mut world)
+    let cost = total(parents,moves,rest,goals,solids,pose,world,cols,true,mut row,mut sums)
+    let damp = 1.0e-4
+    let done = 0u64
+    for i in 0..steps {
+        let better = false
+        for t in 0u64..8u64 {
+            if step(sums,cols,damp,mut root,mut x) {
+                let long = 0.0
+                for c in 3..cols { long = std.num.max(long,std.f64.abs(x[c])) }
+                moved(moves,pose,x,if long > 0.5 { 0.5/long } else { 1.0 },mut next)
+                forward(parents,offsets,next,mut world)
+                if total(parents,moves,rest,goals,solids,next,world,cols,false,mut row,mut sums) < cost {
+                    better = true
+                    break
+                }
+            }
+            damp *= 6.0
+        }
+        if !better { break }
+        for k in 0u64..4*n+3 { pose[k] = next[k] }
+        damp = std.num.max(damp/6.0,1.0e-7)
+        let was = cost
+        cost = total(parents,moves,rest,goals,solids,pose,world,cols,true,mut row,mut sums)
+        done += 1
+        if was-cost < 1.0e-5*was { break }
+    }
+    forward(parents,offsets,pose,mut world)
+    sums[0] = cost
+    sums[1] = done.to_f64()
+    1
+}
+priv fn index(x: f64, n: u64) -> bool { x >= 0.0 && x < n.to_f64() && std.f64.floor(x) == x }
+
+@export("posefit_fit")
+pub fn ffi_fit(parents: [i32], offsets: [f64], moves: [f64], rest: [f64], goals: [f64], solids: [f64], steps: u32,
+               mut pose: [f64], mut world: [f64], mut sums: [f64], mut root: [f64], mut next: [f64]) -> i32 {
+    fit(parents,offsets,moves,rest,goals,solids,steps.to_u64(),mut pose,mut world,mut sums,mut root,mut next)
+}
