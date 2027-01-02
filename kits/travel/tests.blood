@@ -126,3 +126,20 @@ test "протилежні зміщення не поглинають точку
     let v=apply([4294967296.0f64,-4294967296.0],[1.0f32,0.0,0.0],src)?
     for j in 0u64..6 { assert v[j]==src[j] && v[j+6]==v[j] }
 }
+
+test "рух рівно на межі швидкості в десяткових числах проходить, на мікрон далі ні" {
+    for hz in [30u64,60,600,1000] {
+        for speed in [0.1f64,0.3,0.7] {
+            let s=Stroke{down:1.0,up:1.0,speed}
+            for n in [1u64,7,11,13] {
+                let way=speed*n.to_f64()/hz.to_f64()
+                for base in [0.1f64,0.2,-0.3] {
+                    let v=solve([5u64,5+n],hz,[base,base-way],[1u32,1],s)?
+                    assert v[0]== -base && v[1]== way-base
+                    try { let _=solve([5u64,5+n],hz,[base,base-way-1.0e-6],[1u32,1],s)?; assert false }
+                    catch { e => assert e.code== -5 }
+                }
+            }
+        }
+    }
+}
