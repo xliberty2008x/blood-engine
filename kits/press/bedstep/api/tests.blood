@@ -1,0 +1,195 @@
+namespace bedstep
+
+priv fn test_bed() -> Bed {
+    Bed { width:41,pitch:0.015625, x0:-0.3125,z0:-0.3125, rest:0.125,
+        reference:1024.0, slow:2.0, fast:4.0, slope:42.0, passes:0,
+        threshold:0.0, dead:0.0, limit:0.03125 }
+}
+priv fn load() -> Load {
+    // 1 − exp(−p / 1024) = 3/4. Глибину обмежено положенням опори.
+    Load { x:0.0,z:0.0, gap:-0.015625, force:4.0*std.f64.PI*1.3862943611198906,
+        radius:0.0625, travel:0.0625, direction:[1.0,0.0,0.0],
+        pads:[Pad { radius:0.0625 }] }
+}
+
+test "аналітична глибина, зазор і два півкроки при сталому навантаженні" {
+    let bed = test_bed()
+    let src = Vec.filled(1681,0.125f32)
+    // Показник (2 + 4·3/4)·dt = ln(2). Залишається половина зазору.
+    let dt = 0.13862943611198905f64
+    let (a,ga) = advance(bed,[load()],dt,src)?
+    let (b,_) = advance(bed,[load()],0.5*dt,src)?
+    let (c,gc) = advance(bed,[load()],0.5*dt,b)?
+    assert src[840]==0.125 && a[840]==0.1171875 && ga[0]== -0.0078125
+    assert std.f64.abs(ga[0]-gc[0])<1.0e-6
+    assert std.f32.abs(a[840]-c[840])<1.0e-6
+    let total = 0.0f64
+    for v in a { total += v.to_f64() }
+    assert std.f64.abs(total/210.125-1.0) < 0.0001
+}
+
+test "припинення дії при нульовій силі або тривалості" {
+    let src = Vec.filled(1681,0.125f32)
+    let l = load()
+    let bed = test_bed()
+    bed.passes = 1
+    for mode in 0u64..3u64 {
+        if mode==1 { l.force = 0.0 }
+        if mode==2 { l = load(); l.gap = 0.002 }
+        let dt = if mode==0 { 0.0 } else { 0.2 }
+        let (h,gaps) = advance(bed,[l.clone()],dt,src)?
+        assert gaps[0]==l.gap
+        for j in 0u64..h.len() { assert h[j].to_bits()==src[j].to_bits() }
+    }
+}
+
+test "два відбитки уздовж осі, збереження стану й поворот" {
+    let src = Vec.filled(1681,0.125f32)
+    let b = test_bed()
+    b.passes = 2
+    let l = load()
+    l.pads = [Pad { along:-0.125, radius:0.03125 },Pad { along:0.125, radius:0.03125 }]
+    let (h,_) = advance(b,[l.clone()],0.085,src)?
+    assert h[840]==0.125 && h[832]<0.125 && h[848]<0.125 && h[512]==0.125
+    let restored = std.json.decode<Vec<f32>>(std.json.encode(h))?
+    l.direction = [0.0,0.0,1.0]
+    let (x,g) = advance(b,[l.clone()],0.17,h)?
+    let (y,f) = advance(b,[l.clone()],0.17,restored)?
+    for j in 0u64..x.len() { assert x[j].to_bits()==y[j].to_bits() }
+    assert x[512]<0.125 && x[1168]<0.125 && g[0]==f[0]
+}
+
+test "пізня помилка не змінює ані висоти, ані вихідні зазори" {
+    let src = Vec.filled(1681,0.125f32)
+    let gaps = [5.0f64,7.0]
+    let points = [0.0f64,0.0,-0.01,10.0,0.06,0.06,1.0,0.0,0.0,
+                  1.0,1.0,-0.01,10.0,0.06,0.06,1.0,0.0,0.0]
+    let settings = [-0.3125f64,-0.3125,0.015625,0.125,1024.0,2.0,4.0,0.0,0.0,0.03125,42.0,1.6]
+    let pads = [0.0f64,0.0,0.0625,1.0,1.0,2.0,0.0,0.0,0.0625,1.0,1.0,2.0]
+    assert ffi_advance(41,0,3,0.1,settings,points,pads,[1u32,2],mut src,mut gaps)<0
+    assert gaps[0]==5.0 && gaps[1]==7.0
+    for h in src { assert h==0.125 }
+    points[9] = 0.15625
+    points[10] = 0.15625
+    assert ffi_advance(41,0,3,0.1,settings,points,pads,[1u32,2],mut src,mut gaps)==1
+    assert gaps[0]> -0.01 && gaps[1]> -0.01
+}
+
+test "підтверджене навантаження вирівнює виступ навіть вище початкової поверхні" {
+    let src = Vec.filled(1681,0.125f32)
+    src[840] = 0.140625
+    let a = load()
+    a.gap = 0.00390625
+    let (h,g) = advance(test_bed(),[a],0.13862943611198905,src)?
+    assert h[840]==0.1328125 && g[0]== -0.00390625
+}
+
+test "край сітки з десятковим кроком, хибні опори та вихід за межу" {
+    let b = test_bed()
+    b.width = 4
+    b.pitch = 0.1
+    b.x0 = 0.1
+    b.z0 = 0.0
+    let a = load()
+    a.x = 0.4
+    a.z = 0.3
+    a.gap = 0.0
+    let src = Vec.filled(16,0.125f32)
+    src[15] = 0.0625
+    let (_,g) = advance(b,[a.clone()],0.0,src)?
+    assert g[0]==0.0625
+    a.x = 0.40001
+    try { let _ = advance(b,[a.clone()],0.0,src)?; assert false } catch { e => assert e.code=="outside" }
+    a.x = 0.2
+    a.force = -1.0
+    try { let _ = advance(b,[a.clone()],0.1,src)?; assert false } catch { e => assert e.code=="load" }
+    a.force = 0.1
+    a.pads[0].rate = 1.5
+    try { let _ = advance(b,[a],0.1,src)?; assert false } catch { e => assert e.code=="pad" }
+    try { let _ = advance(b,[],1.0,[0.0f32])?; assert false } catch { e => assert e.code=="grid" }
+    try { let _ = advance(b,[],-1.0,src)?; assert false } catch { e => assert e.code=="material" }
+}
+
+test "крайній вузол перенесеної прямокутної сітки збігається з її кінцем" {
+    let b = test_bed()
+    b.width = 4
+    b.pitch = 0.1
+    b.x0 = 10.0
+    b.z0 = -10.0
+    let a = load()
+    a.gap = 0.0
+    a.x = 10.3
+    a.z = -9.9
+    let src = Vec.filled(8,0.125f32)
+    src[7] = 0.0625
+    let (_,g) = advance(b,[a.clone()],0.0,src)?
+    assert g[0]==0.0625
+    a.z = -9.89999
+    try { let _ = advance(b,[a],0.0,src)?; assert false } catch { e => assert e.code=="outside" }
+}
+
+test "останню висоту не розмиває округлення оберненого кроку" {
+    let b = test_bed()
+    b.width = 16
+    b.pitch = 0.003
+    b.x0 = 0.0
+    b.z0 = 0.0
+    let a = load()
+    a.x = 0.045
+    a.z = 0.003
+    a.gap = 0.0
+    let src = Vec.filled(32,0.125f32)
+    src[31] = 0.0625
+    let (_,g) = advance(b,[a],0.0,src)?
+    assert g[0]==0.0625
+}
+
+test "відбиток між вузлами не запускає осипання" {
+    let bed=test_bed()
+    let src=Vec.filled(1681,0.125f32)
+    src[840]=0.25
+    let l=load()
+    l.x=bed.pitch*0.5
+    l.z=bed.pitch*0.5
+    l.pads[0].radius=bed.pitch*0.25
+    bed.passes=2
+    let (out,gaps)=advance(bed,[l],0.25,src)?
+    assert out[840]==0.25 && gaps[0]== -0.046875
+    for i in 0u64..src.len() { assert out[i]==src[i] }
+    // Точка атаки на вузлі, але зсув менший за крок f32.
+    l=load()
+    let (tiny,_)=advance(bed,[l.clone()],1.0e-12,src)?
+    for i in 0u64..src.len() { assert tiny[i]==src[i] }
+    // Порожній вузол за додатного запиту також не зрушує сусідів.
+    src[840]=0.0
+    src[841]=0.25
+    l.pads[0].radius=bed.pitch*0.25
+    l.pads[0].target=16.0
+    let (empty,_)=advance(bed,[l],0.25,src)?
+    for i in 0u64..src.len() { assert empty[i]==src[i] }
+}
+
+test "внутрішні вузли після перенесення читаються без домішки сусідів" {
+    let b=test_bed()
+    b.width=8
+    b.pitch=0.01
+    let a=load()
+    a.gap=0.0
+    let src=Vec.filled(32,0.125f32)
+    src[17]=0.0625
+    for x0 in [1.0e6f64,35184372088832.0] {
+        b.x0=x0
+        b.z0= -x0
+        a.x=b.x0+b.pitch
+        a.z=b.z0+2.0*b.pitch
+        let (_,g)=advance(b,[a.clone()],0.0,src)?
+        assert g[0]==0.0625
+    }
+    // Поза точним вузлом інтерполяцію зберігаємо.
+    b.x0=0.0
+    b.z0=0.0
+    a.x=b.pitch*1.25
+    a.z=b.pitch*2.0
+    let (_,g)=advance(b,[a],0.0,src)?
+    assert g[0]==0.046875
+}
