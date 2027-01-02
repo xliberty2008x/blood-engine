@@ -1,0 +1,86 @@
+namespace live
+
+/// The matrices of one body fill a uniform buffer of this many joints, as in skin.wgsl and frame.c.
+pub const JOINTS: u64 = 128
+
+/// A row of `meshes` that bends with a skeleton while its clip goes round and round.
+/// The arrays are those of rigglb.Model and of one of its clips.
+@derive(std.Json)
+pub struct Body {
+    pub mesh: u32
+    /// A parent for every joint, before its children, -1 for a root, and the inverse bind matrix 3x4 by rows.
+    pub parents: Vec<i32>
+    pub bind: Vec<f32>
+    /// Seconds of the keys. For each of them ten numbers a joint: translation, quaternion xyzw, scale.
+    pub times: Vec<f32>
+    pub keys: Vec<f32>
+    /// Seconds after the first key where the first frame finds the clip.
+    pub from: f64 = 0.0
+}
+
+/// rig counts time in whole ticks, here microseconds: a long run stays as exact as its beginning.
+priv fn tick(seconds: f64) -> u64 { (seconds*1000000.0 + 0.5).to_u64() }
+
+fn Scene.check_bodies(s: Scene) fails { Problem } {
+    let vertices = s.points.len()/3
+    if !(s.bodies.is_empty() && s.weights.is_empty() && s.joints.is_empty()) && (s.weights.len() != 4*vertices || s.joints.len() != 4*vertices) {
+        fail Problem { code: "length", at: "weights", message: "На кожну вершину сцени дайте чотири ваги й чотири номери суглобів. Вершинам без скелета підходять нулі." }
+    }
+    let taken = Vec.filled<bool>(s.meshes.len()/4, false)
+    for i in 0..s.bodies.len() {
+        let b = s.bodies[i]
+        let n = b.parents.len()
+        if b.mesh.to_u64() >= taken.len() || taken[b.mesh.to_u64()] {
+            fail Problem { code: "range", at: "bodies[$i].mesh", message: "Дайте кожному персонажу власний рядок у meshes." }
+        }
+        taken[b.mesh.to_u64()] = true
+        if n == 0 || n > JOINTS {
+            fail Problem { code: "joints", at: "bodies[$i].parents", message: "Дайте від 1 до $JOINTS суглобів." }
+        }
+        if b.bind.len() != 12*n || b.times.is_empty() || b.keys.len() != 10*n*b.times.len() {
+            fail Problem { code: "length", at: "bodies[$i]", message: "На суглоб потрібна матриця 3×4, а на кожну мітку часу ще й по десять чисел на суглоб." }
+        }
+        require_finite(b.bind, "bodies[$i].bind")?
+        require_finite(b.keys, "bodies[$i].keys")?
+        for k in 0..b.times.len() {
+            let t = b.times[k].to_f64()
+            if !(t >= 0.0 && t < 1000000000.0) || k > 0 && tick(t) <= tick(b.times[k-1].to_f64()) {
+                fail Problem { code: "times", at: "bodies[$i].times[$k]", message: "Мітки часу в секундах мають зростати щонайменше на мікросекунду." }
+            }
+        }
+        if !(b.from >= 0.0 && b.from < 1000000000.0) {
+            fail Problem { code: "range", at: "bodies[$i].from", message: "Дайте невід’ємний початок у секундах." }
+        }
+        let first = s.meshes[4*b.mesh.to_u64()].to_u64()
+        for k in first..first + s.meshes[4*b.mesh.to_u64()+1].to_u64() {
+            let v = 4*s.indices[k].to_u64()
+            let sum = 0.0f32
+            for slot in v..v + 4 {
+                if !(s.weights[slot] >= 0.0 && s.weights[slot] <= 1.0) || s.weights[slot] > 0.0 && s.joints[slot].to_u64() >= n {
+                    fail Problem { code: "weights", at: "weights[$slot]", message: "Дайте вагу від 0 до 1 і номер суглоба цього персонажа." }
+                }
+                sum += s.weights[slot]
+            }
+            if std.f32.abs(sum - 1.0) > 0.00001 {
+                fail Problem { code: "weights", at: "weights[$v]", message: "Чотири ваги вершини мають давати в сумі 1." }
+            }
+        }
+    }
+}
+
+/// One body for the host: first the sizes, then the arrays, as in live_scene, which has checked them.
+/// Sizes are the row of `meshes`, joints, keys and the tick of the first frame. Ticks count from the first key.
+@export("live_body")
+pub fn load_body(input: [u8], index: u64, mut sizes: [u64], mut parents: [i32], mut bind: [f32], mut ticks: [u64], mut keys: [f32]) -> u32 {
+    let s = try { read(input)? } catch { Problem { .. } => return 0 }
+    if sizes.len() != 4 || index >= s.bodies.len() { return 0 }
+    let b = s.bodies[index]
+    put(mut sizes, [b.mesh.to_u64(), b.parents.len(), b.times.len(), tick(b.from)])
+    if parents.is_empty() { return 1 }
+    if parents.len() != b.parents.len() || bind.len() != b.bind.len() || ticks.len() != b.times.len() || keys.len() != b.keys.len() { return 0 }
+    put(mut parents, b.parents)
+    put(mut bind, b.bind)
+    put(mut keys, b.keys)
+    for i in 0..ticks.len() { ticks[i] = tick(b.times[i].to_f64()) }
+    1
+}

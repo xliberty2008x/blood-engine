@@ -13,10 +13,8 @@ struct View {
   size: vec4f, // half sizes along X and Z, exposure, number of blocking spheres
 }
 @group(0) @binding(0) var<uniform> view: View;
-@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f,
-              @location(2) x: vec4f, @location(3) y: vec4f,
-              @location(4) z: vec4f, @location(5) rgb: vec3f,
-              @location(6) surface: vec3f) -> Vertex {
+// A point of a mesh, put where its copy stands.
+fn stand(p: vec3f, n: vec3f, x: vec4f, y: vec4f, z: vec4f, rgb: vec3f, surface: vec3f) -> Vertex {
   let q = vec4f(p, 1);
   let w = vec4f(dot(x,q), dot(y,q), dot(z,q), 1);
   let d = -dot(view.rows[2], w);
@@ -24,6 +22,12 @@ struct View {
   let normal = vec3f(dot(cross(y.xyz,z.xyz),n), dot(cross(z.xyz,x.xyz),n),
                      dot(cross(x.xyz,y.xyz),n));
   return Vertex(pos, normal, rgb, w.xyz, surface);
+}
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f,
+              @location(2) x: vec4f, @location(3) y: vec4f,
+              @location(4) z: vec4f, @location(5) rgb: vec3f,
+              @location(6) surface: vec3f) -> Vertex {
+  return stand(p, n, x, y, z, rgb, surface);
 }
 fn shade(v: Vertex) -> vec3f {
   let n = normalize(v.normal);

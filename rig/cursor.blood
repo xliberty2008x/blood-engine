@@ -28,10 +28,23 @@ pub fn cursor(pts: [u64], tick: u64, mut indices: [u64], mut fraction: [f32]) ->
     1
 }
 
+// The same for a clip that goes round and round. Ticks count from its first key and only grow.
+// At the last key the first one begins again, so a turn never shows that moment twice.
+pub fn cycle(pts: [u64], tick: u64, mut indices: [u64], mut fraction: [f32]) -> i32 {
+    if pts.len() == 0 { return -1 }
+    let turn = pts[pts.len()-1]-pts[0]
+    cursor(pts,pts[0]+if turn == 0 { 0 } else { tick%turn },mut indices,mut fraction)
+}
+
 // Blood callers can import the plain function. External callers keep the C ABI.
 @export("rig_cursor")
 pub fn ffi_cursor(pts: [u64], tick: u64, mut indices: [u64], mut fraction: [f32]) -> i32 {
     cursor(pts,tick,mut indices,mut fraction)
+}
+
+@export("rig_cycle")
+pub fn ffi_cycle(pts: [u64], tick: u64, mut indices: [u64], mut fraction: [f32]) -> i32 {
+    cycle(pts,tick,mut indices,mut fraction)
 }
 
 test "seek over uneven timestamps, boundaries and duplicate rejection" {
@@ -51,4 +64,30 @@ test "seek over uneven timestamps, boundaries and duplicate rejection" {
     assert pair[0]==1 && pair[1]==2 && mix[0]==0.25f32
     pts[1]=pts[0]
     assert !ordered(pts)
+}
+
+test "a clip that goes round moves evenly through its seam, also after a day" {
+    // Uneven keys of an even motion: where the clip is equals the time, and the end is the start.
+    let pts = [7000000u64,7100000,7250000,7900000,8000000]
+    let pair = [0u64;2]
+    let mix = [0.0f32;1]
+    for turns in [0u64,1,86400] {
+        let was = -1.0f64
+        for frame in 0u64..121u64 {
+            let tick = turns*1000000+frame*1000000/60
+            assert ffi_cycle(pts,tick,mut pair,mut mix)==1
+            let (a,b) = (pts[pair[0]].to_f64(),pts[pair[1]].to_f64())
+            let at = (a+(b-a)*mix[0].to_f64()-7000000.0)/1000000.0
+            // One even step a frame. Across the seam the same step lands a turn earlier.
+            let step = if at < was { at+1.0-was } else { at-was }
+            if was >= 0.0 { assert std.f64.abs(step-1.0/60.0) < 0.000002 }
+            was = at
+        }
+    }
+    // The last key itself is the first one again. A pose alone stands still.
+    assert cycle(pts,1000000,mut pair,mut mix)==1
+    assert pair[0]==0 && pair[1]==0 && mix[0]==0.0f32
+    assert cycle(pts[0..1],123456,mut pair,mut mix)==1
+    assert pair[0]==0 && pair[1]==0
+    assert cycle(pts[0..0],0,mut pair,mut mix)==-1
 }

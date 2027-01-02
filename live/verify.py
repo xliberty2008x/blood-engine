@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from bodies import verify_bodies
+
 EXE = Path(__file__).resolve().parents[1] / ".work/live/live"
 W, H = 384, 216
 
@@ -562,6 +564,7 @@ def main():
         verify_shadow(folder)
         verify_mirror(folder)
         verify_scale(folder)
+        verify_bodies(folder)
         if sys.platform.startswith("linux"):
             env = dict(os.environ, VK_DRIVER_FILES=str(Path(folder)/"absent.json"),
                        VK_ICD_FILENAMES=str(Path(folder)/"absent.json"))
