@@ -46,13 +46,13 @@ def main():
         if args.lib:
             path = args.lib.resolve(strict=True)
         else:
-            work = Path(tmp)/'seatspan'
+            work = Path(tmp)/'bend'
             work.mkdir()
-            for file in (Path(__file__).resolve().parents[2]/'seatspan').glob('*.blood'):
+            for file in (Path(__file__).resolve().parents[2]/'bend').glob('*.blood'):
                 shutil.copyfile(file, work/file.name)
             path = work.parent/('seatspan.dylib' if sys.platform == 'darwin' else 'seatspan.so')
             blood = Path(shutil.which(args.blood) or args.blood).resolve(strict=True)
-            subprocess.run([blood, 'build', 'seatspan', '--emit', 'cdylib',
+            subprocess.run([blood, 'build', 'bend', '--emit', 'cdylib',
                             '-o', '../'+path.name], cwd=work, env=dict(os.environ, BLOOD_OFFLINE='1'),
                            stdout=sys.stderr, check=True)
         sample = C.CDLL(str(path)).seatspan_sample

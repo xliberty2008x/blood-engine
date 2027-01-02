@@ -1,6 +1,6 @@
 [
   "shaders/Scene.metal",
-  "../../skylobe/cap.metal",
+  "../../optics/skylobe.metal",
   "shaders/Lighting.metal",
   "shaders/Transfer.metal",
   "../../vellus/ribbon.metal",
@@ -16,7 +16,7 @@
   "shaders/Density.metal",
   "shaders/Rain.metal",
   "shaders/Particles.metal",
-  "../../glint/glint.metal",
+  "../../optics/glint.metal",
   "shaders/Eyes.metal",
   "../../subpixel/filter.metal",
   "shaders/Brows.metal",

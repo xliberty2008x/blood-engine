@@ -48,12 +48,12 @@ def main():
         if args.lib:
             path = args.lib.resolve(strict=True)
         else:
-            work = Path(tmp)/'bulk'
+            work = Path(tmp)/'bend'
             work.mkdir()
-            for file in (Path(__file__).resolve().parents[2]/'bulk').glob('*.blood'):
+            for file in (Path(__file__).resolve().parents[2]/'bend').glob('*.blood'):
                 shutil.copyfile(file, work/file.name)
             path = work.parent/('bulk.dylib' if sys.platform == 'darwin' else 'bulk.so')
-            subprocess.run([args.blood.resolve(strict=True), 'build', 'bulk', '--emit', 'cdylib',
+            subprocess.run([args.blood.resolve(strict=True), 'build', 'bend', '--emit', 'cdylib',
                             '-o', '../'+path.name], cwd=work, env=dict(os.environ, BLOOD_OFFLINE='1'),
                            stdout=sys.stderr, check=True)
         sample = C.CDLL(str(path)).bulk_sample

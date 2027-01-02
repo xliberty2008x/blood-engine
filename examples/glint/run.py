@@ -1,4 +1,4 @@
-"""Independent, synthetic sections through a moving aperture, using only the glint package."""
+"""Independent, synthetic sections through a moving aperture, using only the optics package."""
 from array import array
 import argparse
 import ctypes as ct
@@ -82,12 +82,12 @@ def main():
         if args.lib:
             path = args.lib.resolve(strict=True)
         else:
-            src = Path(tmp)/"glint"
+            src = Path(tmp)/"optics"
             src.mkdir()
-            for file in (ROOT/'glint').glob('*.blood'):
+            for file in (ROOT/'optics').glob('*.blood'):
                 shutil.copyfile(file,src/file.name)
             path = Path(tmp)/('glint.dylib' if sys.platform=='darwin' else 'glint.so')
-            flags = ['build','glint','--emit','cdylib','-o','../'+path.name]
+            flags = ['build','optics','--emit','cdylib','-o','../'+path.name]
             if args.blood:
                 cmd = [args.blood.resolve(strict=True),*flags]
             else:

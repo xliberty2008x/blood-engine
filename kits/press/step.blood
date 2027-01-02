@@ -156,7 +156,7 @@ pub fn block_length(first: u64, end: u64) -> u64 fails { Problem } {
 pub fn impulses(samples: [Sample], first: u64, end: u64) -> Vec<f32> fails { Problem } {
     let dst = Vec.filled(block_length(first,end)?,0.0f32)
     for s in samples {
-        if s.emitted>0 && cuepcm.mix([0.25f32*s.emitted.to_f32()],1,0,s.sample,first,1.0,0.5,mut dst)!=1 {
+        if s.emitted>0 && pulse.mix([0.25f32*s.emitted.to_f32()],1,0,s.sample,first,1.0,0.5,mut dst)!=1 {
             fail problem("audio","sample","перевір мітку й довжину блока")
         }
     }

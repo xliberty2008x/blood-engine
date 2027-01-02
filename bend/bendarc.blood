@@ -1,0 +1,94 @@
+namespace bend
+
+@derive(Show, std.Json)
+pub struct BendarcProblem {
+    pub code:i32
+    pub index:u64
+    pub message:str
+}
+
+// s is measured along the neutral line, x/y in its normal plane.
+// Transport the entire section with one rotation, without axial twist.
+pub fn bendarc_point(s:f32,x:f32,y:f32,kx:f32,ky:f32) -> [f32;3] {
+    if s<=0.0 || (kx==0.0 && ky==0.0) { return [s,x,y] }
+    let a=kx.to_f64()
+    let b=ky.to_f64()
+    let k=std.f64.sqrt(a*a+b*b)
+    let theta=k*s.to_f64()
+    let h=std.f64.sin(0.5*theta)
+    let radius=(1.0-(x.to_f64()*a+y.to_f64()*b))/k
+    let shift=2.0*h*h*radius
+    return [(radius*std.f64.sin(theta)).to_f32(),
+            (x.to_f64()+shift*(a/k)).to_f32(),
+            (y.to_f64()+shift*(b/k)).to_f32()]
+}
+
+pub fn bendarc_rows(rows:[f32],mut out:[f32]) fails { BendarcProblem } {
+    if rows.len()%5!=0 || out.len()!=3*(rows.len()/5) {
+        fail BendarcProblem {code:-1,index:out.len(),message:"Supply (s,x,y,kx,ky) per point and three output coordinates."}
+    }
+    for j in 0u64..rows.len()/5 {
+        let i=5*j
+        for t in 0u64..5 {
+            if !std.f32.is_finite(rows[i+t]) {
+                fail BendarcProblem {code:-2,index:i+t,message:"Supply finite data."}
+            }
+        }
+        if rows[i]>0.0 && rows[i+1].to_f64()*rows[i+3].to_f64()+rows[i+2].to_f64()*rows[i+4].to_f64()>=1.0 {
+            fail BendarcProblem {code:-3,index:i,message:"Section reaches or crosses its centre of rotation."}
+        }
+        let p=bendarc_point(rows[i],rows[i+1],rows[i+2],rows[i+3],rows[i+4])
+        for t in 0u64..3 {
+            if !std.f32.is_finite(p[t]) {
+                fail BendarcProblem {code:-4,index:i,message:"Rescale for finite output."}
+            }
+            out[3*j+t]=p[t]
+        }
+    }
+}
+
+@export("bendarc_map")
+pub fn bendarc_map(rows:[f32],mut out:[f32]) -> i32 {
+    try { bendarc_rows(rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "bendarc: no deflection behind support or in straight section" {
+    let r=[-2.0f32,2.0,0.0,2.0,3.0,0.0,1.0,2.0,1.0,1.0,2.0,3.0,-4.0,0.0,0.0]
+    let p=[0.0f32;9]
+    assert bendarc_map(r,mut p)==1
+    assert p[0]==-2.0 && p[1]==2.0 && p[2]==0.0
+    assert p[3]==0.0 && p[4]==1.0 && p[5]==2.0
+    assert p[6]==2.0 && p[7]==3.0 && p[8]==-4.0
+}
+
+test "bendarc: oblique quarter circle and reflection" {
+    let p=bendarc_point(1.5707963f32,0.0f32,0.0f32,0.6f32,-0.8f32)
+    assert std.f32.abs(p[0]-1.0)<1e-6 && std.f32.abs(p[1]-0.6)<1e-6 && std.f32.abs(p[2]+0.8)<1e-6
+    let q=bendarc_point(1.5707963f32,0.0f32,0.0f32,-0.6f32,-0.8f32)
+    assert q[0]==p[0] && q[1]==-p[1] && q[2]==p[2]
+}
+
+test "bendarc: change of basis and units" {
+    let p=bendarc_point(0.93f32,0.13f32,-0.12f32,0.33f32,0.7f32)
+    let q=bendarc_point(1.86f32,0.24f32,0.26f32,-0.35f32,0.165f32)
+    assert q[0]==p[0]*2.0f32 && q[1]==-p[2]*2.0f32 && q[2]==p[1]*2.0f32
+    let v=bendarc_point(1.0f32,0.0f32,0.0f32,1e-12f32,0.0f32)
+    assert v[0]==1.0 && v[1]>4.99e-13 && v[1]<5.01e-13
+}
+
+test "bendarc: row shape, second row non-finite, joint fold and overflow" {
+    let r=[0.1f32,0.0,0.0,1.0,2.0,1.0,0.5,0.5,1.0,1.0]
+    let bad=[0.0f32;1]
+    let p=[0.0f32;6]
+    assert bendarc_map(r,mut bad)==-1
+    assert bendarc_map(r,mut p)==-3
+    r[7]=0.5f32*0.5f32
+    assert bendarc_map(r,mut p)==1
+    r[5]=2.0e38f32
+    r[6]=-3.0e38f32
+    r[8]=0.7e-38f32
+    r[9]=0.0f32
+    assert bendarc_map(r,mut p)==-4
+    r[9]=r[5]*r[5]
+    try { bendarc_rows(r,mut p)?; assert false } catch { e => assert e.code==-2 && e.index==9 }
+}

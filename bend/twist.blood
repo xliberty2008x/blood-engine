@@ -1,0 +1,97 @@
+namespace bend
+
+@derive(Show, std.Json)
+pub struct TwistProblem {
+    pub code:i32
+    pub index:u64
+    pub message:str
+}
+
+// Each input frame supplies orthonormal X,Y columns of the moving and
+// reference bases, two signed lags, freedom, blend and five material terms.
+pub fn twist_sample_rows(rows:[f32],mut out:[f32]) fails { TwistProblem } {
+    if rows.len()%21!=0 || out.len()!=rows.len()/21 { fail TwistProblem {code:-1,index:out.len(),message:"Supply 21 inputs and one output per row."} }
+    for j in 0u64..out.len() {
+        let k=21*j
+        for i in 0u64..21 {
+            let v=rows[k+i]
+            if !std.f32.is_finite(v) || (i>=14 && v<0.0) || ((i==14 || i==15) && v>1.0) ||
+               ((i==17 || i==18) && v==0.0) { fail TwistProblem {code:-2,index:k+i,message:"Check input range and finiteness."} }
+        }
+        let t=0.0f64
+        for i in 0u64..3 {
+            t+=rows[k+i].to_f64()*rows[k+i+9].to_f64()-rows[k+i+3].to_f64()*rows[k+i+6].to_f64()
+        }
+        t*=0.5
+        let f=rows[k+14].to_f64()
+        let b=rows[k+15].to_f64()
+        let w=rows[k+17].to_f64()
+        let p=rows[k+18].to_f64()
+        let lag=(1.0-b)*rows[k+12].to_f64()+b*rows[k+13].to_f64()
+        let pulse=lag*p/std.f64.sqrt(p*p+lag*lag)
+        let load=if pulse>=0.0 { (1.0-f)*pulse } else { -pulse*f*rows[k+20].to_f64() }
+        let elastic=rows[k+16].to_f64()*t/std.f64.sqrt(1.0+t*t)
+        let slip=rows[k+19].to_f64()*t/std.f64.sqrt(w*w+t*t)*load
+        let angle=(elastic-slip).to_f32()
+        if !std.f32.is_finite(angle) { fail TwistProblem {code:-3,index:k,message:"Rescale inputs to keep the result finite."} }
+        out[j]=angle
+    }
+}
+
+@export("twist_sample")
+pub fn twist_sample(rows:[f32],mut out:[f32]) -> i32 {
+    try { twist_sample_rows(rows,mut out)?; 1 } catch { e => e.code }
+}
+
+// Apply the inverse masked turn to local xy and emit displacement.
+// Half-angle form preserves tiny radial corrections.
+pub fn twist_rotate_rows(angle:f32,rows:[f32],mut out:[f32]) fails { TwistProblem } {
+    if rows.len()%3!=0 || out.len()!=2*(rows.len()/3) { fail TwistProblem {code:-1,index:out.len(),message:"Supply three inputs and two outputs per row."} }
+    if !std.f32.is_finite(angle) { fail TwistProblem {code:-2,index:0,message:"Supply a finite angle."} }
+    for j in 0u64..rows.len()/3 {
+        let k=3*j
+        let x=rows[k].to_f64()
+        let y=rows[k+1].to_f64()
+        let mask=rows[k+2].to_f64()
+        if !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(mask) ||
+           mask<0.0 || mask>1.0 { fail TwistProblem {code:-2,index:k,message:"Check input range and finiteness."} }
+        let a=-mask*angle.to_f64()
+        let h=std.f64.sin(0.5*a)
+        let c=-2.0*h*h
+        let s=std.f64.sin(a)
+        let dx=(c*x-s*y).to_f32()
+        let dy=(s*x+c*y).to_f32()
+        if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { fail TwistProblem {code:-3,index:k,message:"Rescale inputs to keep the result finite."} }
+        out[2*j]=dx
+        out[2*j+1]=dy
+    }
+}
+
+@export("twist_rotate")
+pub fn twist_rotate(angle:f32,rows:[f32],mut out:[f32]) -> i32 {
+    try { twist_rotate_rows(angle,rows,mut out)?; 1 } catch { e => e.code }
+}
+
+test "twist: mirrored frames reverse the angle under load" {
+    let r=[0.0f32,1.0,0.0,-1.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0,1.0]
+    let out=[0.0f32;1]
+    assert twist_sample(r,mut out)==1
+    let a=out[0]
+    assert a>0.207 && a<0.208
+    r[1]=-1.0f32
+    r[3]=1.0f32
+    assert twist_sample(r,mut out)==1 && out[0]==-a
+    r[17]=0.0f32
+    assert twist_sample(r,mut out)==-2
+}
+
+test "twist: clamped point and clockwise quarter turn" {
+    let r=[1.0f32,2.0,0.0,1.0,0.0,1.0]
+    let out=[0.0f32;4]
+    assert twist_rotate(1.5707963f32,r,mut out)==1
+    assert out[0]==0.0 && out[1]==0.0
+    assert std.f32.abs(out[2]+1.0)<1e-6 && std.f32.abs(out[3]+1.0)<1e-6
+    r[2]=1.1f32
+    assert twist_rotate(0.0f32,r,mut out)==-2
+    assert twist_sample(r,mut out)==-1
+}
