@@ -1,0 +1,426 @@
+namespace posefit
+
+// A body made up for these tests: a root, a back of three joints that bend together, an arm with a hinge in the elbow,
+// a neck and a leg. Metres.
+//   0 root   1 2 3 back   4 shoulder   5 elbow   6 hand   7 head   8 hip   9 knee   10 foot
+priv const PARENTS: [i32; 11] = [-1, 0, 1, 2, 3, 4, 5, 3, 0, 8, 9]
+priv const OFFSETS: [f64; 33] = [
+    0.0, 0.0, 0.0,   0.0, 0.1, 0.0,   0.0, 0.15, 0.0,   0.0, 0.15, 0.0,   0.2, 0.1, 0.0,   0.3, 0.0, 0.0,
+    0.26, 0.0, 0.0,   0.0, 0.25, 0.0,   0.1, -0.05, 0.0,   0.0, -0.45, 0.0,   0.0, -0.45, 0.0]
+// First column, share of the turn, hinge, pull to the sample.
+priv fn joints(pull: f64) -> [f64; 66] {
+    [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+      3.0, 1.0, 0.0, 0.0, 0.0, pull,   3.0, 1.0, 0.0, 0.0, 0.0, pull,   3.0, 1.0, 0.0, 0.0, 0.0, pull,
+      6.0, 1.0, 0.0, 0.0, 0.0, pull,   9.0, 1.0, 0.0, 0.0, 1.0, pull,   -1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+     10.0, 1.0, 0.0, 0.0, 0.0, pull,  13.0, 1.0, 0.0, 0.0, 0.0, pull,   16.0, 1.0, 1.0, 0.0, 0.0, pull,
+     -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+}
+priv const N: u64 = 11
+priv const WIDE: u64 = 17
+
+priv struct Body { pose: [f64; 47], world: [f64; 176], sums: [f64; 306], root: [f64; 289], next: [f64; 47] }
+// Every joint turned a little its own way, so no part of the work is at a special angle.
+priv fn Body.new(bend: f64) -> Body {
+    let b = Body {pose:[0.0;47],world:[0.0;176],sums:[0.0;306],root:[0.0;289],next:[0.0;47]}
+    for j in 0..N {
+        let a = j.to_f64()
+        let q = if j == 5 { exp(V {x:0.0,y:0.0,z:bend}) } else if j == 9 { exp(V {x:bend,y:0.0,z:0.0}) } else if j >= 1 && j <= 3 { exp(V {x:0.1*bend,y:0.2*bend,z:-0.15*bend}) } else { exp(V {x:bend*std.f64.sin(a*1.3),y:bend*std.f64.cos(a*2.1),z:bend*std.f64.sin(a*0.7)}) }
+        put_quat(mut b.pose,j,q)
+    }
+    for a in 0u64..3u64 { b.pose[4*N+a] = 0.1*(a.to_f64()+1.0) }
+    b
+}
+priv fn put_quat(mut pose: [f64], j: u64, q: Q) {
+    pose[4*j] = q.v.x
+    pose[4*j+1] = q.v.y
+    pose[4*j+2] = q.v.z
+    pose[4*j+3] = q.w
+}
+// The pose as a sample: pulls of the root come last.
+priv fn sample(pose: [f64], pull: f64) -> [f64; 50] {
+    let out = [0.0f64;50]
+    for i in 0u64..47u64 { out[i] = pose[i] }
+    for i in 47u64..50u64 { out[i] = pull }
+    out
+}
+priv fn Body.fit(mut b: Body, pull: f64, rest: [f64], goals: [f64], solids: [f64], steps: u64) -> i32 {
+    fit(PARENTS,OFFSETS,joints(pull),rest,goals,solids,steps,mut b.pose,mut b.world,mut b.sums,mut b.root,mut b.next)
+}
+priv fn close(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a-b) <= by }
+// The angle between two turns.
+priv fn apart(a: Q, b: Q) -> f64 { a.inv().times(b).log().long() }
+// Three rows that bring a point of a joint to a place.
+priv fn reach(j: f64, at: V, to: V, w: f64) -> [f64; 36] {
+    [1.0,j,at.x,at.y,at.z,w,0.0,0.0,w*to.x,0.0,0.0,0.0,
+     1.0,j,at.x,at.y,at.z,0.0,w,0.0,w*to.y,0.0,0.0,0.0,
+     1.0,j,at.x,at.y,at.z,0.0,0.0,w,w*to.z,0.0,0.0,0.0]
+}
+priv const ZERO: V = V {x:0.0,y:0.0,z:0.0}
+
+test "posefit: with no goals the body goes back to the sample" {
+    let want = Body.new(0.3)
+    let b = Body.new(-0.4)
+    assert b.fit(1.0,sample(want.pose,1.0),[],[],40) == 1
+    for j in 0..N {
+        // Joints that do not bend keep what they had.
+        if joints(1.0)[6*j] >= 0.0 { assert apart(quat(b.pose,4*j),quat(want.pose,4*j)) < 1.0e-6 }
+    }
+    for a in 0u64..3u64 { assert close(b.pose[44+a],want.pose[44+a],1.0e-9) }
+    assert b.sums[0] < 1.0e-9
+}
+
+test "posefit: the elbow of a reaching arm bends as the law of cosines says" {
+    // Nothing but the arm moves: the pull holds the root, the back is held by goals of its own.
+    for i in 1u64..9u64 {
+        let far = 0.1+0.05*i.to_f64()
+        let b = Body.new(0.3)
+        let first = Body.new(0.3)
+        first.stand()
+        let to = place(first.world,3,V {x:0.2,y:0.1,z:0.0}).plus(V {x:0.6,y:-0.48,z:0.64}.scale(far))
+        let goals = first.held()
+        for x in reach(6.0,ZERO,to,1000.0) { goals.push(x) }
+        assert b.fit(1.0e-3,sample(first.pose,1.0e-3),goals,[],60) == 1
+        assert seat(b.world,6).sub(to).long() < 1.0e-5
+        let bend = quat(b.pose,20).log().z
+        let inner = std.f64.acos((0.09+0.0676-far*far)/(2.0*0.3*0.26))
+        assert close(std.f64.abs(bend),std.f64.PI-inner,2.0e-4)
+    }
+}
+
+test "posefit: the slopes of every kind of goal match small steps" {
+    let b = Body.new(0.25)
+    let rest = sample(Body.new(0.2).pose,0.5)
+    let moves = joints(0.7)
+    forward(PARENTS,OFFSETS,b.pose,mut b.world)
+    let (hand,knee,foot) = (seat(b.world,6),seat(b.world,9),seat(b.world,10))
+    // A turned box whose corner is near the foot, a rod by the hand and a box that holds the knee inside.
+    let solids = [foot.x+0.28,foot.y-0.27,foot.z+0.17,0.2,0.2,0.1,0.8,0.6,
+                  hand.x-0.1,hand.y-0.2,hand.z+0.1,hand.x+0.3,hand.y+0.1,hand.z-0.1,0.0,0.0,
+                  knee.x+0.02,knee.y+0.01,knee.z-0.03,0.1,0.2,0.3,0.96,-0.28f64]
+    // A direction that looks almost straight back: a fiftieth of a radian is missing.
+    let at = way(b.world,7,V {x:0.0,y:0.6,z:0.8}).scale(-std.f64.cos(0.02)).plus(way(b.world,7,V {x:1.0,y:0.0,z:0.0}).scale(std.f64.sin(0.02)))
+    let goals: [f64; 120] = [
+        1.0,6.0,0.02,-0.03,0.01,0.6,0.0,0.8,0.3,0.0,0.0,0.0,
+        2.0,7.0,0.0,0.0,0.0,1.0,0.5,0.0,0.0,0.0,0.0,0.0,
+        3.0,4.0,0.6,0.8,0.0,0.0,0.6,0.8,0.5,0.0,0.0,0.0,
+        3.0,7.0,0.0,0.6,0.8,at.x,at.y,at.z,0.9,0.0,0.0,0.0,
+        4.0,5.0,-1.0,0.1,0.9,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
+        5.0,10.0,0.01,0.0,0.02,0.4,0.8,0.0,1.0,0.0,0.0,0.0,
+        6.0,6.0,0.0,0.02,0.0,0.5,0.7,1.0,1.0,0.0,0.0,0.0,
+        5.0,9.0,0.0,0.0,0.0,0.05,0.9,2.0,1.0,0.0,0.0,0.0,
+        7.0,6.0,0.0,0.01,0.0,10.0,0.02,0.0,0.0,2.5,0.4,0.0,
+        9.0,0.0,0.1,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    // The sum: a hand, a head and a foot, ahead of the last row.
+    let all = Vec.new<f64>()
+    for x in goals[0..108] { all.push(x) }
+    for x in [8.0f64,6.0,0.0,0.1,0.0,0.2,0.1,0.0,0.0,0.0,0.0,0.0, 8.0,7.0,0.0,0.1,0.0,0.3,0.0,0.1,0.0,0.0,0.0,0.0, 8.0,10.0,0.0,0.0,0.0,0.1,0.2,0.3,0.0,0.0,0.0,0.0] { all.push(x) }
+    for x in goals[108..120] { all.push(x) }
+    let row = blank()
+    // Every row alone, then all of them, so that a wrong one cannot hide among the others.
+    for g in 0u64..14u64 {
+        let rows = if g < 9 { all[12*g..12*g+12] } else if g < 13 { all[108..156] } else { all[0..156] }
+        let cost = total(PARENTS,moves,rest,rows,solids,b.pose,b.world,WIDE,true,mut row,mut b.sums)
+        let none = Body.new(0.0)
+        assert cost > total(PARENTS,moves,rest,[],solids,b.pose,b.world,WIDE,false,mut row,mut none.sums)+1.0e-3
+        for c in 0..WIDE {
+            let costs = [0.0f64;2]
+            for side in 0u64..2u64 {
+                let x = [0.0f64;64]
+                x[c] = if side == 0 { -1.0e-5 } else { 1.0e-5 }
+                moved(moves,b.pose,x,1.0,mut b.next)
+                forward(PARENTS,OFFSETS,b.next,mut none.world)
+                costs[side] = total(PARENTS,moves,rest,rows,solids,b.next,none.world,WIDE,false,mut row,mut none.sums)
+            }
+            assert close((costs[1]-costs[0])/2.0e-5,2.0*b.sums[WIDE*WIDE+c],2.0e-4)
+        }
+    }
+}
+
+// Where the joints of a pose stand.
+priv fn Body.stand(mut b: Body) { forward(PARENTS,OFFSETS,b.pose,mut b.world) }
+// Goals that leave only the arm, the neck and the leg to bend: the top of the back stays where it stands now.
+priv fn Body.held(b: Body) -> Vec<f64> {
+    let goals = Vec.new<f64>()
+    for x in [2.0f64,3.0,b.world[48],b.world[49],b.world[50],b.world[51],1.0e5,0.0,0.0,0.0,0.0,0.0] { goals.push(x) }
+    for x in reach(3.0,ZERO,seat(b.world,3),1.0e5) { goals.push(x) }
+    goals
+}
+
+test "posefit: a part takes the turn and the direction it is given" {
+    let b = Body.new(0.2)
+    let rest = sample(b.pose,1.0e-3)
+    let turn = exp(V {x:0.3,y:-0.5,z:0.2})
+    let (from,to) = (V {x:0.0,y:-0.6,z:0.8},V {x:0.36,y:0.48,z:-0.8})
+    let goals = [2.0f64,7.0,turn.v.x,turn.v.y,turn.v.z,turn.w,100.0,0.0,0.0,0.0,0.0,0.0,
+                 3.0,10.0,from.x,from.y,from.z,to.x,to.y,to.z,100.0,0.0,0.0,0.0]
+    assert b.fit(1.0e-3,rest,goals,[],60) == 1
+    assert apart(quat(b.world,7*WORLD),turn) < 1.0e-5
+    assert way(b.world,10,from).sub(to).long() < 1.0e-5
+}
+
+test "posefit: a direction that looks straight back, or nearly, still turns round" {
+    // The hinge has one way to turn, the shoulder any.
+    for k in 0u64..6u64 {
+        let first = Body.new(0.2)
+        first.stand()
+        let goals = first.held()
+        let j = if k < 3 { 4u64 } else { 5u64 }
+        let a = if k < 3 { V {x:0.6,y:0.0,z:0.8} } else { V {x:0.8,y:0.6,z:0.0} }
+        let u = way(first.world,j,a)
+        // Exactly behind, then off by a hundredth of a degree and by six degrees.
+        let lean = [0.0f64,1.0e-4,0.1][k%3]
+        let side = way(first.world,j,if k < 3 { V {x:0.0,y:1.0,z:0.0} } else { V {x:-0.6,y:0.8,z:0.0} })
+        let d = u.scale(-1.0).plus(side.scale(lean))
+        d = d.scale(1.0/d.long())
+        for x in [3.0f64,j.to_f64(),a.x,a.y,a.z,d.x,d.y,d.z,50.0,0.0,0.0,0.0] { goals.push(x) }
+        let b = Body.new(0.2)
+        assert b.fit(0.01,sample(first.pose,1000.0),goals,[],60) == 1
+        assert way(b.world,j,a).dot(d) > 0.999
+    }
+}
+
+test "posefit: joints that share a column bend by the same turn" {
+    let b = Body.new(0.0)
+    let rest = sample(b.pose,1.0)
+    b.stand()
+    // The neck goes aside and forward, and nothing but the back can take it there.
+    assert b.fit(1.0e-2,rest,reach(3.0,ZERO,seat(b.world,3).plus(V {x:0.1,y:-0.04,z:0.12}),1000.0),[],60) == 1
+    let one = quat(b.pose,4)
+    assert one.log().long() > 0.1
+    for j in 2u64..4u64 { assert apart(one,quat(b.pose,4*j)) < 1.0e-9 }
+}
+
+test "posefit: a hinge stops at the end of its range" {
+    let b = Body.new(0.3)
+    let rest = sample(b.pose,1000.0)
+    b.stand()
+    // So close to the shoulder that the elbow would have to bend by 2.8.
+    let goals = b.held()
+    for x in reach(6.0,ZERO,seat(b.world,4).plus(V {x:0.1,y:0.0,z:0.0}),30.0) { goals.push(x) }
+    for x in [4.0f64,5.0,-0.2,1.5,1.0e4,0.0,0.0,0.0,0.0,0.0,0.0,0.0] { goals.push(x) }
+    assert b.fit(0.05,rest,goals,[],60) == 1
+    let bend = quat(b.pose,20).log().z
+    assert bend > -0.201 && bend < 1.501
+    let free = Body.new(0.3)
+    assert free.fit(0.05,rest,goals[0..84],[],60) == 1
+    assert std.f64.abs(quat(free.pose,20).log().z) > 2.0
+}
+
+test "posefit: a hand sent into a box and through a rod stays outside by its thickness" {
+    let first = Body.new(0.1)
+    first.stand()
+    let hand = seat(first.world,6)
+    // A box turned by 0.6435 about Y, and a rod across the way of the hand.
+    let (c,n) = (0.8f64,0.6f64)
+    let box = V {x:hand.x-0.05,y:hand.y-0.35,z:hand.z+0.02}
+    let (a,e) = (hand.plus(V {x:-0.1,y:0.15,z:-0.4}),hand.plus(V {x:0.0,y:0.2,z:0.5}))
+    let solids = [box.x,box.y,box.z,0.3,0.2,0.25,c,n, a.x,a.y,a.z,e.x,e.y,e.z,0.0,0.0f64]
+    for to in [V {x:hand.x,y:hand.y-0.25,z:hand.z},V {x:hand.x-0.05,y:hand.y+0.17,z:hand.z+0.05}] {
+        let goals = first.held()
+        for x in reach(6.0,ZERO,to,20.0) { goals.push(x) }
+        for x in [5.0f64,6.0,0.0,0.0,0.0,0.04,2000.0,0.0,1.0,0.0,0.0,0.0, 6.0,6.0,0.0,0.0,0.0,0.05,2000.0,1.0,1.0,0.0,0.0,0.0] { goals.push(x) }
+        let b = Body.new(0.1)
+        assert b.fit(0.02,sample(first.pose,1000.0),goals,solids,80) == 1
+        let p = seat(b.world,6)
+        // The nearest point of the box: clamp in its own axes. Of the rod: many points along it.
+        let d = p.sub(box)
+        let (u,v,w) = (d.x*c-d.z*n,d.y,d.x*n+d.z*c)
+        let near = V {x:u-std.f64.clamp(u,-0.3,0.3),y:v-std.f64.clamp(v,-0.2,0.2),z:w-std.f64.clamp(w,-0.25,0.25)}.long()
+        let rod = 9.0
+        for i in 0u64..=2000u64 { rod = std.num.min(rod,p.sub(a.plus(e.sub(a).scale(i.to_f64()/2000.0))).long()) }
+        assert near > 0.0395 && rod > 0.0495
+        // Against one of them, not merely far from both.
+        assert near < 0.045 || rod < 0.055
+    }
+}
+
+test "posefit: two parts keep their distance" {
+    let b = Body.new(0.0)
+    let rest = sample(b.pose,1000.0)
+    b.stand()
+    let head = seat(b.world,7)
+    let goals = b.held()
+    for x in reach(6.0,ZERO,head,10.0) { goals.push(x) }
+    for x in [7.0f64,6.0,0.0,0.0,0.0,7.0,0.0,0.05,0.0,0.18,1000.0,0.0] { goals.push(x) }
+    let free = Body.new(0.0)
+    assert free.fit(0.05,rest,goals[0..84],[],80) == 1
+    assert b.fit(0.05,rest,goals,[],80) == 1
+    let gap = [0.0f64;2]
+    for k in 0u64..2u64 {
+        let w = if k == 0 { free.world } else { b.world }
+        gap[k] = seat(w,6).sub(place(w,7,V {x:0.0,y:0.05,z:0.0})).long()
+    }
+    assert gap[0] < 0.1 && gap[1] > 0.1795
+}
+
+test "posefit: a part right on a rod, or right on another part, still gets away" {
+    let first = Body.new(0.2)
+    first.stand()
+    let hand = seat(first.world,6)
+    // Rods along every axis and one aslant, all through the hand, then a point of the chest that is where the hand is.
+    for k in 0u64..5u64 {
+        let d = V {x:if k==0 {0.3} else if k==3 {0.2} else {0.0},y:if k==1 {0.3} else if k==3 {0.2} else {0.0},z:if k==2 {0.3} else if k==3 {0.1} else {0.0}}
+        let (a,e) = (hand.sub(d),hand.plus(d))
+        let chest = back(first.world,3,hand.sub(seat(first.world,3)))
+        let goals = first.held()
+        if k < 4 { for x in [6.0f64,6.0,0.0,0.0,0.0,0.05,1000.0,0.0,1.0,0.0,0.0,0.0] { goals.push(x) } } else {
+            for x in [7.0f64,6.0,0.0,0.0,0.0,3.0,chest.x,chest.y,chest.z,0.05,1000.0,0.0] { goals.push(x) }
+        }
+        let b = Body.new(0.2)
+        assert b.fit(0.05,sample(first.pose,1000.0),goals,[a.x,a.y,a.z,e.x,e.y,e.z,0.0,0.0f64],40) == 1
+        let r = seat(b.world,6).sub(if k < 4 { a } else { place(b.world,3,chest) })
+        let gap = if k < 4 { r.sub(d.scale(r.dot(d)/d.dot(d))).long() } else { r.long() }
+        assert gap > 0.0495 && gap < 0.055
+    }
+}
+
+test "posefit: the middle of several parts stays behind a line, and a part may be out of it" {
+    let b = Body.new(0.0)
+    let rest = sample(b.pose,1000.0)
+    b.stand()
+    let goals = Vec.new<f64>()
+    let hand = seat(b.world,6)
+    for x in reach(6.0,ZERO,hand.plus(V {x:0.0,y:0.1,z:0.5}),50.0) { goals.push(x) }
+    for x in reach(10.0,ZERO,seat(b.world,10),1000.0) { goals.push(x) }
+    // A fifth of the weight in the hand, two fifths in the head, two in the root: along Z no further than 0.3.
+    for x in [8.0f64,6.0,0.0,0.0,0.0,0.0,0.0,200.0,0.0,0.0,0.0,0.0, 8.0,7.0,0.0,0.0,0.0,0.0,0.0,400.0,0.0,0.0,0.0,0.0,
+              8.0,0.0,0.0,0.0,0.0,0.0,0.0,400.0,0.0,0.0,0.0,0.0, 9.0,0.0,300.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0] { goals.push(x) }
+    let free = Body.new(0.0)
+    assert free.fit(0.05,rest,goals[0..72],[],80) == 1
+    assert b.fit(0.05,rest,goals,[],80) == 1
+    let middle = [0.0f64;2]
+    for k in 0u64..2u64 {
+        let w = if k == 0 { free.world } else { b.world }
+        middle[k] = 0.2*seat(w,6).z+0.4*seat(w,7).z+0.4*seat(w,0).z
+    }
+    assert middle[0] > 0.35 && middle[1] < 0.3005
+    assert seat(b.world,6).z > 0.6
+}
+
+test "posefit: a goal out of reach does not drag the rest of the body along" {
+    let b = Body.new(0.2)
+    b.stand()
+    let foot = seat(b.world,10)
+    let goals = Vec.new<f64>()
+    // The hand is called three metres further than it can go, the foot has twice its weight.
+    for x in reach(6.0,ZERO,V {x:5.0,y:0.5,z:0.3},100.0) { goals.push(x) }
+    for x in reach(10.0,ZERO,foot,200.0) { goals.push(x) }
+    assert b.fit(0.5,sample(b.pose,5.0),goals,[],80) == 1
+    assert seat(b.world,10).sub(foot).long() < 0.05
+    assert seat(b.world,6).x > 1.5
+}
+
+// The cost stays high for the sake of a goal that no joint can meet, and the other goal still gets its due.
+test "posefit: a goal that cannot be met does not end the search for the rest" {
+    let moves = [-1.0f64,0.0,0.0,0.0,0.0,0.0, 3.0,1.0,0.0,0.0,1.0,0.0]
+    let start = [0.0f64,0.0,0.0,1.0, 0.0,0.0,0.0,1.0, 0.0,0.0,0.0]
+    let rest = [0.0f64,0.0,0.0,1.0, 0.0,0.0,0.0,1.0, 0.0,0.0,0.0, 1.0,1.0,1.0]
+    let goals = [2.0f64,0.0,0.0,0.0,1.0,0.0,10000.0,0.0,0.0,0.0,0.0,0.0, 3.0,1.0,1.0,0.0,0.0,0.0,1.0,0.0,1.0,0.0,0.0,0.0]
+    let pose = start
+    let (world, sums, root, next) = ([0.0f64;32], [0.0f64;20], [0.0f64;16], [0.0f64;11])
+    assert fit([-1, 0],[0.0f64;6],moves,rest,goals,[],60,mut pose,mut world,mut sums,mut root,mut next) == 1
+    assert sums[0] > 1000.0
+    assert apart(quat(pose,4),exp(V {x:0.0,y:0.0,z:std.f64.atan2(1.0,0.0)})) < 1.0e-4
+}
+
+test "posefit: a loose joint does not hold back the others on a long way" {
+    for to in [V {x:-1.1,y:0.9,z:-1.25},V {x:-0.8,y:0.9,z:-1.2},V {x:-0.5,y:0.5,z:-0.8}] {
+        for bend in [-0.1f64,0.2] {
+            let first = Body.new(0.2)
+            first.stand()
+            let goals = Vec.new<f64>()
+            for x in reach(6.0,ZERO,to,100.0) { goals.push(x) }
+            for x in reach(10.0,ZERO,seat(first.world,10),10.0) { goals.push(x) }
+            let b = Body.new(bend)
+            let best = Body.new(bend)
+            assert b.fit(0.5,sample(first.pose,5.0),goals,[],60) == 1 && best.fit(0.5,sample(first.pose,5.0),goals,[],600) == 1
+            assert b.sums[0] < 1.02*best.sums[0]
+        }
+    }
+}
+
+test "posefit: one step a frame keeps up with a hand that goes round" {
+    let b = Body.new(0.3)
+    b.stand()
+    let rest = sample(b.pose,1000.0)
+    let from = seat(b.world,6).plus(V {x:-0.1,y:0.0,z:0.0})
+    let worst = 0.0
+    for frame in 0u64..240u64 {
+        let a = 0.05*frame.to_f64()
+        let to = from.plus(V {x:0.0,y:0.08*std.f64.sin(a),z:0.08*(1.0-std.f64.cos(a))})
+        assert b.fit(0.5,rest,reach(6.0,ZERO,to,1000.0),[],1) == 1
+        if frame > 5 { worst = std.num.max(worst,seat(b.world,6).sub(to).long()) }
+    }
+    assert worst < 5.0e-5
+}
+
+test "posefit: the same input gives the same body to the last bit" {
+    let b = Body.new(0.3)
+    let other = Body.new(0.3)
+    let goals = reach(6.0,ZERO,V {x:0.3,y:0.6,z:0.5},100.0)
+    assert b.fit(0.5,sample(Body.new(0.1).pose,10.0),goals,[],30) == 1 && other.fit(0.5,sample(Body.new(0.1).pose,10.0),goals,[],30) == 1
+    for i in 0u64..47u64 { assert b.pose[i].to_bits() == other.pose[i].to_bits() }
+}
+
+test "posefit: input that is not in order is refused and the pose stays" {
+    let b = Body.new(0.3)
+    let was = b.pose
+    let good = sample(b.pose,1.0)
+    let goals = reach(6.0,ZERO,V {x:0.3,y:0.6,z:0.5},100.0)
+    assert b.fit(1.0,good[0..49],goals,[],9) == -1
+    assert b.fit(1.0,good,goals[0..35],[],9) == -1
+    assert b.fit(1.0,good,goals,[0.0f64;9],9) == -1
+    let moves = joints(1.0)
+    for bad in [2.0f64,62.0,3.5,-2.0] {
+        moves[6] = bad
+        assert fit(PARENTS,OFFSETS,moves,good,goals,[],9,mut b.pose,mut b.world,mut b.sums,mut b.root,mut b.next) == -2
+    }
+    for bad in [1i32,-1,-2] {
+        let parents = PARENTS
+        parents[1] = bad
+        assert fit(parents,OFFSETS,joints(1.0),good,goals,[],9,mut b.pose,mut b.world,mut b.sums,mut b.root,mut b.next) == -3
+    }
+    let odd = good
+    odd[0] = 0.5
+    assert b.fit(1.0,odd,goals,[],9) == -4
+    odd[0] = std.f64.NAN
+    assert b.fit(1.0,odd,goals,[],9) == -4
+    // A goal that asks for a turn or a direction of no length would be met by any pose.
+    for bad in [[2.0f64,0.0,0.0,0.0],[3.0,0.0,0.0,1.0],[3.0,1.0,0.0,0.0]] {
+        let row = [0.0f64;12]
+        row[0] = bad[0]
+        row[1] = 6.0
+        row[2] = bad[1]
+        row[5] = bad[3]
+        row[8] = 1.0
+        assert b.fit(1.0,good,row,[],9) == -4
+    }
+    // A box whose cosine and sine were left zero.
+    assert b.fit(1.0,good,[5.0f64,6.0,0.0,0.0,0.0,0.1,1.0,0.0,1.0,0.0,0.0,0.0],[0.0f64,0.0,0.0,1.0,1.0,1.0,0.0,0.0],9) == -4
+    // An axis twice too long.
+    moves[6] = 3.0
+    moves[5*6+4] = 2.0
+    assert fit(PARENTS,OFFSETS,moves,good,goals,[],9,mut b.pose,mut b.world,mut b.sums,mut b.root,mut b.next) == -4
+    // A kind that does not exist, a joint that does not, a limit of a joint that does not bend and of one that bends
+    // every way, a box outside of the list, a term without its sum.
+    for bad in [[10.0f64,1.0,0.0,0.0],[0.5,1.0,0.0,0.0],[1.0,11.0,0.0,0.0],[7.0,1.0,0.0,-1.0],[4.0,6.0,0.0,0.0],[4.0,4.0,0.0,0.0],[5.0,6.0,0.0,0.0],[8.0,6.0,0.0,1.0]] {
+        let row = [0.0f64;12]
+        row[0] = bad[0]
+        row[1] = bad[1]
+        row[5] = bad[3]
+        assert b.fit(1.0,good,row,[],9) == -5
+    }
+    for i in 0u64..47u64 { assert b.pose[i].to_bits() == was[i].to_bits() }
+}
+
+test "posefit: the example of the README puts the end where it is asked" {
+    let parents = [-1i32, 0, 1]
+    let offsets = [0.0f64,0.0,0.0, 0.3,0.0,0.0, 0.25,0.0,0.0]
+    let moves = [3.0f64,1.0,0.0,0.0,0.0,0.1, 6.0,1.0,0.0,0.0,1.0,0.1, -1.0,0.0,0.0,0.0,0.0,0.0]
+    let pose = [0.0f64,0.0,0.0,1.0, 0.0,0.0,0.1,0.995, 0.0,0.0,0.0,1.0, 0.0,0.0,0.0]
+    let rest = [0.0f64,0.0,0.0,1.0, 0.0,0.0,0.1,0.995, 0.0,0.0,0.0,1.0, 0.0,0.0,0.0, 1000.0,1000.0,1000.0]
+    let goals = [1.0f64,2.0,0.0,0.0,0.0,100.0,0.0,0.0,20.0,0.0,0.0,0.0, 1.0,2.0,0.0,0.0,0.0,0.0,100.0,0.0,30.0,0.0,0.0,0.0]
+    let (world, sums, root, next) = ([0.0f64;48], [0.0f64;56], [0.0f64;49], [0.0f64;15])
+    assert fit(parents, offsets, moves, rest, goals, [], 20, mut pose, mut world, mut sums, mut root, mut next) == 1
+    assert seat(world,2).sub(V {x:0.2,y:0.3,z:0.0}).long() < 1.0e-3
+}
