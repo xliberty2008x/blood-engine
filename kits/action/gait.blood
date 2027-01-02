@@ -1,0 +1,499 @@
+namespace action
+
+// A limb hangs from the trunk, joint zero. `chain.end` is the hock or wrist,
+// `toe` its child, the only joint that stays planted. `girdle` carries the
+// first joint when the spine bends, zero means the trunk itself. `slide` is how
+// far a shoulder or hip may travel, in metres, so the leg never snaps straight.
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Limb {
+    pub chain:Chain
+    pub toe:u64
+    pub girdle:u64=0
+    pub fore:bool=false
+    pub heel:f64=0.5
+    pub fold:f64=0.9
+    pub droop:f64=0.6
+    pub slide:f64=0.0
+}
+
+// One way of moving. Duty is the planted share of a cycle and phase the moment
+// of touchdown, one number per limb. Equal duties may be given once. `blend` is
+// how long the change from the previous move takes, zero means as in Gait.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Move {
+    pub seconds:f64
+    pub speed:f64=0.0
+    pub cycle:f64=1.0
+    pub duty:Vec<f64>=[1.0]
+    pub phase:Vec<f64>=[]
+    pub lift:f64=0.0
+    pub drop:f64=0.0
+    pub bob:f64=0.0
+    pub pitch:f64=0.0
+    pub sway:f64=0.0
+    pub roll:f64=0.0
+    pub bend:f64=0.0
+    pub blend:f64=0.0
+}
+
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Slot { pub joint:u64, pub gain:f64=1.0 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Gait {
+    pub limbs:Vec<Limb>
+    pub moves:Vec<Move>
+    pub blend:f64=0.4
+    pub soften:f64=0.25
+    pub gravity:f64=9.81
+    pub spine:Vec<Slot>=[]
+}
+
+@derive(Copy,std.Json)
+pub struct Step { pub limb:u64, pub lift:f64, pub land:f64, pub from:f64, pub to:f64 }
+
+// Row by row: one value per pose. Channels are side, height, forward, pitch,
+// roll and bend, in this order. Steps are in the order of limbs, then time.
+pub struct Track {
+    pub channels:Vec<Vec<f64>>
+    pub goals:Vec<Vec<articulation.Pose>>
+    pub bases:Vec<Vec<articulation.V>>
+    pub tilt:Vec<Vec<f64>>
+    pub steps:Vec<Step>
+}
+
+@derive(Copy)
+struct Span { lo:f64, hi:f64, at:f64=0.0 }
+
+fn flat(p:articulation.V,axis:u64) -> articulation.V {
+    if axis==0 {articulation.v(0.0,p.y,p.z)} else {if axis==1 {articulation.v(p.x,0.0,p.z)} else {articulation.v(p.x,p.y,0.0)}}
+}
+
+// The root of a limb for this goal. From nine tenths of the full length the root
+// starts to follow the foot, and the bend of the middle joint fades out smoothly.
+pub fn Limb.root(a:Limb,pivots:[articulation.V],base:articulation.V,goal:articulation.V) -> articulation.V fails {Problem} {
+    let c=a.chain
+    let whole=flat(pivots[c.mid].sub(pivots[c.start]),c.axis).len()+flat(pivots[c.end].sub(pivots[c.mid]),c.axis).len()
+    let way=flat(goal.sub(base),c.axis)
+    let far=way.len()
+    let soft=0.9*whole
+    if a.slide==0.0 || far<=soft {return base}
+    let left=0.995*whole-soft
+    let need=far-soft-left*(1.0-std.f64.exp((soft-far)/left))
+    if need>a.slide {
+        let more=std.f64.ceil((need-a.slide)*1000.0)
+        fail error("reach","","the leg is $more mm short even with its slide: shorten the cycle, lower duty or speed, or drop the trunk")
+    }
+    base.add(way.mul(need/far))
+}
+
+// Everything that varies with time, sampled finer than the poses.
+struct Grid {
+    dt:f64
+    first:f64
+    n:u64
+    turns:Vec<f64>
+    path:Vec<f64>
+    duty:Vec<Vec<f64>>
+    phase:Vec<Vec<f64>>
+    cycle:Vec<f64>
+    form:Vec<Vec<f64>>
+}
+fn Grid.time(g:Grid,i:u64) -> f64 { g.first+i.to_f64()*g.dt }
+fn Grid.read(g:Grid,row:[f64],t:f64) -> f64 {
+    let x=std.num.min((g.n-1).to_f64(),std.num.max(0.0,(t-g.first)/g.dt))
+    let i=std.num.min(g.n-2,std.f64.floor(x).to_u64())
+    row[i]+(row[i+1]-row[i])*(x-i.to_f64())
+}
+
+fn wrap(x:f64) -> f64 { x-std.f64.floor(x+0.5) }
+fn share(a:[f64],i:u64) -> f64 { if a.len()==1 {a[0]} else {a[i]} }
+fn forms(m:Move) -> Vec<f64> { [m.speed,m.lift,m.drop,m.bob,m.pitch,m.sway,m.roll,m.bend] }
+
+pub fn Gait.check(g:Gait,bones:[Bone]) fails {Problem} {
+    let n=g.limbs.len()
+    if n==0 || g.moves.len()==0 {fail error("count","gait","supply limbs and moves")}
+    if !(g.blend>0.0 && std.f64.is_finite(g.blend) && g.soften>0.0 && std.f64.is_finite(g.soften) &&
+         g.gravity>0.0 && std.f64.is_finite(g.gravity)) {
+        fail error("range","gait","use positive blend, soften and gravity")
+    }
+    for i in 0u64..n {
+        let a=g.limbs[i]
+        let c=a.chain
+        if c.start>=bones.len() || c.mid>=bones.len() || c.end>=bones.len() || a.toe>=bones.len() || a.girdle>=bones.len() {
+            fail error("joint","limbs[$i]","check joint numbers")
+        }
+        if bones[a.toe].parent!=c.end.to_i32() {fail error("parent","limbs[$i]","make the toe a child of chain.end")}
+        if !std.f64.is_finite(a.heel+a.fold+a.droop) || !(a.slide>=0.0 && std.f64.is_finite(a.slide)) {fail error("number","limbs[$i]","use finite angles and a nonnegative slide")}
+    }
+    for s in g.spine {
+        if s.joint==0 || s.joint>=bones.len() || !std.f64.is_finite(s.gain) {
+            fail error("joint","spine","pick joints other than the trunk and finite gains")
+        }
+    }
+    for i in 0u64..g.moves.len() {
+        let m=g.moves[i]
+        if !(m.seconds>0.0 && std.f64.is_finite(m.seconds) && m.cycle>0.0 && std.f64.is_finite(m.cycle)) {
+            fail error("time","moves[$i]","use positive seconds and cycle")
+        }
+        if (m.duty.len()!=1 && m.duty.len()!=n) || (m.phase.len()!=0 && m.phase.len()!=n) {
+            fail error("count","moves[$i]","give duty once or per limb, phase per limb")
+        }
+        for d in m.duty {
+            if !(d>0.0 && d<=1.0) {fail error("duty","moves[$i]","keep each duty in (0,1]")}
+        }
+        for p in m.phase {if !std.f64.is_finite(p) {fail error("phase","moves[$i]","use finite phases")}}
+        for x in forms(m) {if !std.f64.is_finite(x) {fail error("number","moves[$i]","use finite numbers")}}
+        if !(m.blend>=0.0 && std.f64.is_finite(m.blend)) {fail error("blend","moves[$i]","use a nonnegative blend")}
+        if m.lift<0.0 {fail error("lift","moves[$i]","raise feet, not lower them")}
+        if m.speed!=0.0 {
+            let planted=true
+            for d in m.duty {if d<1.0 {planted=false}}
+            if planted {fail error("speed","moves[$i]","a body on planted feet has no speed, lower duty")}
+        }
+    }
+}
+
+// Phases of consecutive moves, turned to the nearest equivalent. A common
+// shift of all limbs is the same gait, so pick the one that moves them least.
+fn phases(g:Gait) -> Vec<Vec<f64>> {
+    let n=g.limbs.len()
+    let out:Vec<Vec<f64>>=[]
+    for m in g.moves {
+        if out.len()==0 {
+            out.push(if m.phase.len()==0 {Vec.filled(n,0.0)} else {m.phase.clone()})
+            continue
+        }
+        let last=out[out.len()-1].clone()
+        if m.phase.len()==0 {out.push(move last);continue}
+        let best=0u64
+        let least=std.f64.INFINITY
+        for c in 0u64..n {
+            let sum=0.0
+            for i in 0u64..n {sum+=std.f64.abs(wrap(m.phase[i]-last[i]-m.phase[c]+last[c]))}
+            if sum<least-1.0e-9 {
+                least=sum
+                best=c
+            }
+        }
+        let shift=m.phase[best]-last[best]
+        out.push(Vec.from_fn(n,|i|last[i]+wrap(m.phase[i]-last[i]-shift)))
+    }
+    out
+}
+
+fn sample(g:Gait,length:f64,hz:f64) -> Grid fails {Problem} {
+    let cycle=0.0
+    for m in g.moves {cycle=std.num.max(cycle,m.cycle)}
+    let pad=std.f64.ceil(2.5*cycle*hz)
+    let dt=1.0/hz
+    let size=std.f64.ceil(length*hz)+2.0*pad+1.0
+    if !(size<2.0e7) {fail error("size","gait","shorten the clip or the cycles")}
+    let n=size.to_u64()
+    let limbs=g.limbs.len()
+    let turn=phases(g)
+    let out=Grid{dt:dt,first:-pad*dt,n:n,turns:Vec.filled(n,0.0),path:Vec.filled(n,0.0),
+        duty:Vec.from_fn(limbs,|_|Vec.filled(n,0.0)),phase:Vec.from_fn(limbs,|_|Vec.filled(n,0.0)),
+        cycle:Vec.filled(n,0.0),form:Vec.from_fn(8,|_|Vec.filled(n,0.0))}
+    let edge:Vec<f64>=[]
+    let t=0.0
+    for m in g.moves {
+        edge.push(t)
+        t+=m.seconds
+    }
+    let rate=Vec.filled(n,0.0f64)
+    let k=0u64
+    for i in 0u64..n {
+        let now=out.time(i)
+        let w=1.0
+        // Which two moves share this moment, and how much belongs to the later.
+        while k+1<g.moves.len() && now>=edge[k+1]+0.5*near(g,k+1) {k+=1}
+        let next=k
+        if k+1<g.moves.len() {
+            let half=0.5*near(g,k+1)
+            if now>edge[k+1]-half {
+                next=k+1
+                w=1.0-ease(edge[k+1]-half,edge[k+1]+half,now)
+            }
+        }
+        let a=g.moves[k]
+        let b=g.moves[next]
+        rate[i]=w/a.cycle+(1.0-w)/b.cycle
+        out.cycle[i]=1.0/rate[i]
+        let p=forms(a)
+        let q=forms(b)
+        for j in 0u64..8u64 {out.form[j][i]=w*p[j]+(1.0-w)*q[j]}
+        for j in 0u64..limbs {
+            out.duty[j][i]=w*share(a.duty,j)+(1.0-w)*share(b.duty,j)
+            out.phase[j][i]=w*turn[k][j]+(1.0-w)*turn[next][j]
+        }
+    }
+    for i in 1u64..n {
+        out.turns[i]=out.turns[i-1]+0.5*dt*(rate[i-1]+rate[i])
+        out.path[i]=out.path[i-1]+0.5*dt*(out.form[0][i-1]+out.form[0][i])
+    }
+    let zero=out.read(out.turns,0.0)
+    let start=out.read(out.path,0.0)
+    for i in 0u64..n {
+        out.turns[i]-=zero
+        out.path[i]-=start
+    }
+    out
+}
+fn near(g:Gait,k:u64) -> f64 {
+    let own=if g.moves[k].blend>0.0 {g.moves[k].blend} else {g.blend}
+    std.num.min(own,std.num.min(g.moves[k-1].seconds,g.moves[k].seconds))
+}
+
+// Planted intervals of one limb. The foot goes where the average of the two
+// extreme body positions is, which keeps the reach as short as possible.
+fn planted(g:Grid,j:u64) -> Vec<Span> fails {Problem} {
+    let out:Vec<Span>=[]
+    let open=g.first
+    let down=true
+    let last=0.0
+    let whole=0.0
+    for i in 0u64..g.n {
+        let p=g.turns[i]-g.phase[j][i]
+        let turn=std.f64.floor(p+1.0e-9)
+        let over=p-turn-g.duty[j][i]
+        let now=over<0.0 || g.duty[j][i]>=1.0
+        if i==0 {
+            down=now
+        } else {
+            if p<last-1.0e-9 {
+                fail error("blend","limbs[$j]","the change of phase turns the cycle back, lengthen blend")
+            }
+            if now!=down {
+                let at=g.time(i-1)
+                if now && turn>whole {
+                    at+=g.dt*(turn-last)/(p-last)
+                } else {
+                    let before=last-whole-g.duty[j][i-1]
+                    let f=before/(before-over)
+                    if f>=0.0 && f<=1.0 {at+=g.dt*f}
+                }
+                if now {
+                    // A hop shorter than a tenth of a cycle is not a step.
+                    if out.len()>0 && at-out[out.len()-1].hi<0.1*g.cycle[i] {
+                        let old=try {out.pop()?} catch {_=>Span{lo:open,hi:at}}
+                        open=old.lo
+                    } else {open=at}
+                } else {out.push(Span{lo:open,hi:at})}
+                down=now
+            }
+        }
+        last=p
+        whole=turn
+    }
+    if down {out.push(Span{lo:open,hi:g.time(g.n-1)})}
+    if out.len()==0 {fail error("support","limbs[$j]","this limb never touches the ground")}
+    for i in 0u64..out.len() {
+        out[i].at=0.5*(g.read(g.path,out[i].lo)+g.read(g.path,out[i].hi))
+    }
+    out
+}
+
+// Share of weight on a planted foot, rising and falling smoothly.
+fn load(s:Span,t:f64) -> f64 {
+    if t<=s.lo || t>=s.hi {return 0.0}
+    let w=0.5*std.num.min(0.3,s.hi-s.lo)
+    ease(s.lo,s.lo+w,t)*(1.0-ease(s.hi-w,s.hi,t))
+}
+
+fn power(x:f64) -> f64 { x*x*x*x }
+
+struct Foot { at:articulation.V, angle:f64, tilt:f64, load:f64 }
+
+fn foot(g:Grid,a:Limb,spans:[Span],mut k:u64,lifted:f64,t:f64) -> Foot {
+    while k+1<spans.len() && t>=spans[k+1].lo {k+=1}
+    let s=spans[k]
+    let heel=0.0
+    let w=0.45*std.num.min(s.hi-s.lo,g.read(g.cycle,s.hi))
+    if t<=s.hi || k+1==spans.len() {
+        if k+1<spans.len() {heel=a.heel*ease(s.hi-w,s.hi,t)}
+        return Foot{at:articulation.V{z:s.at},angle:heel,tilt:0.0,load:load(s,t)}
+    }
+    let next=spans[k+1]
+    let u=(t-s.hi)/(next.lo-s.hi)
+    let arc=std.f64.sin(std.f64.PI*u)
+    let mid=0.5*(s.hi+next.lo)
+    // In free fall the feet rise with the trunk, otherwise the legs would overstretch.
+    let free=std.num.max(0.0,lifted)*ease(0.0,0.2,u)*(1.0-ease(0.8,1.0,u))
+    let y=g.read(g.form[1],mid)*arc*arc+free
+    // Seen from the trunk the foot swings from behind to ahead. It leaves and meets
+    // the ground at rest, and the fourth powers catch up with the trunk early.
+    let e=ease(0.0,1.0,u)
+    let trail=g.read(g.form[0],s.hi)*u*power(1.0-u)-g.read(g.form[0],next.lo)*(1.0-u)*power(u)
+    let z=g.read(g.path,t)+(s.at-g.read(g.path,s.hi))*(1.0-e)+(next.at-g.read(g.path,next.lo))*e-(next.lo-s.hi)*trail
+    Foot{at:articulation.v(0.0,y,z),
+        angle:a.heel*(1.0-ease(0.0,0.8,u))+a.fold*bump(0.0,0.45,0.95,u),
+        tilt:a.droop*bump(0.0,0.35,0.9,u),load:0.0}
+}
+
+// Height follows from the contacts. With no foot down it is free fall that
+// leaves and lands at the same height. Each landing and take-off is absorbed
+// over `soften` seconds, or over the whole support when that is shorter.
+fn height(g:Gait,d:Grid,limbs:[Vec<Span>]) -> Vec<f64> {
+    let all:Vec<Span>=[]
+    for row in limbs {for s in row {all.push(s)}}
+    all.sort_by {a,b => if a.lo<b.lo {.Less} else {if a.lo>b.lo {.Greater} else {.Equal}}}
+    let held:Vec<Span>=[]
+    for s in all {
+        if held.len()>0 && s.lo<=held[held.len()-1].hi+1.0e-6 {
+            let k=held.len()-1
+            held[k].hi=std.num.max(held[k].hi,s.hi)
+        } else {held.push(s)}
+    }
+    let y=Vec.filled(d.n,0.0f64)
+    let k=0u64
+    for i in 0u64..d.n {
+        let t=d.time(i)
+        while k+1<held.len() && t>=held[k+1].lo {k+=1}
+        let s=held[k]
+        if t>s.hi && k+1<held.len() {
+            y[i]=0.5*g.gravity*(t-s.hi)*(held[k+1].lo-t)
+        } else {
+            let w=std.num.min(s.hi-s.lo,g.soften)
+            if k>0 && t>=s.lo && t<s.lo+w {
+                let u=(t-s.lo)/w
+                y[i]-=0.5*g.gravity*(s.lo-held[k-1].hi)*w*u*(1.0-u)*(1.0-u)
+            }
+            if k+1<held.len() && t>s.hi-w && t<=s.hi {
+                let u=(s.hi-t)/w
+                y[i]-=0.5*g.gravity*(held[k+1].lo-s.hi)*w*u*(1.0-u)*(1.0-u)
+            }
+        }
+    }
+    y
+}
+
+// Two passes of a moving average, so the result has no corners.
+fn smooth(row:[f64],half:u64) -> Vec<f64> {
+    let a=row.to_vec()
+    for _ in 0u64..2u64 {
+        let sum=Vec.filled(a.len()+1,0.0f64)
+        for i in 0u64..a.len() {sum[i+1]=sum[i]+a[i]}
+        let n=a.len()
+        for i in 0u64..n {
+            let lo=if i>half {i-half} else {0u64}
+            let hi=std.num.min(n,i+half+1)
+            a[i]=(sum[hi]-sum[lo])/(hi-lo).to_f64()
+        }
+    }
+    a
+}
+
+pub fn Gait.track(g:Gait,bones:[Bone],c:Clock) -> Track fails {Problem} {
+    c.check()?
+    let _=rest(bones)?
+    g.check(bones)?
+    let n=g.limbs.len()
+    let length=c.time(c.count()-1)
+    let fine=std.num.max(1u64,(480+c.hz()-1)/c.hz())
+    let d=sample(g,length,(fine*c.hz()).to_f64())?
+    let spans:Vec<Vec<Span>>=[]
+    for j in 0u64..n {spans.push(planted(d,j)?)}
+    let rise=height(g,d,spans)
+
+    let front=0.0f64
+    let back=0.0f64
+    let apart=0.0f64
+    for a in g.limbs {
+        let z=bones[a.toe].pivot.z
+        if a.fore {
+            front+=1.0
+            apart+=z
+        } else {back+=1.0}
+    }
+    let paired=front>0.0 && back>0.0
+    let split=0.0f64
+    if paired {
+        apart/=front
+        for a in g.limbs {if !a.fore {split+=bones[a.toe].pivot.z/back}}
+        apart-=split
+    }
+    // Weight on the hind pair lifts the nose, feet drawn together arch the back.
+    let pitch=Vec.filled(d.n,0.0f64)
+    let side=Vec.filled(d.n,0.0f64)
+    let bend=Vec.filled(d.n,0.0f64)
+    let seen=Vec.filled(n,0u64)
+    for i in 0u64..d.n {
+        let t=d.time(i)
+        let reach=0.0
+        for j in 0u64..n {
+            let a=g.limbs[j]
+            let f=foot(d,a,spans[j],mut seen[j],0.0,t)
+            let x=bones[a.toe].pivot.x
+            side[i]+=if x>0.0 {f.load} else {if x<0.0 {-f.load} else {0.0}}
+            if paired {
+                pitch[i]+=if a.fore {f.load/front} else {-f.load/back}
+                reach+=if a.fore {f.at.z/front} else {-f.at.z/back}
+            }
+        }
+        side[i]*=2.0/n.to_f64()
+        if apart>1.0e-6 {bend[i]=reach/apart}
+    }
+    let half=(0.045/d.dt).to_u64()
+    pitch=smooth(pitch,half)
+    side=smooth(side,half)
+    bend=smooth(bend,half)
+
+    let out=Track{channels:Vec.from_fn(6,|_|Vec.filled(c.count(),0.0)),goals:[],bases:[],tilt:[],steps:[]}
+    for i in 0u64..c.count() {
+        let t=c.time(i)
+        let s=d.read(side,t)
+        let beat=d.read(d.turns,t)-d.read(d.phase[0],t)-0.5*d.read(d.duty[0],t)
+        out.channels[0][i]=s*d.read(d.form[5],t)
+        out.channels[1][i]=d.read(rise,t)-d.read(d.form[2],t)+d.read(d.form[3],t)*std.f64.cos(4.0*std.f64.PI*beat)
+        out.channels[2][i]=d.read(d.path,t)
+        out.channels[3][i]=d.read(pitch,t)*d.read(d.form[4],t)
+        out.channels[4][i]=s*d.read(d.form[6],t)
+        out.channels[5][i]=d.read(bend,t)*d.read(d.form[7],t)
+    }
+    for j in 0u64..n {
+        let a=g.limbs[j]
+        let toe=bones[a.toe].pivot
+        let arm=bones[a.chain.end].pivot.sub(toe)
+        // The girdle and every bent joint above it, each with its share of the bend.
+        let above:Vec<Slot>=[]
+        let up=a.girdle
+        while up!=0 {
+            let gain=0.0
+            for s in g.spine {if s.joint==up {gain+=s.gain}}
+            above.push(Slot{joint:up,gain:gain})
+            up=std.num.max(0i32,bones[up].parent).to_u64()
+        }
+        let root=bones[a.chain.start].pivot
+        let goals:Vec<articulation.Pose>=[]
+        let bases:Vec<articulation.V>=[]
+        let tilt:Vec<f64>=[]
+        let k=0u64
+        for i in 0u64..c.count() {
+            let t=c.time(i)
+            let f=foot(d,a,spans[j],mut k,d.read(rise,t),t)
+            let r=articulation.turn(articulation.V{x:1.0},f.angle)
+            goals.push(articulation.Pose{x:toe.add(f.at).add(r.rot(arm)),r:r})
+            tilt.push(f.tilt)
+            let at=root
+            for s in above {
+                let pivot=bones[s.joint].pivot
+                at=pivot.add(articulation.turn(articulation.V{x:1.0},s.gain*out.channels[5][i]).rot(at.sub(pivot)))
+            }
+            bases.push(at.sub(root))
+        }
+        out.goals.push(move goals)
+        out.bases.push(move bases)
+        out.tilt.push(move tilt)
+        for i in 1u64..spans[j].len() {
+            let p=spans[j][i-1]
+            let q=spans[j][i]
+            if q.lo>0.0 && p.hi<length {out.steps.push(Step{limb:j,lift:p.hi,land:q.lo,from:p.at,to:q.at})}
+        }
+    }
+    out
+}

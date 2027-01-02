@@ -1,0 +1,199 @@
+namespace action
+
+fn animal() -> Vec<Bone> {
+    let out=[Bone{name:"trunk",parent:-1,pivot:articulation.V{y:0.5}}]
+    for side in [-0.1f64,0.1] {
+        for z in [0.3f64,-0.3] {
+            let n=out.len().to_i32()
+            out.push(Bone{name:"a$n",parent:0,pivot:articulation.v(side,0.5,z)})
+            out.push(Bone{name:"b$n",parent:n,pivot:articulation.v(side,0.28,z+0.08)})
+            out.push(Bone{name:"c$n",parent:n+1,pivot:articulation.v(side,0.08,z)})
+            out.push(Bone{name:"d$n",parent:n+2,pivot:articulation.v(side,0.02,z+0.03)})
+        }
+    }
+    out
+}
+fn walker(moves:Vec<Move>) -> Gait {
+    Gait{limbs:Vec.from_fn(4,|i|Limb{chain:Chain{start:4*i+1,mid:4*i+2,end:4*i+3},toe:4*i+4,fore:i%2==0}),moves:moves.clone()}
+}
+fn trot(seconds:f64,duty:f64) -> Move {
+    Move{seconds:seconds,speed:1.5,cycle:0.5,duty:[duty],phase:[0.0,0.5,0.5,0.0],lift:0.06}
+}
+// Where the toe ends up, rebuilt from the goal of its parent joint.
+fn toe(bones:[Bone],a:Limb,p:articulation.Pose) -> articulation.V {
+    p.x.add(p.r.rot(bones[a.toe].pivot.sub(bones[a.chain.end].pivot)))
+}
+
+test "a planted toe does not move at all, across a change of gait" {
+    let b=animal()
+    let walk=Move{seconds:1.5,speed:0.8,cycle:0.8,duty:[0.65],phase:[0.25,0.0,0.75,0.5],lift:0.05}
+    let g=walker([walk,trot(1.5,0.42)])
+    let c=Clock{frames:90,fps:30,rate:48000,steps:4}
+    let t=try {g.track(b,c)?} catch {_=>{assert false;return}}
+    let held=0u64
+    let fastest=0.0
+    for j in 0u64..4u64 {
+        let home=b[g.limbs[j].toe].pivot
+        for i in 1u64..c.count() {
+            let p=toe(b,g.limbs[j],t.goals[j][i-1])
+            let q=toe(b,g.limbs[j],t.goals[j][i])
+            let air=false
+            for s in t.steps {if s.limb==j && c.time(i)>s.lift && c.time(i-1)<s.land {air=true}}
+            assert q.y>home.y-1.0e-12 && q.x==home.x
+            if !air {
+                assert q.sub(p).len()<1.0e-12 && std.f64.abs(q.y-home.y)<1.0e-12
+                held+=1
+            }
+            fastest=std.num.max(fastest,q.sub(p).len()*c.hz().to_f64())
+        }
+    }
+    assert held>300 && fastest<6.0
+    // Every step ends ahead of where it began and limbs keep stepping.
+    for s in t.steps {assert s.to>s.from && s.land>s.lift}
+    assert t.steps.len()>=16
+}
+
+test "with no foot on the ground the body is in free fall" {
+    let b=animal()
+    let g=walker([trot(4.0,0.35)])
+    let c=Clock{frames:120,fps:30,rate:48000,steps:16}
+    let t=try {g.track(b,c)?} catch {_=>{assert false;return}}
+    let dt=1.0/c.hz().to_f64()
+    let y=t.channels[1]
+    let free=0u64
+    for i in 1u64..c.count()-1 {
+        // Diagonal pairs land at 0 and 0.25 s and hold 0.175 s each.
+        let u=c.time(i)/0.25
+        let at=(u-std.f64.floor(u))*0.25
+        if at>0.180 && at<0.245 {
+            assert std.f64.abs((y[i+1]-2.0*y[i]+y[i-1])/(dt*dt)+g.gravity)<0.05
+            free+=1
+        }
+    }
+    assert free>200
+    // Apex of a 0.075 s flight.
+    let top=0.0
+    for v in y {top=std.num.max(top,v)}
+    assert std.f64.abs(top-9.81*0.075*0.075/8.0)<1.0e-4
+    assert std.f64.abs(t.channels[2][c.count()-1]-6.0)<1.0e-9
+}
+
+test "stopping plants every foot under the body, starting lifts them again" {
+    let b=animal()
+    let still=Move{seconds:1.5,cycle:0.5}
+    let g=walker([still.clone(),trot(1.5,0.5),still])
+    let c=Clock{frames:135,fps:30,rate:48000,steps:2}
+    let t=try {g.track(b,c)?} catch {_=>{assert false;return}}
+    let last=c.count()-1
+    for j in 0u64..4u64 {
+        let home=b[g.limbs[j].toe].pivot
+        let first=toe(b,g.limbs[j],t.goals[j][0])
+        let p=toe(b,g.limbs[j],t.goals[j][last])
+        assert std.f64.abs(p.z-home.z-t.channels[2][last])<0.19 && std.f64.abs(p.y-home.y)<1.0e-12
+        assert std.f64.abs(first.y-home.y)<1.0e-12 && std.f64.abs(first.z-home.z)<0.2
+    }
+    for s in t.steps {assert s.lift>1.2 && s.land<3.4}
+    assert t.steps.len()>=12 && t.channels[2][last]>2.0
+}
+
+test "a bound rocks the trunk and bends the spine with its girdles" {
+    let b=animal()
+    let run=Move{seconds:2.0,speed:2.5,cycle:0.5,duty:[0.25],phase:[0.5,0.0,0.5,0.0],lift:0.08,pitch:0.2,bend:0.5}
+    let g=walker([run])
+    b.push(Bone{name:"hips",parent:0,pivot:articulation.V{y:0.5,z:-0.1}})
+    g.spine=[Slot{joint:17}]
+    for i in 0u64..4u64 {if !g.limbs[i].fore {g.limbs[i].girdle=17}}
+    let c=Clock{frames:60,fps:30,rate:48000,steps:2}
+    let t=try {g.track(b,c)?} catch {_=>{assert false;return}}
+    let lo=[9.0f64,9.0]
+    let hi=[-9.0f64,-9.0]
+    for i in 0u64..c.count() {
+        for k in 0u64..2u64 {
+            let v=t.channels[if k==0 {3u64} else {5u64}][i]
+            lo[k]=std.num.min(lo[k],v)
+            hi[k]=std.num.max(hi[k],v)
+        }
+        // The hip turns about the girdle, its distance to it never changes.
+        let arm=articulation.V{x:-0.1,z:-0.2}
+        assert t.bases[0][i].len()==0.0 && std.f64.abs(t.bases[1][i].add(arm).len()-arm.len())<1.0e-12
+    }
+    assert lo[0]<-0.02 && hi[0]>0.02 && lo[1]<-0.05 && hi[1]>0.05
+}
+
+test "a shoulder follows its girdle through every bent joint above it" {
+    let b=animal()
+    let run=Move{seconds:2.0,speed:2.5,cycle:0.5,duty:[0.25],phase:[0.5,0.0,0.5,0.0],lift:0.08,bend:0.5}
+    let g=walker([run])
+    b.push(Bone{name:"hips",parent:0,pivot:articulation.V{y:0.5,z:-0.1}})
+    b.push(Bone{name:"chest",parent:17,pivot:articulation.V{y:0.5,z:0.1}})
+    g.spine=[Slot{joint:17},Slot{joint:18,gain:-0.5}]
+    for i in 0u64..4u64 {if g.limbs[i].fore {g.limbs[i].girdle=18}}
+    let c=Clock{frames:60,fps:30,rate:48000,steps:2}
+    let t=try {g.track(b,c)?} catch {_=>{assert false;return}}
+    let most=0.0
+    for i in 0u64..c.count() {
+        // Both turns are about X, so the shoulder is a plane sum of two arms of 0.2 m.
+        let a=t.channels[5][i]
+        let y=-0.2*std.f64.sin(a)-0.2*std.f64.sin(0.5*a)
+        let z=0.2*std.f64.cos(a)+0.2*std.f64.cos(0.5*a)-0.4
+        assert t.bases[0][i].sub(articulation.V{y:y,z:z}).len()<1.0e-12
+        most=std.num.max(most,std.f64.abs(y))
+    }
+    assert most>0.02
+}
+
+test "the same gait written with other phases gives no transition" {
+    let g=walker([trot(1.0,0.5),Move{seconds:1.0,speed:1.5,cycle:0.5,duty:[0.5],phase:[0.3,-0.2,1.8,7.3],lift:0.06}])
+    let p=phases(g)
+    for i in 0u64..4u64 {assert std.f64.abs(p[1][i]-p[0][i])<1.0e-9}
+}
+
+test "bad limbs, moves and blends are named" {
+    let b=animal()
+    let c=Clock{frames:30,fps:30,rate:48000}
+    let ok=walker([trot(1.0,0.5)])
+    let bad:Vec<Gait>=[]
+    let codes=["count","parent","joint","count","duty","speed","time","range","blend"]
+    bad.push(walker([]))
+    for k in 1u64..9u64 {
+        let g=walker([trot(1.0,0.5)])
+        if k==1 {g.limbs[0].toe=5}
+        if k==2 {g.limbs[1].chain.mid=99}
+        if k==3 {g.moves[0].phase=[0.0,0.5]}
+        if k==4 {g.moves[0].duty=[1.5]}
+        if k==5 {g.moves[0].duty=[1.0]}
+        if k==6 {g.moves[0].cycle=0.0}
+        if k==7 {g.blend=0.0}
+        if k==8 {
+            g.moves.push(Move{seconds:1.0,speed:1.0,cycle:0.5,duty:[0.5],phase:[0.45,0.0,0.45,0.0]})
+            g.blend=0.02
+        }
+        bad.push(g)
+    }
+    let good=try {let _=ok.track(b,c)?;true} catch {_=>false}
+    assert good
+    for k in 0u64..bad.len() {
+        let code=try {let _=bad[k].track(b,c)?;""} catch {e=>e.code.clone()}
+        assert code==codes[k]
+    }
+}
+
+test "a root slides only when the leg is nearly straight, smoothly and within its limit" {
+    let p=[articulation.V{},articulation.V{y:-0.2,z:-0.001},articulation.V{y:-0.4}]
+    let a=Limb{chain:Chain{start:0,mid:1,end:2},toe:2,slide:0.05}
+    let whole=0.4
+    let last=0.0
+    try {
+        for i in 0u64..100u64 {
+            let far=0.3+0.0012*i.to_f64()
+            let goal=articulation.v(0.3,-far,0.0)
+            let base=a.root(p,articulation.V{},goal)?
+            let span=far+base.y
+            assert base.x==0.0 && span<whole && span>=last && (far>0.36 || base.y==0.0)
+            if i>0 {assert span-last<0.00121}
+            last=span
+        }
+    } catch {_=>{assert false}}
+    let code=try {let _=a.root(p,articulation.V{},articulation.V{y:-0.5})?;""} catch {e=>e.code.clone()}
+    assert code=="reach"
+}
