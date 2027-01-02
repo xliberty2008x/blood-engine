@@ -1,0 +1,66 @@
+namespace action
+
+// Superpose independent, signed increments. A pulse returns to zero.
+// A ramp holds the final displacement. Times are absolute seconds.
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Change {
+    pub start:f64
+    pub end:f64
+    pub amount:f64
+    pub peak:Option<f64> = .None
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Curve {
+    pub base:f64=0.0
+    pub changes:Vec<Change>=[]
+}
+
+pub fn Curve.check(c:Curve) fails {Problem} {
+    if !std.f64.is_finite(c.base) {fail error("base","curve","use a finite starting value")}
+    for i in 0u64..c.changes.len() {
+        let a=c.changes[i]
+        if !std.f64.is_finite(a.start) || !std.f64.is_finite(a.end-a.start) ||
+           !std.f64.is_finite(a.amount) || !(a.start<a.end) {
+            fail error("interval","changes[$i]","check finite values and increasing times")
+        }
+        if a.peak is .Some(p) && !(p>a.start && p<a.end) {
+            fail error("peak","changes[$i]","place the peak strictly inside the interval")
+        }
+    }
+}
+
+pub fn Curve.value(c:Curve,t:f64) -> f64 { c.add(t,c.base) }
+pub fn Curve.add(c:Curve,t:f64,start:f64) -> f64 {
+    let y=start
+    for a in c.changes {
+        if a.peak is .Some(p) { y+=a.amount*bump(a.start,p,a.end,t) }
+        else { y+=a.amount*ease(a.start,a.end,t) }
+    }
+    y
+}
+
+// A fan can be driven by one value per vertex group at independent phases.
+pub fn span(index:u64,count:u64) -> f64 {
+    if count<2 {0.0} else {2.0*(index.to_f64()/(count-1).to_f64())-1.0}
+}
+
+test "overlapping ramp and pulse are seekable, both signs and singleton fan" {
+    let c=Curve{base:1.0,changes:[Change{start:1.0,end:3.0,amount:2.0},
+        Change{start:0.0,peak:.Some(2.0),end:4.0,amount:-0.5}]}
+    try {c.check()?} catch {_=>{assert false}}
+    assert c.value(4.5)==3.0 && c.value(2.0)==1.5 && c.value(0.0)==1.0 && c.value(1.0)==0.75
+    assert span(0,1)==0.0 && span(0,3)== -1.0 && span(2,3)==1.0
+    c.changes[1].peak=.Some(4.0)
+    let failed=try {c.check()?;false} catch {_=>true}
+    assert failed
+}
+
+test "lag after a speed change and invalid clock" {
+    let data=[0.0f32,0.0,0.0,1.0,2.0,3.0]
+    let y=try {lag(data,1,40,3.0,0.5)?} catch {_=>{assert false;return}}
+    assert y[1]==0.0f32 && y[3]<0.0f32
+    let failed=try {let _=lag(data,1,0,1.0,0.5)?;false} catch {_=>true}
+    assert failed
+}
