@@ -1,0 +1,49 @@
+namespace tipmesh
+
+fn row(a:[f32],i:u64) -> [f64;3] {
+    [a[i].to_f64(),a[i+1].to_f64(),a[i+2].to_f64()]
+}
+
+fn delta(a:[f64;3],b:[f64;3]) -> [f64;3] {
+    [a[0]-b[0],a[1]-b[1],a[2]-b[2]]
+}
+
+fn cross(a:[f64;3],b:[f64;3]) -> [f64;3] {
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+
+fn square(a:[f64;3]) -> f64 { a[0]*a[0]+a[1]*a[1]+a[2]*a[2] }
+
+fn unit(a:[f64;3]) -> [f64;3] {
+    let k=1.0f64/std.f64.sqrt(square(a))
+    [k*a[0],k*a[1],k*a[2]]
+}
+
+// Напрям поперечника один для цілого волокна, у просторі матеріалу.
+// Біля паралельності орієнтира і хорди потрібен запасний орієнтир.
+fn lateral(a:[f64;3],b:[f64;3],frame:[f32],id:u64) -> [f64;3] fails {Problem} {
+    let chord=delta(b,a)
+    if square(chord)==0.0 { fail issue(-4,id,"для активного ланцюга дай різні початок та кінець") }
+    let axis=unit(chord)
+    let base=[0.0f64;3]
+    let found=false
+    for j in 0u64..2 {
+        let g=row(frame,id*7+j*3)
+        if square(g)==0.0 { continue }
+        base=cross(g,chord)
+        let ratio=square(base)/(square(g)*square(chord))
+        // Широкий запас на похибку різниці добутків поблизу sin=1e−8.
+        if ratio<0.99e-16 { continue }
+        if ratio<=1.01e-16 && !transverse(g,a,b) { continue }
+        if ratio<1.0e-8 { base=refined_cross(g,a,b) }
+        found=true
+        break
+    }
+    if !found { fail issue(-4,id,"потрібен орієнтир поперек хорди") }
+    let u=unit(base)
+    let v=unit(cross(u,axis))
+    let angle=frame[id*7+6].to_f64()
+    let c=std.f64.cos(angle)
+    let s=std.f64.sin(angle)
+    [c*u[0]+s*v[0],c*u[1]+s*v[1],c*u[2]+s*v[2]]
+}
