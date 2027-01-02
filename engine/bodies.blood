@@ -685,11 +685,11 @@ fn World.judge_things(w: World, d: SceneDoc, lumps: [Lump], laid: [Option<Settle
 }
 
 /// Has a thing only rolled to where it lies now? Then it was as high on all the way there. Something upside down may
-/// have gone there on any side.
-priv fn World.rolled(w: World, l: Lump, place: contact.Place) -> bool {
+/// have gone there on any side, and a long can rolls on one alone, so they are a degree apart.
+fn World.rolled(w: World, l: Lump, place: contact.Place) -> bool {
     let now = place.unturn(contact.vec(0.0, 1.0, 0.0))
     let (high, aside) = (w.height(l, contact.vec(0.0, 1.0, 0.0)), contact.vec(now.x, 0.0, now.z))
-    let sides: Vec<contact.V> = if aside.long() > 0.1 { [aside.unit()] } else { Vec.from_fn(6, |k| contact.vec(std.f64.cos(k.to_f64() * std.f64.PI / 6.0), 0.0, std.f64.sin(k.to_f64() * std.f64.PI / 6.0))) }
+    let sides: Vec<contact.V> = if aside.long() > 0.1 { [aside.unit()] } else { Vec.from_fn(180, |k| contact.vec(std.f64.cos(k.to_f64() * std.f64.PI / 180.0), 0.0, std.f64.sin(k.to_f64() * std.f64.PI / 180.0))) }
     for side in sides {
         let same = true
         for s in 1u64..9 {
