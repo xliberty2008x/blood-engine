@@ -1,0 +1,177 @@
+namespace compose
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Profile {
+    pub names:Names
+    pub clock:action.Clock
+    pub bones:Vec<action.Bone>
+    pub reuse:Vec<Import>=[]
+    pub layers:Vec<Layer>
+    pub drives:Vec<Drive>=[]
+    pub contacts:Vec<Contact>=[]
+    pub cues:Vec<Cue>=[]
+}
+
+pub struct Product {
+    pub glb:Vec<u8>
+    pub pcm:Vec<i16>
+    pub poses:Vec<Vec<articulation.Pose>>
+}
+
+pub fn build(p:Profile) -> Product fails {action.Problem,articulation.Problem,skinclip.Problem} {
+    build_with(p,[],[])?
+}
+
+// Optional buffers are local inputs, not paths. Asset influence slots must
+// refer to exactly the joint order declared by the profile.
+pub fn build_with(p:Profile,asset:[u8],takes:[Vec<f32>]) -> Product
+    fails {action.Problem,articulation.Problem,skinclip.Problem} {
+    let audio=mix(p.clock,p.cues,takes)?
+    let pcm=action.pcm16(audio)?
+    let poses=animate(p.bones,p.clock,p.drives,p.contacts,audio,takes)?
+    let parts:Vec<skinclip.Surface>=[]
+    for layer in p.layers {
+        let mesh=layer.build(p.bones)?
+        parts.push(mesh.finish(layer.name,layer.roughness,layer.metallic)?)
+    }
+    if asset.len()!=0 || p.reuse.len()!=0 {
+        append(asset,p.bones,p.reuse,mut parts)?
+    }
+    let glb=record(p.names,p.bones,parts,p.clock,poses)?
+    Product{glb:move glb,pcm:move pcm,poses:move poses}
+}
+
+// The scene uses the engine's normal material recipes, bindings, lights,
+// ground, model transform and cameras. Pass these fields unchanged.
+fn field(doc:str,key:str) -> str fails {action.Problem} {
+    let tree=try {std.json.Doc.parse(doc)?} catch {bad=>{
+        fail action.Problem{code:"json",at:bad.path() ?? "",message:bad.format_in(doc)}
+    }}
+    let root=tree.root()
+    if key!="format" && (root.len()!=2 || root.get("profile") is .None || root.get("scene") is .None) {
+        fail action.Problem{code:"fields",at:"root",message:"use exactly profile and scene"}
+    }
+    if root.get(key) is .Some(item) { return std.text.from_utf8_lossy(item.raw_bytes()) }
+    fail action.Problem{code:"field",at:key.clone(),message:"supply this field in the document"}
+}
+
+pub fn profile(doc:str) -> Profile fails {action.Problem} {
+    let raw=field(doc,"profile")?
+    try {std.json.decode<Profile>(raw)?} catch {bad=>{
+        fail action.Problem{code:"profile",at:bad.path() ?? "",message:bad.format_in(raw)}
+    }}
+}
+
+pub fn scene(doc:str) -> str fails {action.Problem} {
+    let raw=field(doc,"scene")?
+    let tag=field(raw,"format")?
+    let version=try {std.json.decode<str>(tag)?} catch {_=>""}
+    if version!="blood.scene/1" {
+        fail action.Problem{code:"format",at:"scene.format",message:"use blood.scene/1"}
+    }
+    raw
+}
+
+@derive(std.Json)
+pub struct ErrorBounds {
+    pub position:f64=0.0
+    pub rotation:f64=0.0
+    pub weight:f64=0.0
+    pub contact:f64=0.0
+    pub max_motion:f64=0.0
+    pub joints:u64
+    pub vertices:u64
+    pub triangles:u64
+    pub poses:u64
+    pub contacts:u64
+}
+
+fn delta(a:f32,b:f64) -> f64 { std.f64.abs(a.to_f64()-b) }
+
+// Recover every pose from the bytes the renderer receives.
+pub fn verify(p:Profile,product:Product) -> ErrorBounds fails {action.Problem,rigglb.Problem} {
+    p.clock.check()?
+    let data=rigglb.read(product.glb,0)?
+    let n=p.bones.len()
+    if product.poses.len()!=p.clock.count() || data.parents.len()!=n || data.clips.len()!=1 || data.clips[0].times.len()!=p.clock.count() {
+        fail action.Problem{code:"count",at:"glb",message:"check skeleton, clip and closing key"}
+    }
+    for row in product.poses {
+        if row.len()!=n {fail action.Problem{code:"count",at:"poses",message:"check the pose width"}}
+    }
+    for a in p.contacts {
+        if a.chain.end>=n {fail action.Problem{code:"joint",at:"contacts",message:"check the contact end"}}
+    }
+    let clip=data.clips[0]
+    let m=ErrorBounds{joints:n,poses:clip.times.len(),vertices:data.vertices.len()/14,
+        triangles:data.indices.len()/3,contacts:p.contacts.len()}
+    for i in 0u64..n {
+        if data.parents[i]!=p.bones[i].parent || data.names[i]!=p.bones[i].name {
+            fail action.Problem{code:"structure",at:"bones[$i]",message:"check bone names and parent order"}
+        }
+    }
+    for i in 0u64..m.vertices {
+        let sum=0.0
+        for k in 0u64..4u64 {sum+=data.vertices[14*i+6+k].to_f64()}
+        m.weight=std.num.max(m.weight,std.f64.abs(sum-1.0))
+    }
+    let world=Vec.filled(12*n,0.0f32)
+    let palette=Vec.filled(12*n,0.0f32)
+    let mesh=Vec.filled(6*m.vertices,0.0f32)
+    let first:Vec<f32>=[]
+    for j in 0u64..m.poses {
+        let t=p.clock.time(j)
+        if t.to_f32()!=clip.times[j] || rig.pose(data.parents,data.bind,clip.keys,j,j,0.0f32,mut world,mut palette)!=1 ||
+           rig.skin(data.vertices,palette,mut mesh)!=1 {
+            fail action.Problem{code:"pose",at:"frame[$j]",message:"check clip clock and skinning buffers"}
+        }
+        if j==0 {first=mesh.clone()}
+        for i in 0u64..m.vertices {
+            for k in 0u64..3u64 {
+                m.max_motion=std.num.max(m.max_motion,delta(mesh[6*i+k],first[6*i+k].to_f64()))
+            }
+        }
+        for i in 0u64..n {
+            let q=product.poses[j][i]
+            let expected=[q.x.x,q.x.y,q.x.z,q.r.x,q.r.y,q.r.z,q.r.w]
+            for k in 0u64..7u64 {
+                let v=delta(clip.keys[10*(j*n+i)+k],expected[k])
+                if k<3 {m.position=std.num.max(m.position,v)} else {m.rotation=std.num.max(m.rotation,v)}
+            }
+        }
+        for a in p.contacts {
+            let (at,_)=action.support(a.origin,a.strides,a.rolls,a.back,a.front,t)?
+            let k=a.chain.end*12
+            let actual=articulation.v(world[k+3].to_f64(),world[k+7].to_f64(),world[k+11].to_f64())
+            m.contact=std.num.max(m.contact,actual.sub(at).len())
+        }
+    }
+    m
+}
+
+test "read a complete document, animate, encode and recover the whole clip" {
+    let raw=r##"{"profile":{"names":{"root":"A","node":"B","mesh":"C","clip":"D"},
+      "clock":{"frames":3,"fps":4,"rate":16000},"bones":[{"name":"a","parent":-1,"pivot":{}}],
+      "layers":[{"name":"red","roughness":0.4,"ovals":[{"skin":{"a":0},
+      "size":{"x":1,"y":1,"z":1},"paint":{"x":1}}]}],
+      "drives":[{"joint":0,"shift":{"z":1},"curve":{"changes":[{"start":0,"end":0.5,"amount":2}]}}]},
+      "scene":{"format":"blood.scene/1"}}"##
+    try {
+        let p=profile(raw)?
+        let out=build(p)?
+        let m=verify(p,out)?
+        assert m.max_motion>1.999 && m.max_motion<2.001 && m.rotation<0.00001
+        assert m.poses==4 && m.vertices==176 && out.pcm.len()==24000
+        assert scene(raw)?==r##"{"format":"blood.scene/1"}"##
+        let changed=raw.replace("\"drives\"","\"drivers\"")
+        let bad=try {let _=profile(changed)?;false} catch {_=>true}
+        assert bad
+        let extra=raw.replace("\"profile\"","\"other\":0,\"profile\"")
+        let unknown=try {let _=profile(extra)?;false} catch {_=>true}
+        assert unknown
+        out.poses[0]=[]
+        let count=try {let _=verify(p,out)?;false} catch {_=>true}
+        assert count
+    } catch {_=>{assert false}}
+}

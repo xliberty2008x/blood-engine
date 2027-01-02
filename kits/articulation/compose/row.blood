@@ -1,0 +1,75 @@
+namespace compose
+
+// An angular interval on an existing oval in this layer. Local coordinates
+// on the oval run along the tangent, down the surface and along its normal.
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Mount {
+    pub oval:u64
+    pub azimuth:f64
+    pub latitude:f64
+    pub step:f64
+    pub rise:f64=0.0
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Row {
+    pub count:u64
+    pub panel:Panel
+    pub spacing:articulation.V=articulation.V{}
+    pub advance:bool=false
+    pub surface:Option<Mount> = .None
+}
+
+fn local(f:articulation.Frame,p:articulation.V) -> articulation.V {
+    f.tangent.mul(p.x).add(f.down.mul(p.y)).add(f.normal.mul(p.z))
+}
+
+fn Row.append(r:Row,ovals:[Oval],bones:[action.Bone],mut m:articulation.Mesh)
+    fails {articulation.Problem} {
+    let a=r.panel
+    if r.count==0 || r.count>65536 || a.skin.a>=bones.len() ||
+       (r.advance && r.count>bones.len()-a.skin.a) {
+        fail articulation.Problem{code:"range",at:"rows",message:"check row count and joint range"}
+    }
+    for i in 0u64..r.count {
+        let t=i.to_f64()
+        let skin=a.skin
+        if r.advance {skin.a+=i}
+        let g=a.guide
+        let delta=g.root.add(r.spacing.mul(t))
+        if r.surface is .Some(b) {
+            if b.oval>=ovals.len() || ovals[b.oval].skin.a>=bones.len() {
+                fail articulation.Problem{code:"oval",at:"rows",message:"choose a mounting surface in this layer"}
+            }
+            let o=ovals[b.oval]
+            let center=bones[o.skin.a].pivot.add(o.offset)
+            let f=articulation.mount(articulation.V{},o.size,b.azimuth+t*b.step,b.latitude+t*b.rise)?
+            g.root=center.add(o.rotation.rot(f.point.add(local(f,delta))))
+            g.normal=o.rotation.rot(local(f,g.normal))
+            g.direction=o.rotation.rot(local(f,g.direction))
+        } else {g.root=bones[skin.a].pivot.add(delta)}
+        m.panel(g,a.shape,a.half,a.paint,skin)?
+    }
+}
+
+test "a row can follow a curved surface or move independently with each joint" {
+    let bones=[action.Bone{name:"base",parent:-1,pivot:articulation.V{}},
+        action.Bone{name:"side",parent:0,pivot:articulation.V{x:5.0}}]
+    let o=Oval{skin:articulation.Bind{a:0},size:articulation.v(1.0,2.0,3.0),paint:articulation.V{}}
+    let panel=Panel{skin:articulation.Bind{a:0},half:1,paint:articulation.V{x:0.5},
+        guide:articulation.Guide{root:articulation.V{},direction:articulation.V{y:1.0},
+              normal:articulation.V{z:1.0},length:0.25},
+        shape:Vec.filled(2,articulation.Section{left:0.1,right:0.1})}
+    let r=Row{count:2,panel,advance:true}
+    let m=articulation.Mesh{}
+    try {
+        r.append([],bones,mut m)?
+        assert m.points.len()==12 && m.points[7].skin.a==1 && m.points[7].p.x==5.0
+        r.surface=.Some(Mount{oval:0,azimuth:0.0,latitude:0.0,step:std.f64.PI*0.5})
+        r.append([o],bones,mut m)?
+        assert m.points[13].p.z==3.0 && m.points[19].p.x==1.0 && m.points[19].skin.a==1
+    } catch {_=>{assert false}}
+    let bad=try {r.append([],bones,mut m)?; false} catch {_=>true}
+    assert bad && m.points.len()==24
+}
