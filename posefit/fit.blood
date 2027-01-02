@@ -19,7 +19,10 @@ priv const PART: u64 = 8
 priv const SUM: u64 = 9
 
 // A goal that cannot be met stops growing like a square from here on, so one of them does not bend the whole body.
+// A turn or a direction counts by its whole length: three numbers on their own would stop the way round halfway.
 priv const SOFT: f64 = 6.0
+// The furthest that a joint turns in one step, radians.
+priv const HOP: f64 = 0.5
 // A joint in world: rotation xyzw, then a row-major 3x4 matrix.
 priv const WORLD: u64 = 16
 
@@ -27,20 +30,20 @@ priv const WORLD: u64 = 16
 priv struct V { x: f64, y: f64, z: f64 }
 @derive(Copy)
 priv struct Q { v: V, w: f64 }
-priv fn V.plus(a: V, b: V) -> V { V {x:a.x+b.x,y:a.y+b.y,z:a.z+b.z} }
-priv fn V.sub(a: V, b: V) -> V { V {x:a.x-b.x,y:a.y-b.y,z:a.z-b.z} }
-priv fn V.scale(a: V, k: f64) -> V { V {x:a.x*k,y:a.y*k,z:a.z*k} }
-priv fn V.dot(a: V, b: V) -> f64 { a.x*b.x+a.y*b.y+a.z*b.z }
-priv fn V.cross(a: V, b: V) -> V { V {x:a.y*b.z-a.z*b.y,y:a.z*b.x-a.x*b.z,z:a.x*b.y-a.y*b.x} }
-priv fn V.long(a: V) -> f64 { std.f64.sqrt(a.dot(a)) }
-priv fn Q.inv(a: Q) -> Q { Q {v:a.v.scale(-1.0),w:a.w} }
-priv fn Q.times(a: Q, b: Q) -> Q { Q {v:a.v.scale(b.w).plus(b.v.scale(a.w)).plus(a.v.cross(b.v)),w:a.w*b.w-a.v.dot(b.v)} }
-priv fn Q.unit(a: Q) -> Q {
+fn V.plus(a: V, b: V) -> V { V {x:a.x+b.x,y:a.y+b.y,z:a.z+b.z} }
+fn V.sub(a: V, b: V) -> V { V {x:a.x-b.x,y:a.y-b.y,z:a.z-b.z} }
+fn V.scale(a: V, k: f64) -> V { V {x:a.x*k,y:a.y*k,z:a.z*k} }
+fn V.dot(a: V, b: V) -> f64 { a.x*b.x+a.y*b.y+a.z*b.z }
+fn V.cross(a: V, b: V) -> V { V {x:a.y*b.z-a.z*b.y,y:a.z*b.x-a.x*b.z,z:a.x*b.y-a.y*b.x} }
+fn V.long(a: V) -> f64 { std.f64.sqrt(a.dot(a)) }
+fn Q.inv(a: Q) -> Q { Q {v:a.v.scale(-1.0),w:a.w} }
+fn Q.times(a: Q, b: Q) -> Q { Q {v:a.v.scale(b.w).plus(b.v.scale(a.w)).plus(a.v.cross(b.v)),w:a.w*b.w-a.v.dot(b.v)} }
+fn Q.unit(a: Q) -> Q {
     let k = 1.0/std.f64.sqrt(a.v.dot(a.v)+a.w*a.w)
     Q {v:a.v.scale(k),w:a.w*k}
 }
 // Rotation vector of a turn, the short way round.
-priv fn Q.log(a: Q) -> V {
+fn Q.log(a: Q) -> V {
     let b = if a.w < 0.0 { Q {v:a.v.scale(-1.0),w:-a.w} } else { a }
     let s = b.v.long()
     if s < 1.0e-9 { return b.v.scale(2.0) }
@@ -164,13 +167,15 @@ priv fn lever(parents: [i32], moves: [f64], world: [f64], j: u64, p: V, n: V, mu
         i = parents[k].to_i64()
     }
 }
-// Cost of one residual. Its slopes go into the normal equations: the matrix, then the right side.
-priv fn put(r: f64, cols: u64, slopes: bool, mut row: Row, mut sums: [f64]) -> f64 {
-    let soft = std.f64.sqrt(1.0+(r/SOFT)*(r/SOFT))
+// How many times a goal pulls weaker than a square would, for the length of its residual.
+priv fn slack(long2: f64) -> f64 { std.f64.sqrt(1.0+long2/(SOFT*SOFT)) }
+priv fn price(slack: f64) -> f64 { 2.0*SOFT*SOFT*(slack-1.0) }
+// Slopes of one residual go into the normal equations: the matrix, then the right side.
+priv fn put(r: f64, slack: f64, cols: u64, slopes: bool, mut row: Row, mut sums: [f64]) {
     if slopes {
         for a in 0u64..row.n {
             let i = row.ids[a]
-            let v = row.on[i]/soft
+            let v = row.on[i]/slack
             sums[cols*cols+i] += v*r
             for b in 0u64..row.n {
                 let j = row.ids[b]
@@ -179,7 +184,12 @@ priv fn put(r: f64, cols: u64, slopes: bool, mut row: Row, mut sums: [f64]) -> f
         }
     }
     row.clear()
-    2.0*SOFT*SOFT*(soft-1.0)
+}
+// A goal of one number: its cost.
+priv fn one(r: f64, cols: u64, slopes: bool, mut row: Row, mut sums: [f64]) -> f64 {
+    let s = slack(r*r)
+    put(r,s,cols,slopes,mut row,mut sums)
+    price(s)
 }
 
 // All residuals for the joints in world: their cost and, when asked, the normal equations.
@@ -192,7 +202,7 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
     for a in 0u64..3u64 {
         let w = rest[4*n+3+a]
         row.add(a,w)
-        cost += put(w*(pose[4*n+a]-rest[4*n+a]),cols,slopes,mut row,mut sums)
+        cost += one(w*(pose[4*n+a]-rest[4*n+a]),cols,slopes,mut row,mut sums)
     }
     for j in 0u64..n {
         let k = j*MOVE
@@ -204,22 +214,24 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
         let axis = vec(moves,k+2)
         if axis.dot(axis) > 0.0 {
             row.add(c,s)
-            cost += put(w*e.dot(axis),cols,slopes,mut row,mut sums)
+            cost += one(w*e.dot(axis),cols,slopes,mut row,mut sums)
         } else {
             // A small turn d after e adds d + e x d / 2.
             let h = e.scale(0.5*s)
+            let k = slack(w*w*e.dot(e))
             row.add(c,s)
             row.add(c+1,-h.z)
             row.add(c+2,h.y)
-            cost += put(w*e.x,cols,slopes,mut row,mut sums)
+            put(w*e.x,k,cols,slopes,mut row,mut sums)
             row.add(c,h.z)
             row.add(c+1,s)
             row.add(c+2,-h.x)
-            cost += put(w*e.y,cols,slopes,mut row,mut sums)
+            put(w*e.y,k,cols,slopes,mut row,mut sums)
             row.add(c,-h.y)
             row.add(c+1,h.x)
             row.add(c+2,s)
-            cost += put(w*e.z,cols,slopes,mut row,mut sums)
+            put(w*e.z,k,cols,slopes,mut row,mut sums)
+            cost += price(k)
         }
     }
     let sum = 0.0
@@ -231,26 +243,30 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
             let p = place(world,j,vec(goals,k+2))
             let d = vec(goals,k+5)
             if slopes { lever(parents,moves,world,j,p,d,mut row) }
-            cost += put(d.dot(p)-goals[k+8],cols,slopes,mut row,mut sums)
+            cost += one(d.dot(p)-goals[k+8],cols,slopes,mut row,mut sums)
         } else if kind == TURN {
             let w = goals[k+6]
             let e = quat(world,j*WORLD).times(quat(goals,k+2).inv()).log()
             let r = [e.x,e.y,e.z]
+            let s = slack(w*w*e.dot(e))
             for a in 0u64..3u64 {
                 if slopes { spin(parents,moves,world,j,V {x:if a==0 {w} else {0.0},y:if a==1 {w} else {0.0},z:if a==2 {w} else {0.0}},mut row) }
-                cost += put(w*r[a],cols,slopes,mut row,mut sums)
+                put(w*r[a],s,cols,slopes,mut row,mut sums)
             }
+            cost += price(s)
         } else if kind == ALONG {
             let u = way(world,j,vec(goals,k+2))
             let d = vec(goals,k+5)
             let w = goals[k+8]
             let c = u.sub(d)
             let r = [c.x,c.y,c.z]
+            let s = slack(w*w*c.dot(c))
             for a in 0u64..3u64 {
                 let e = V {x:if a==0 {w} else {0.0},y:if a==1 {w} else {0.0},z:if a==2 {w} else {0.0}}
                 if slopes { spin(parents,moves,world,j,u.cross(e),mut row) }
-                cost += put(w*r[a],cols,slopes,mut row,mut sums)
+                put(w*r[a],s,cols,slopes,mut row,mut sums)
             }
+            cost += price(s)
         } else if kind == LIMIT {
             let m = j*MOVE
             let q = quat(pose,4*j)
@@ -259,7 +275,7 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
             let over = if angle > goals[k+3] { angle-goals[k+3] } else if angle < goals[k+2] { angle-goals[k+2] } else { 0.0 }
             if over != 0.0 {
                 row.add(moves[m].to_u64(),w*moves[m+1])
-                cost += put(w*over,cols,slopes,mut row,mut sums)
+                cost += one(w*over,cols,slopes,mut row,mut sums)
             }
         } else if kind == BOX || kind == LINE {
             let p = place(world,j,vec(goals,k+2))
@@ -272,7 +288,7 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
             let w = goals[k+6]
             if near.far < goals[k+5] {
                 if slopes { lever(parents,moves,world,j,p,near.way.scale(-w),mut row) }
-                cost += put(w*(goals[k+5]-near.far),cols,slopes,mut row,mut sums)
+                cost += one(w*(goals[k+5]-near.far),cols,slopes,mut row,mut sums)
             }
         } else if kind == PART {
             // One term of a sum of points, such as the centre of weight against a foot.
@@ -287,7 +303,7 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
                     let of = goals[part+1].to_u64()
                     lever(parents,moves,world,of,place(world,of,vec(goals,part+2)),vec(goals,part+5),mut row)
                 }
-                cost += put(r,cols,slopes,mut row,mut sums)
+                cost += one(r,cols,slopes,mut row,mut sums)
             }
             sum = 0.0
         } else {
@@ -303,7 +319,7 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
                     lever(parents,moves,world,j,p,way_out.scale(-1.0),mut row)
                     lever(parents,moves,world,other,q,way_out,mut row)
                 }
-                cost += put(w*(goals[k+9]-far),cols,slopes,mut row,mut sums)
+                cost += one(w*(goals[k+9]-far),cols,slopes,mut row,mut sums)
             }
         }
     }
@@ -420,18 +436,25 @@ pub fn fit(parents: [i32], offsets: [f64], moves: [f64], rest: [f64], goals: [f6
     let done = 0u64
     for i in 0..steps {
         let better = false
+        let grow = 6.0
         for t in 0u64..8u64 {
             if step(sums,cols,damp,mut root,mut x) {
+                // No joint turns further than HOP at once. First each stops there on its own, so that a loose one
+                // does not hold back the rest. When that is no way down, the whole step gets shorter.
                 let long = 0.0
-                for c in 3..cols { long = std.num.max(long,std.f64.abs(x[c])) }
-                moved(moves,pose,x,if long > 0.5 { 0.5/long } else { 1.0 },mut next)
+                for c in 3..cols {
+                    long = std.num.max(long,std.f64.abs(x[c]))
+                    if t == 0 { x[c] = std.f64.clamp(x[c],-HOP,HOP) }
+                }
+                moved(moves,pose,x,if t > 0 && long > HOP { HOP/long } else { 1.0 },mut next)
                 forward(parents,offsets,next,mut world)
                 if total(parents,moves,rest,goals,solids,next,world,cols,false,mut row,mut sums) < cost {
                     better = true
                     break
                 }
             }
-            damp *= 6.0
+            damp *= grow
+            grow *= 2.0
         }
         if !better { break }
         for k in 0u64..4*n+3 { pose[k] = next[k] }
