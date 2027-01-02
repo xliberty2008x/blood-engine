@@ -1,0 +1,68 @@
+namespace pattern
+
+// Explicit rest coordinates keep mixed primitives in their original order.
+// Bind numbers and optional secondary weights are resolved by compose.record.
+@derive(std.Json)
+@std.Json(tag:"kind",rename_all:"snake_case",deny_unknown_fields)
+pub enum Op {
+    Oval {center:articulation.V,size:articulation.V,rotation:articulation.Q=articulation.Q{},
+        paint:articulation.V,skin:articulation.Bind,sides:u64,steps:u64,
+        contrast:f64=0.0,gradient:articulation.V=articulation.V{y:1.0}}
+    Pipe {value:compose.Pipe}
+    Ribbon {a:articulation.V,b:articulation.V,c:articulation.V,normal:articulation.V,
+        width:f64,paint:articulation.V,skin:articulation.Bind,taper:f64}
+    Grid {value:Patch}
+    Blade {value:lamina.Blade}
+    Row {value:Series}
+    End {}
+}
+
+pub struct Draw {pub lines:Vec<str>=[]}
+pub fn Draw.push(mut d:Draw,v:Op) {d.lines.push(std.json.encode(v))}
+pub fn Draw.oval(mut d:Draw,center:articulation.V,size:articulation.V,rotation:articulation.Q,
+                 paint:articulation.V,skin:articulation.Bind,sides:u64,steps:u64,
+                 contrast:f64=0.0,gradient:articulation.V=articulation.V{y:1.0}) {
+    d.push(.Oval{center,size,rotation,paint,skin,sides,steps,contrast,gradient})
+}
+pub fn Draw.pipe(mut d:Draw,path:[articulation.Knot],across:articulation.V,sides:u64,caps:bool) {
+    let value=compose.Pipe{path:Vec.from_fn(path.len(),|i|path[i]),across,sides,caps}
+    d.push(.Pipe{value})
+}
+pub fn Draw.ribbon(mut d:Draw,a:articulation.V,b:articulation.V,c:articulation.V,normal:articulation.V,
+                   width:f64,paint:articulation.V,skin:articulation.Bind,taper:f64) {
+    d.push(.Ribbon{a,b,c,normal,width,paint,skin,taper})
+}
+pub fn Draw.grid(mut d:Draw,move value:Patch) { d.push(.Grid{value:move value}) }
+pub fn Draw.blade(mut d:Draw,move value:lamina.Blade) { d.push(.Blade{value:move value}) }
+pub fn Draw.row(mut d:Draw,move value:Series) { d.push(.Row{value:move value}) }
+pub fn Draw.end(mut d:Draw) {d.push(.End{})}
+pub fn Draw.text(d:Draw) -> str {std.text.join(d.lines,"\n")}
+
+pub struct Group {
+    pub face:articulation.Mesh=articulation.Mesh{}
+    pub stem:articulation.Mesh=articulation.Mesh{}
+    pub edge:articulation.Mesh=articulation.Mesh{}
+}
+
+// Return true only on an explicit end marker. The caller can inspect the
+// individual meshes here, or use build() for an entire rest GLB.
+pub fn Group.apply(mut g:Group,op:Op,p:compose.Profile) -> bool fails {articulation.Problem} {
+    match op {
+        .Oval{center,size,rotation,paint,skin,sides,steps,contrast,gradient}=>
+            g.face.oval(center,size,rotation,paint,skin,sides,steps,contrast,gradient)
+        .Pipe{value}=>g.face.pipe(value.path,value.across,value.sides,value.caps)
+        .Ribbon{a,b,c,normal,width,paint,skin,taper}=>{
+            if !(width>0.0 && taper>0.0 && b.sub(a).cross(normal).len()>1.0e-16 &&
+                   c.sub(b).len()>1.0e-16) {
+                fail problem("ribbon","supply positive widths and distinct controls with a transverse normal")
+            }
+            g.face.ribbon(a,b,c,normal,width,paint,skin,taper)
+        }
+        .Grid{value}=>value.append(mut g.face)?
+        .Blade{value}=>value.add(mut g.face,mut g.stem,mut g.edge)?
+        .Row{value}=>value.add(p,mut g)?
+        .End{}=>return true
+    }
+    if g.face.fault!="" { fail problem(g.face.fault,"check sizes, axes and colours") }
+    false
+}

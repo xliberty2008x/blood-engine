@@ -1,0 +1,87 @@
+namespace footing
+
+priv fn stroke() -> travel.Stroke {
+    travel.Stroke{down:0.5,up:0.5,speed:0.5}
+}
+
+priv fn row(x:f32,gap:f64,held:u32) -> Pin {
+    Pin{xyz:[x,0.0,0.0],radius:1.0,gap,held}
+}
+
+test "дві опори на половині радіуса, дві деталі та канали після нормалі" {
+    let s=stroke()
+    let p=plan([42u64],600,[row(0.0,-0.01,1),row(0.5,-0.01,1)],[s,s],0.0,0.0)?
+    assert p.len()==1 && p[0].goals.len()==2
+    for a in p[0].weights { assert std.f64.abs(a-0.16/19.0)<1.0e-9 }
+    let a=[0.0f32,0.0,0.0,0.0,1.0,0.0,7.0]
+    let b=[0.5f32,0.0,0.0,0.0,1.0,0.0]
+    deform(p[0],[0.0f32,2.0,0.0],0.1,7,mut a)?
+    deform(p[0],[0.0f32,1.0,0.0],0.1,6,mut b)?
+    assert a[6]==7.0 && a[1]==0.01f32 && b[1]==a[1]
+    assert a[3]<0.0 && b[3]>0.0 && a[4]>0.99 && b[4]>0.99
+}
+
+test "узгодження міток до змішування опор" {
+    let a=[row(0.0,0.0,0),row(4.0,0.125,1), row(0.5,-0.1875,1),row(4.5,0.0625,1),
+           row(1.0,0.0,0),row(5.0,0.125,1)]
+    let p=plan([100u64,101,104],8,a,[stroke(),stroke()],0.0,0.0)?
+    assert p.len()==3
+    assert p[0].weights[0]==0.125 && p[0].weights[1]== -0.125
+    assert p[1].weights[0]==0.1875 && p[1].weights[1]== -0.0625
+    assert p[2].weights[0]==0.0 && p[2].weights[1]== -0.125
+    assert p[1].sites[0]==0.5 && p[2].sites[5]==5.0
+}
+
+test "від трикутників до повторного виміру на переміщеній сітці" {
+    let ground=[0.0f32,0.0,0.0, 2.0,0.0,0.0, 0.0,0.0,2.0]
+    let top=[0.25f32,-0.125,0.25, 1.0,0.25,0.25, 0.25,0.25,1.0]
+    let face=[0u32,1,2]
+    let up=[0.0f32,1.0,0.0]
+    let hit=clearance.measure(top,face,ground,face,up)?
+    let .Some(first)=hit else { assert false; return }
+    let p=plan([0u64],1,[pin(first,0.5,true)],[stroke()],0.0,0.0)?
+    let data=[0.0f32;18]
+    for i in 0u64..3 {
+        for k in 0u64..3 { data[i*6+k]=top[i*3+k] }
+        data[6*i+4]=1.0
+    }
+    deform(p[0],up,0.1,6,mut data)?
+    for i in 0u64..3 { for k in 0u64..3 { top[3*i+k]=data[i*6+k] } }
+    let next=clearance.measure(top,face,ground,face,up)?
+    let .Some(last)=next else { assert false; return }
+    assert first.distance== -0.125 && last.distance==0.0
+}
+
+test "згладжування і межа коефіцієнта не переписують бажаний хід" {
+    let p=plan([5u64],2,[row(0.0,-0.25,1)],[stroke()],1.0,0.0625)?
+    assert p[0].goals[0]==0.25 && p[0].sites[4]==0.25 && p[0].weights[0]==0.0625
+}
+
+test "несумісна остання опора не залишає частини плану" {
+    let t=[7u64,8]
+    let pos=[0.0f32,0.0,0.0,1.0, 2.0,0.0,0.0,1.0, 0.0,0.0,0.0,1.0, 2.0,0.0,0.0,1.0]
+    let mask=[1u32;4]
+    let ranges=[0.5f64,0.5,0.5, 0.5,0.5,0.5]
+    let goals=[37.0f64;4]
+    let w=[42.0f64;4]
+    let g=[0.0f64;4]
+    g[3]= -0.25
+    assert ffi_plan(t,8,pos,g,mask,ranges,0.0,0.0,mut goals,mut w)== -15
+    g[3]= -1.0
+    assert ffi_plan(t,8,pos,g,mask,ranges,0.0,0.0,mut goals,mut w)== -14
+    g[3]=0.0
+    pos[12]=0.0
+    assert ffi_plan(t,8,pos,g,mask,ranges,0.0,0.0,mut goals,mut w)== -21
+    pos[15]=0.0
+    assert ffi_plan(t,8,pos,g,mask,ranges,0.0,0.0,mut goals,mut w)== -2
+    for j in 0u64..4 { assert w[j]==42.0 && goals[j]==37.0 }
+}
+
+test "прямокутна таблиця та порожні дані" {
+    let x=[3.0f64;1]
+    let y=[4.0f64;1]
+    let z=[0.0f64,1.0,1.0]
+    assert ffi_plan([],1,[],[],[],z,0.0,0.0,mut x,mut y)== -1
+    assert ffi_plan([0u64],1,[1.0f32],[],[],z,0.0,0.0,mut x,mut y)== -1
+    assert x[0]==3.0 && y[0]==4.0
+}

@@ -1,0 +1,84 @@
+namespace footing
+
+@derive(Show)
+pub struct Problem { pub code:i32, pub row:u64, pub message:str }
+
+@derive(Copy)
+pub struct Pin { pub xyz:[f32;3], pub radius:f32, pub gap:f64, pub held:u32 }
+
+pub struct Field { pub sites:Vec<f32>, pub weights:Vec<f64>, pub goals:Vec<f64> }
+
+fn error(code:i32,row:u64,message:str) -> Problem {
+    Problem {code,row,message:message.clone()}
+}
+
+/// Центр переносимо з верхньої сітки. Відстань лишається в точності виміру.
+pub fn pin(hit:clearance.Gap,radius:f32,held:bool) -> Pin {
+    let q=hit.upper
+    Pin { xyz:[q[0].to_f32(),q[1].to_f32(),q[2].to_f32()],radius,
+          gap:hit.distance,held:if held { 1u32 } else { 0u32 } }
+}
+
+fn shape(n:u64,m:u64) -> bool {
+    // Робоча матриця спільного поля не більша за 512·513 чисел.
+    m>0 && m<=512 && n>0 && n<=4294967295u64/m
+}
+
+/// Мітки в часі, на кожній мітці однаковий порядок опор.
+/// Спочатку узгоджуємо хід кожної опори в часі. Потім спільно
+/// визначаємо поле для всіх опор на кожній окремій мітці.
+pub fn plan(ticks:[u64],hz:u64,rows:[Pin],stroke:[travel.Stroke],
+            smooth:f32,limit:f32) -> Vec<Field> fails {Problem} {
+    let n=ticks.len()
+    let m=stroke.len()
+    if !shape(n,m) || n*m!=rows.len() {
+        fail error(-1,0,"потрібна прямокутна таблиця на 1…512 опор")
+    }
+    if !std.f32.is_finite(smooth) || !std.f32.is_finite(limit) || smooth<0.0 || limit<0.0 {
+        fail error(-2,0,"перевір згладжування та межу коефіцієнтів")
+    }
+    for i in 0u64..rows.len() {
+        let r=rows[i]
+        if !std.f32.is_finite(r.radius) || r.radius<=0.0 {
+            fail error(-2,i,"потрібен додатний радіус опори")
+        }
+        for x in r.xyz {
+            if !std.f32.is_finite(x) { fail error(-2,i,"потрібна скінченна точка опори") }
+        }
+    }
+    let goals=Vec.filled(n*m,0.0f64)
+    let gaps=Vec.filled(n,0.0f64)
+    let mask=Vec.filled(n,0u32)
+    for j in 0u64..m {
+        for i in 0u64..n {
+            gaps[i]=rows[m*i+j].gap
+            mask[i]=rows[m*i+j].held
+        }
+        let col=try { travel.solve(ticks,hz,gaps,mask,stroke[j])? }
+            catch { e => fail error(e.code-10,m*e.at+j,e.message) }
+        for i in 0u64..n { goals[m*i+j]=col[i] }
+    }
+    let work=Vec.filled(m*(m+1),0.0f64)
+    let result=Vec.with_capacity(n)
+    for i in 0u64..n {
+        let sites=Vec.with_capacity(5*m)
+        let wanted=Vec.with_capacity(m)
+        for j in i*m..(i+1)*m {
+            for x in rows[j].xyz { sites.push(x) }
+            sites.push(rows[j].radius)
+            sites.push(goals[j].to_f32())
+            wanted.push(goals[j])
+        }
+        try { conform.fit(sites,smooth,limit,mut work)? }
+            catch { e => fail error(-21,i*m,e.message) }
+        let weights=Vec.with_capacity(m)
+        for j in 0u64..m { weights.push(work[j]) }
+        result.push(Field{sites,weights,goals:wanted})
+    }
+    result
+}
+
+/// Одне поле можна повторно прикласти до різних сіток у тій самій системі.
+pub fn deform(field:Field,axis:[f32],min_det:f32,stride:u64,mut data:[f32]) fails {conform.Problem} {
+    conform.apply(field.sites,field.weights,axis,min_det,stride,mut data)?
+}

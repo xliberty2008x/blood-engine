@@ -1,0 +1,116 @@
+namespace lamina
+
+fn fixture() -> Blade {
+    let g=articulation.Guide{root:articulation.V{x:1.0},direction:articulation.V{y:2.0},
+        normal:articulation.V{z:1.0},length:3.0}
+    let cut=articulation.Section{left:0.25,right:0.75}
+    Blade{guide:g,shape:[cut,cut,cut,cut],skin:articulation.Bind{a:3,b:1,w:0.2},
+        half:2,paint:[articulation.V{x:0.5}]}
+}
+fn rejection(b:Blade) -> str {
+    let sheet=articulation.Mesh{}
+    let stem=articulation.Mesh{}
+    let edge=articulation.Mesh{}
+    try { b.add(mut sheet,mut stem,mut edge)?; "" } catch {e=>e.at.clone()}
+}
+
+test "asymmetric patch preserves endpoints, UV corners, bindings and append offsets" {
+    let b=fixture()
+    let m=articulation.Mesh{}
+    let r=articulation.Mesh{}
+    let f=articulation.Mesh{}
+    for i in 0u64..2u64 {
+        try { b.add(mut m,mut r,mut f)? } catch {_=>{assert false;return}}
+        let k=20*i
+        assert m.points[k].p.x==0.75 && m.points[k].u==0.0 && m.points[k].t==0.0
+        let q=m.points[k+19]
+        assert q.p.x==1.75 && q.p.y==3.0 && q.u==1.0 && q.t==1.0
+        assert q.skin.a==3 && q.skin.b==1 && q.skin.w==0.2 && q.c.x==0.5
+        for j in (i*72)..((i+1)*72) {
+            assert m.indices[j].to_u64()>=k && m.indices[j].to_u64()<k+20
+        }
+    }
+    assert m.points.len()==40 && m.indices.len()==144
+    assert r.points.len()==0 && f.points.len()==0
+}
+test "paint per row and per vertex, normalized tilt and row-major order" {
+    let b=fixture()
+    let m=articulation.Mesh{}
+    let r=articulation.Mesh{}
+    let f=articulation.Mesh{}
+    b.paint=Vec.filled(4,articulation.V{})
+    b.paint[2].y=0.875
+    try { b.add(mut m,mut r,mut f)? } catch {_=>{assert false;return}}
+    for i in 0u64..20u64 {
+        assert m.points[i].c.y==(if i/5==2 {0.875} else {0.0})
+    }
+    b.paint=Vec.filled(20,articulation.V{})
+    b.paint[11].z=0.25
+    b.tilt=Vec.filled(20,0.0)
+    b.tilt[11]=0.75
+    b.flatten=1.0
+    try { b.add(mut m,mut r,mut f)? } catch {_=>{assert false;return}}
+    let q=m.points[31]
+    assert q.c.z==0.25 && m.points[32].c.z==0.0
+    assert std.f64.abs(q.n.x-0.6)<1.0e-12 && std.f64.abs(q.n.z-0.8)<1.0e-12
+}
+test "partial rib is an independent capped tube using the offset axis" {
+    let b=fixture()
+    let q=Rib{radius:0.0625,offset:0.125,color:articulation.V{z:0.9}}
+    b.rib=[q,q,q]
+    b.sides=8
+    let m=articulation.Mesh{}
+    let r=articulation.Mesh{}
+    let f=articulation.Mesh{}
+    try { b.add(mut m,mut r,mut f)? } catch {_=>{assert false;return}}
+    assert r.points.len()==24 && r.indices.len()==48
+    assert r.points[0].p.z==0.125 && r.points[16].p.y==2.0
+    assert r.points[8].p.x==1.0625 && r.points[8].c.z==0.9 && r.points[8].skin.a==3
+}
+test "filaments on both sides interpolate and extrapolate, including final row" {
+    let b=fixture()
+    let q=Filament{t:0.5,right:false,width:0.01,middle:0.5,start:0.5,start_height:0.1,
+        mid_height:0.2,beyond:0.25,along:0.125,color:articulation.V{y:0.4}}
+    b.fibers.push(q)
+    q.right=true
+    q.t=1.0
+    b.fibers.push(q)
+    let m=articulation.Mesh{}
+    let r=articulation.Mesh{}
+    let f=articulation.Mesh{}
+    try { b.add(mut m,mut r,mut f)? } catch {_=>{assert false;return}}
+    assert f.points.len()==10 && f.indices.len()==18
+    assert f.points[0].p.x==0.9375 && f.points[0].p.z==0.1
+    assert f.points[2].p.x==0.8125 && f.points[2].p.z==0.2
+    assert f.points[4].p.x==0.71875 && f.points[4].p.y==1.625
+    assert f.points[9].p.x==1.84375 && f.points[9].p.y==3.125
+    assert f.points[9].c.y==0.4 && f.points[9].skin.w==0.2
+}
+test "JSON preserves shape and optional data" {
+    let b=fixture()
+    b.fibers.push(Filament{t:0.75,right:true,width:0.00625,color:articulation.V{y:1.0}})
+    let text=std.json.encode(b)
+    let got=try {std.json.decode<Blade>(text)?} catch {_=>{assert false;return}}
+    assert std.json.encode(got)==text && rejection(got)==""
+}
+test "invalid fields are reported at the affected layer" {
+    let b=fixture()
+    b.paint.push(articulation.V{})
+    assert rejection(b)=="paint"
+    b=fixture()
+    b.tilt=[1.0]
+    assert rejection(b)=="normal"
+    b=fixture()
+    let q=Rib{radius:0.125,color:articulation.V{}}
+    b.rib=[q,q]
+    assert rejection(b)=="rib"
+    b.rib.push(q)
+    b.rib[1].radius=0.0
+    assert rejection(b)=="rib"
+    b=fixture()
+    b.fibers.push(Filament{t:1.1,right:false,width:0.01,color:articulation.V{}})
+    assert rejection(b)=="fibers"
+    b.fibers[0].t=0.0
+    b.half=1
+    assert rejection(b)=="fibers"
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "tether"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["tether_move"] }
+    deps: [ Dep { name: "warp" } ]
+}

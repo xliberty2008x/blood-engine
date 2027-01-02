@@ -1,0 +1,128 @@
+namespace rebind
+
+fn specimen(length:f64) -> (compose.Profile,Vec<u8>) {
+    let c=action.Clock{frames:1,fps:1,rate:8}
+    let base=action.Bone{name:"Base",parent:-1,pivot:articulation.V{}}
+    let tip=action.Bone{name:"Tip",parent:0,pivot:articulation.V{x:length}}
+    let p=compose.Profile{names:compose.Names{root:"Stand",node:"Plane",mesh:"Patch",clip:"Rest"},
+        clock:c,bones:[base,tip],layers:[],reuse:[compose.Import{surface:0,name:"Paint",roughness:0.5}]}
+    let l=length.to_f32()
+    let m=skinclip.Surface{name:"Paint",roughness:0.5,indices:[0,1,2],
+        colors:[1.0,0.0,0.25,0.75,0.5,0.0,0.0,0.0,1.0],uvs:[0.0,0.0,1.0,0.0,0.0,1.0],vertices:[
+        0.0,0.0,0.0, 0.0,0.0,1.0, 1.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0,
+        l,0.0,0.0, 0.0,0.0,1.0, 0.25,0.75,0.0,0.0, 0.0,1.0,0.0,0.0,
+        0.0,l,0.0, 0.0,0.0,1.0, 1.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0]}
+    let bytes=try {
+        let rest=action.rest(p.bones)?
+        compose.record(p.names,p.bones,[m],c,[rest.clone(),rest])?
+    } catch {_=>{assert false;return (p,[])}}
+    (p,bytes)
+}
+
+test "a new rest pivot splits the displacement, carries the normal and permits a new motion" {
+    for len in [0.375f64,3.0] {
+        let (p,data)=specimen(len)
+        try {
+            let original=rigglb.read(data,0)?
+            let same=transfer(p,data,[])?
+            assert same==data
+            p.bones[1].pivot.z=len*4.0/3.0
+            let rejected=try {let _=compose.build_with(p,data,[])?;false} catch {_=>true}
+            assert rejected
+            let bytes=transfer(p,data,[])?
+            let result=rigglb.read(bytes,0)?
+            assert result.indices==original.indices && result.uvs==original.uvs && result.colors==original.colors
+            let normal=articulation.v(-0.707106781,0.0,0.707106781)
+            for i in 0u64..3u64 {
+                assert point(result.vertices,14*i+3).sub(normal).len()<0.00001
+                for j in 6u64..14u64 {assert result.vertices[14*i+j]==original.vertices[14*i+j]}
+            }
+            assert point(result.vertices,14).sub(articulation.v(len,0.0,len)).len()<0.0001
+            p.drives.push(compose.Drive{joint:0,shift:articulation.V{y:1.0},samples:[0.0,0.25]})
+            let animated=compose.build_with(p,bytes,[])?
+            let m=rigglb.read(animated.glb,0)?
+            let world=[0.0f32;24]
+            let palette=[0.0f32;24]
+            let mesh=[0.0f32;18]
+            assert rig.pose(m.parents,m.bind,m.clips[0].keys,0,1,0.5f32,mut world,mut palette)==1
+            assert rig.skin(m.vertices,palette,mut mesh)==1
+            assert point(mesh,6).sub(articulation.v(len,0.125,len)).len()<0.0001
+        } catch {_=>{assert false}}
+    }
+}
+
+test "a scale on one anchor leaves the other contribution unchanged" {
+    let (p,data)=specimen(2.0)
+    try {
+        let scale=Scale{joint:0,xyz:articulation.v(3.0,0.875,1.0)}
+        let bytes=transfer(p,data,[scale])?
+        let model=rigglb.read(bytes,0)?
+        assert model.vertices[14]==3.0f32 && model.vertices[29]==1.75f32
+    } catch {_=>{assert false}}
+}
+
+test "a collapsed triangle and an opposite orientation must be diagnosed" {
+    for x in [-1.0f64,-5.0] {
+        let (p,data)=specimen(3.0)
+        p.bones[1].pivot.x=x
+        let code=try {let _=transfer(p,data,[])?;""}
+            catch {action.Problem{code,..}=>code.clone(), _=>""}
+        if x== -1.0 {assert code=="collapse"} else {assert code=="flip"}
+    }
+}
+
+test "incompatible hierarchy, missing surface, repeated scale and zero axis fail" {
+    let (p,data)=specimen(1.0)
+    let zero=Scale{joint:1,xyz:articulation.V{}}
+    let ok=Scale{joint:1,xyz:articulation.v(1.0,2.0,1.0)}
+    let invalid=try {let _=transfer(p,data,[zero])?;false} catch {_=>true}
+    let duplicate=try {let _=transfer(p,data,[ok.clone(),ok])?;false} catch {_=>true}
+    assert invalid && duplicate
+    p.bones[1].name="Other"
+    let layout=try {let _=transfer(p,data,[])?;false} catch {_=>true}
+    p.bones[1].name="Tip"
+    p.bones[1].parent=1
+    let parent=try {let _=transfer(p,data,[])?;false} catch {_=>true}
+    p.bones[1].parent=0
+    p.reuse=[]
+    let missing=try {let _=transfer(p,data,[])?;false} catch {_=>true}
+    assert layout && parent && missing
+}
+test "source slots survive reordered selectors and a second animated input" {
+    let (p,_)=specimen(1.0)
+    let a=compose.Oval{skin:articulation.Bind{a:0},paint:articulation.V{x:1.0},size:articulation.v(0.2,0.4,0.2)}
+    let b=a.clone()
+    b.skin.a=1
+    b.paint=articulation.V{z:1.0}
+    p.layers=[compose.Layer{name:"A",roughness:0.3,ovals:[a]},
+              compose.Layer{name:"B",roughness:0.6,ovals:[b]}]
+    p.reuse=[]
+    p.drives=[compose.Drive{joint:1,shift:articulation.V{z:1.0},samples:[0.0,4.0]}]
+    try {
+        let source=compose.build(p)?
+        p.layers=[]
+        p.drives=[]
+        p.bones[1].pivot.y=1.0
+        p.reuse=[compose.Import{surface:1,name:"B",roughness:0.3},compose.Import{surface:0,name:"A",roughness:0.7}]
+        let data=transfer(p,source.glb,[])?
+        let moved=rigglb.read(data,0)?
+        let idx=moved.surfaces[1].vertex*14
+        assert moved.surfaces[0].material=="A" && moved.surfaces[1].material=="B"
+        assert moved.vertices[idx+1]==0.6f32 && moved.vertices[idx+2]==0.0f32
+        assert moved.clips[0].keys[12]==0.0f32 && moved.clips[0].keys[32]==0.0f32
+        let assembled=compose.build_with(p,data,[])?
+        let out=rigglb.read(assembled.glb,0)?
+        assert out.surfaces[0].material=="B" && out.colors[2]==1.0f32
+        p.reuse[0].surface=0
+        let duplicate=try {let _=transfer(p,source.glb,[])?;false} catch {_=>true}
+        assert duplicate
+    } catch {_=>{assert false}}
+}
+
+test "a malformed input and an unrepresentable scale cannot silently become a new skin" {
+    let (p,data)=specimen(1.0)
+    let missing=try {let _=transfer(p,[1,2,3],[])?;false} catch {_=>true}
+    let huge=Scale{joint:0,xyz:articulation.v(1e80,1.0,1.0)}
+    let invalid=try {let _=transfer(p,data,[huge])?;false} catch {_=>true}
+    assert missing && invalid
+}

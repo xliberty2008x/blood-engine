@@ -1,0 +1,6 @@
+Package {
+    name: "presslab"
+    entry: "presslab.main"
+    caps: [.Fs, .Env, .Stdio]
+    deps: [Dep { name: "press" }]
+}

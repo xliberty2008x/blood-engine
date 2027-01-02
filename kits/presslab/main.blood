@@ -1,0 +1,66 @@
+namespace presslab
+
+// Звук без заголовка: f32, молодший байт перший.
+fn little(samples: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in samples { out.push_u32_le(x.to_bits()) }
+    out
+}
+
+test "відліки пишуться молодшим байтом уперед" {
+    assert little([0.25f32,0.125])==[0u8,0,128,62,0,0,0,62]
+}
+
+fn sample(args: [str]) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, press.Problem } {
+    let profile = std.json.decode<press.Profile>(std.sys.Fs.read_text(args[0])?)?
+    let (setup,start) = press.prepare(profile)?
+    let state = if args.len()==2 { std.json.decode<press.State>(std.sys.Fs.read_text(args[1])?)? } else { start }
+    if state.next >= profile.pts.len() {
+        fail press.Problem { code:"end", at:"next", message:"вибери стан до останнього кадру" }
+    }
+    let split = profile.pts.len()/2
+    let all: Vec<press.Sample> = []
+    let blocks: Vec<u8> = []
+    let first = setup.edges[state.next]
+    let _ = press.block_length(first,setup.edges[profile.pts.len()])?
+    for i in state.next..profile.pts.len() {
+        let (after,frame) = press.step(profile,setup,state)?
+        if i==split { std.sys.write_text("resume.json",std.json.encode(state))? }
+        std.sys.Fs.write("frame_$i.glb",frame.glb)?
+        std.sys.write_text("time_$i.csv","${profile.pts[i]}/${profile.hz}")?
+        std.sys.write_text("sample_$i.json",std.json.encode(frame.data))?
+        all.push(frame.data.clone())
+        let block = press.impulses([frame.data],setup.edges[i],setup.edges[i+1])?
+        let bytes = little(block)
+        std.sys.Fs.write("block_$i.f32le",bytes)?
+        blocks.append_copy(bytes)
+        state = after
+    }
+    let complete = press.impulses(all,first,setup.edges[profile.pts.len()])?
+    let check = little(complete)
+    if check.len()!=blocks.len() {
+        fail press.Problem { code:"length", at:"pcm", message:"звір довжини блоків" }
+    }
+    for i in 0u64..check.len() {
+        if check[i]!=blocks[i] { fail press.Problem { code:"seam",at:"pcm[$i]",message:"звір межу події" } }
+    }
+    std.sys.Fs.write("control.f32le",blocks)?
+    std.sys.write_text("end.json",std.json.encode(state))?
+    std.sys.write_text("trace.json",std.json.encode(all))?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let args = std.os.args()
+        if args.len()!=1 && args.len()!=2 {
+            std.sys.Stdio.eprintln("presslab PROFILE.json [RESUME.json]")
+            return 2
+        }
+        try { sample(args)? }
+        catch {
+            press.Problem { code, at, message } => { std.sys.Stdio.eprintln("$code $at — $message"); return 1 }
+            _ => { std.sys.Stdio.eprintln("перевір доступ і формат JSON"); return 1 }
+        }
+        0
+    }
+}

@@ -1,0 +1,98 @@
+namespace press
+
+fn distance(mesh: collide.Mesh, q: core.V3) -> f64 fails { Problem } {
+    let h = try { mesh.nearest([q.x,q.y,q.z])? }
+    catch { e => fail problem(e.code,e.at,e.message) }
+    h.distance
+}
+
+// Капсула радіуса r уздовж відрізка. При кроці h кулі радіуса
+// sqrt(r²+h²/4) накривають навіть кола посередині між пробами.
+// Від’ємний знак під поверхнею визначає окремий промінь, бо nearest беззнаковий.
+fn gap(mesh: collide.Mesh, top: f32, a: core.V3, b: core.V3, r: f32) -> f32 fails { Problem } {
+    let vertical = std.num.min(a.y-surface(mesh,top,a)?,b.y-surface(mesh,top,b)?)-r
+    if vertical < 0.0 { return vertical }
+    let d = b.sub(a)
+    let length2 = d.dot(d).to_f64()
+    if !std.f64.is_finite(length2) || length2<=0.0 { fail problem("scale","fiber","перевір довжину ланки") }
+    let radius = r.to_f64()
+    let tolerance = std.num.max(0.000001f64,0.00005*std.f64.sqrt(length2))
+    let best = std.num.min(distance(mesh,a)?,distance(mesh,b)?)
+    let n = 1u64
+    let extra = length2*0.25
+    while true {
+        let bound = std.f64.sqrt(radius*radius+extra)
+        if best<radius || best>=bound || bound-radius<=tolerance {
+            return (best-bound).to_f32()
+        }
+        for i in 0u64..n {
+            let q = a.add(d.scale((i.to_f32()+0.5)/n.to_f32()))
+            best = std.num.min(best,distance(mesh,q)?)
+        }
+        n *= 2
+        extra *= 0.25
+    }
+    fail problem("distance","fiber","перевір масштаб")
+}
+
+// Нульова пара позначає вільний корінь. Пам’ятаємо напрямок у площині XZ
+// від першого дотику до відриву. Вертикальний перший дотик має бік +X.
+fn azimuth(x:f32,z:f32,d:core.V3) -> core.V3 fails { Problem } {
+    let a=x.to_f64()
+    let b=z.to_f64()
+    if a==0.0 && b==0.0 {
+        a=d.x.to_f64()
+        b=d.z.to_f64()
+        let r=std.f64.sqrt(a*a+b*b)
+        if r==0.0 { return core.v3(1.0,0.0,0.0) }
+        return core.v3((a/r).to_f32(),0.0,(b/r).to_f32())
+    }
+    if !std.f64.is_finite(a) || !std.f64.is_finite(b) || std.f64.abs(a*a+b*b-1.0)>0.000001 {
+        fail problem("state","sides","для кожного кореня потрібен нуль або одиничний бік згину")
+    }
+    core.v3(x,0.0,z)
+}
+
+// Повертаємо в обраний бік тільки притиснуті ланки. Ланка, яка
+// не дійшла до площини, лишається паралельною до напрямку кріплення.
+priv fn along(link:core.V3,side:core.V3) -> core.V3 {
+    let x=link.x.to_f64()
+    let z=link.z.to_f64()
+    let span=std.f64.sqrt(x*x+z*z).to_f32()
+    core.v3(span*side.x,link.y,span*side.z)
+}
+
+// Під час підбору перевіряємо обидві ланки з урахуванням товщини.
+fn bend(board: collide.Mesh, top: f32, root: core.V3, direction: core.V3, side: core.V3, len: f32, radius: f32) -> (core.V3,core.V3,f32,bool) fails { Problem } {
+    let links = [direction.x,direction.y,direction.z,len, direction.x,direction.y,direction.z,len]
+    let knots = [0.0f32;9]
+    let low = 0.0f32
+    let high = len*2.0
+    let points = [root;2]
+    let error = 0.0f32
+    let dx=direction.x.to_f64()
+    let dy=direction.y.to_f64()
+    let dz=direction.z.to_f64()
+    let drop= -dy/std.f64.sqrt(dx*dx+dz*dz+dy*dy)*len.to_f64()
+    let found = false
+    for i in 0u64..19u64 {
+        let clearance = if i==0 { high } else if i==1 { low } else { (low+high)*0.5 }
+        if groom.strand(clearance,links,mut knots)!=1 { fail problem("strand","fiber","перевір напрямок і довжину ланок") }
+        let first=xyz(knots,3)
+        let second=xyz(knots,6).sub(first)
+        let a=root.add(if drop>clearance.to_f64() { along(first,side) } else { first })
+        let b=if 2.0*drop>clearance.to_f64() { a.add(along(second,side)) }
+              else { root.add(xyz(knots,6)) }
+        let lower = std.num.min(gap(board,top,root,a,radius)?,gap(board,top,a,b,radius)?)
+        if lower>=0.0 {
+            points[0] = a
+            points[1] = b
+            error = lower
+            low = clearance
+            found = true
+            if i==0 { break }
+        } else { high = clearance }
+    }
+    if !found { fail problem("depth","track","підніми основу над шаром") }
+    (points[0],points[1],error,low<2.0*len)
+}

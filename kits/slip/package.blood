@@ -1,0 +1,9 @@
+Package {
+    name: "slip"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["slip_step"] }
+    deps: [
+        Dep { name: "clearance" }
+        Dep { name: "meshframe" }
+    ]
+}

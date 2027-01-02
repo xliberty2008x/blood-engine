@@ -1,0 +1,94 @@
+namespace clearance
+
+@derive(Show)
+pub struct Problem { pub code:i32, pub at:u64, pub message:str }
+
+fn issue(code:i32,at:u64,message:str) -> Problem {
+    Problem {code,at,message:message.clone()}
+}
+
+@derive(Copy)
+struct Basis { i:u64, j:u64, k:u64, s:f64, u:f64, v:f64, height:f64 }
+
+fn basis(axis:[f32]) -> Basis fails {Problem} {
+    if axis.len()!=3 { fail issue(-1,0,"вкажи три компоненти напрямку") }
+    let k=0u64
+    let sq=0.0f64
+    for d in 0u64..3 {
+        if !std.f32.is_finite(axis[d]) { fail issue(-4,d,"вкажи скінченний напрямок") }
+        if std.f32.abs(axis[d])>std.f32.abs(axis[k]) { k=d }
+        sq+=axis[d].to_f64()*axis[d].to_f64()
+    }
+    if sq==0.0 { fail issue(-4,0,"напрямок має бути ненульовим") }
+    let i=(k+1)%3
+    let j=(k+2)%3
+    let s=axis[k].to_f64()
+    Basis{i,j,k,s,u:axis[i].to_f64(),v:axis[j].to_f64(),height:std.f64.sqrt(sq)/s}
+}
+
+fn validate(vertices:[f32],indices:[u32]) fails {Problem} {
+    if vertices.len()%3!=0 || indices.len()%3!=0 || indices.len()==0 {
+        fail issue(-1,0,"потрібні трійки координат і хоча б одна грань")
+    }
+    for k in 0u64..vertices.len() {
+        if !std.f32.is_finite(vertices[k]) { fail issue(-2,k,"заміни нескінченні координати та NaN") }
+    }
+    for i in 0u64..indices.len() {
+        if indices[i].to_u64()>=vertices.len()/3 {
+            fail issue(-3,i,"індекси від нуля до останньої наявної вершини")
+        }
+    }
+}
+
+@derive(Copy)
+struct P { x:f64, y:f64, h:f64 }
+
+// Дві координати сталі вздовж спільної прямої. Для віднімання
+// висот використовуємо найбільшу за модулем компоненту напрямку.
+fn project(v:[f32],b:Basis) -> Vec<P> {
+    let out=Vec.with_capacity<P>(v.len()/3)
+    for i in 0u64..v.len()/3 {
+        let h=v[3*i+b.k].to_f64()
+        let ax=v[3*i+b.i].to_f64()*b.s
+        let ay=v[3*i+b.j].to_f64()*b.s
+        let x=ax-h*b.u
+        let y=ay-h*b.v
+        out.push(P{x,y,h})
+    }
+    out
+}
+
+@derive(Copy)
+struct Box2 { x0:f64, x1:f64, y0:f64, y1:f64 }
+
+fn box_of(v:[P],idx:[u32],first:u64,end:u64) -> Box2 {
+    let p=v[idx[first].to_u64()]
+    let b=Box2{x0:p.x,x1:p.x,y0:p.y,y1:p.y}
+    for i in first+1..end {
+        let q=v[idx[i].to_u64()]
+        b.x0=std.num.min(b.x0,q.x)
+        b.x1=std.num.max(b.x1,q.x)
+        b.y0=std.num.min(b.y0,q.y)
+        b.y1=std.num.max(b.y1,q.y)
+    }
+    b
+}
+
+fn overlap(a:Box2,b:Box2) -> bool {
+    a.x0<=b.x1 && a.x1>=b.x0 && a.y0<=b.y1 && a.y1>=b.y0
+}
+
+fn triangle(v:[P],idx:[u32],face:u64) -> [P;3] {
+    [v[idx[3*face].to_u64()],v[idx[3*face+1].to_u64()],v[idx[3*face+2].to_u64()]]
+}
+
+fn interpolate(v:[f32],idx:[u32],face:u64,w:[f64;3]) -> [f64;3] {
+    let a=3*idx[3*face].to_u64()
+    let b=3*idx[3*face+1].to_u64()
+    let c=3*idx[3*face+2].to_u64()
+    let out=[0.0f64;3]
+    for i in 0u64..3 {
+        out[i]=mix([v[a+i].to_f64(),v[b+i].to_f64(),v[c+i].to_f64()],w)
+    }
+    out
+}

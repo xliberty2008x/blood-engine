@@ -1,0 +1,110 @@
+{
+  "format": "blood.scene/1",
+  "name": "press_wide",
+  "source": {
+    "glb": "frame.glb"
+  },
+  "materials": [
+    {
+      "id": "marine",
+      "color": "#278A9C",
+      "roughness": 0.3,
+      "metallic": 0.58
+    },
+    {
+      "id": "tufts",
+      "color": "#F4BA48",
+      "roughness": 0.56,
+      "metallic": 0
+    },
+    {
+      "id": "fabric",
+      "color": "#253560",
+      "roughness": 0.74,
+      "metallic": 0.1
+    },
+    {
+      "id": "granules",
+      "color": "#96BCC8",
+      "roughness": 0.72,
+      "metallic": 0
+    },
+    {
+      "id": "backdrop",
+      "color": "#192944",
+      "roughness": 0.58,
+      "metallic": 0.12
+    },
+    {
+      "id": "rim",
+      "color": "#28607C",
+      "roughness": 0.65,
+      "metallic": 0.15
+    }
+  ],
+  "bind": [
+    {"nodes": "mount", "material": "marine"},
+    {"nodes": "brush", "material": "tufts"},
+    {"nodes": "pad", "material": "fabric"},
+    {"nodes": "bed", "material": "granules"},
+    {"nodes": "wall", "material": "rim"}
+  ],
+  "objects": [
+    {
+      "id": "floor",
+      "shape": {
+        "kind": "box",
+        "size": [25,0.035,25]
+      },
+      "at": [0,-0.0175,0],
+      "material": "backdrop"
+    }
+  ],
+  "cameras": [
+    {
+      "id": "side",
+      "eye": [-0.47,0.37,0.91],
+      "target": [0.01,0.155,0],
+      "fov_deg": 25
+    },
+    {
+      "id": "top",
+      "eye": [0.38,0.92,0.49],
+      "target": [0.01,0.15,0],
+      "fov_deg": 36
+    }
+  ],
+  "lights": [
+    {
+      "id": "window",
+      "at": [0.48,0.95,0.28],
+      "color": "#deefff",
+      "power": 14,
+      "kind": {
+        "kind": "area",
+        "size": [0.4,0.58],
+        "target": [0.02,0.18,0]
+      }
+    },
+    {
+      "id": "edge",
+      "at": [-0.45,0.6,-0.52],
+      "color": "#FFD9A0",
+      "power": 5.5,
+      "kind": {
+        "kind": "area",
+        "size": [0.3,0.26],
+        "target": [0.02,0.18,0]
+      }
+    }
+  ],
+  "render": {
+    "width": 480,
+    "height": 288,
+    "samples": 12,
+    "bounces": 2,
+    "ambient": "#A8BED9",
+    "ambient_power": 0.35,
+    "exposure": 1.08
+  }
+}

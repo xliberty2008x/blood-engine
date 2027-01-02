@@ -1,0 +1,92 @@
+namespace press
+
+fn xyz(p: [f32], i: u64) -> core.V3 { core.v3(p[i],p[i+1],p[i+2]) }
+fn unit(v: core.V3) -> core.V3 fails { Problem } {
+    let s = std.f32.sqrt(v.dot(v))
+    if s == 0.0 || !std.f32.is_finite(s) { fail problem("geometry","surface","перевір сітку та напрямки") }
+    v.scale(1.0/s)
+}
+
+fn part(name: str, positions: Vec<f32>, faces: Vec<u32>) -> meshframe.Part fails { Problem } {
+    let n = Vec.filled(positions.len(),0.0f32)
+    for i in 0u64..faces.len()/3 {
+        let a = xyz(positions,3*faces[i*3].to_u64())
+        let b = xyz(positions,3*faces[i*3+1].to_u64())
+        let c = xyz(positions,3*faces[i*3+2].to_u64())
+        let v = b.sub(a).cross(c.sub(a))
+        for k in 0u64..3u64 {
+            let j = 3*faces[i*3+k].to_u64()
+            n[j] += v.x
+            n[j+1] += v.y
+            n[j+2] += v.z
+        }
+    }
+    for i in 0u64..n.len()/3 {
+        let v = unit(xyz(n,3*i))?
+        n[3*i] = v.x
+        n[3*i+1] = v.y
+        n[3*i+2] = v.z
+    }
+    meshframe.Part { name:name.clone(), positions:positions.clone(), normals:n, indices:faces.clone() }
+}
+
+// Циліндр із пакета core розгортається вздовж фактичного відрізка напрямної.
+fn segment(mut mesh: core.Mesh, shape: core.Mesh, a: core.V3, b: core.V3) fails { Problem } {
+    let start = (mesh.positions.len()/3).to_u32()
+    let mid = a.add(b).scale(0.5)
+    let y = unit(b.sub(a))?
+    let ref = if std.f32.abs(y.z)<0.9 { core.v3(0.0,0.0,1.0) } else { core.v3(1.0,0.0,0.0) }
+    let x = unit(y.cross(ref))?
+    let z = x.cross(y)
+    for i in 0u64..shape.positions.len()/3 {
+        let q = xyz(shape.positions,3*i)
+        let v = mid.add(x.scale(q.x)).add(y.scale(q.y)).add(z.scale(q.z))
+        mesh.positions.append_copy([v.x,v.y,v.z])
+    }
+    for j in shape.indices { mesh.indices.push(start+j) }
+}
+
+fn joint(mut mesh: core.Mesh, cap: core.Mesh, at: core.V3) {
+    let start = (mesh.positions.len()/3).to_u32()
+    for i in 0u64..cap.positions.len()/3 {
+        let v = at.add(xyz(cap.positions,3*i))
+        mesh.positions.append_copy([v.x,v.y,v.z])
+    }
+    for j in cap.indices { mesh.indices.push(start+j) }
+}
+
+fn mount(p: Profile, matrix: [f32]) -> meshframe.Part fails { Problem } {
+    let h = p.fiber*0.32
+    let body = try { core.beveled_box(core.v3(p.width,h,p.length),h*0.15)? }
+    catch { e => fail problem(e.code,e.at,e.hint) }
+    let m = [0.0f32;12]
+    for k in 0u64..12u64 { m[k] = matrix[12*p.joint.to_u64()+k] }
+    for i in 0u64..body.positions.len()/3 {
+        let a = xyz(body.positions,3*i)
+        let v = core.point(m,core.v3(a.x,a.y+h*0.5,a.z))
+        body.positions[3*i] = v.x
+        body.positions[3*i+1] = v.y
+        body.positions[3*i+2] = v.z
+    }
+    part("mount",body.positions,body.indices)?
+}
+
+// Вертикальні грані шару від нижньої площини до крайніх вузлів сітки.
+fn wall(grid: [f32], side: u64) -> meshframe.Part fails { Problem } {
+    let points: Vec<f32> = []
+    let faces: Vec<u32> = []
+    for edge in 0u64..4u64 {
+        let start = (points.len()/3).to_u32()
+        for j in 0u64..side {
+            let q = if edge==0 { j } else if edge==1 { j*side+side-1 }
+                else if edge==2 { side*side-1-j } else { (side-1-j)*side }
+            let v = xyz(grid,q*3)
+            points.append_copy([v.x,v.y,v.z, v.x,0.0,v.z])
+            if j>0 {
+                let k = start+2*j.to_u32()
+                faces.append_copy([k-2,k,k-1, k-1,k,k+1])
+            }
+        }
+    }
+    part("wall",points,faces)?
+}

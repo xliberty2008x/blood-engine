@@ -72,13 +72,16 @@
 | Частинки й сипке | Політ частинок, снігопад без кінця наживо, пил, удар об сферу, плівка рідини, пісок і слід, сніг з уламками, рваним краєм і втоптаним кольором ([приклад із кадром](../../../examples/snow/run.sh)) | `particles`, `mote`, `flurry`, `sweep`, `wetfilm`, `sand` |
 | Камера й оптика | Розмиття, діафрагма, витримка, крива плівки, рельєф, заломлення, сферичне джерело | `lens`, `aperture`, `shutter`, `photometry`, `relief`, `refract`, `skylobe` |
 | Звук і час | Акцент, збіг звуку з подією, рух за гучністю, нерівні кадри, доріжка без втрат у MP4 | `pulse`, `cuepcm`, `pcmcurve`, `cadence`, `soundfilm` |
+| Дотик поверхонь | Зазор між сітками, хід опори в часі, ковзання, слід, місцевий зсув із закріпленнями. Разом їх показує [щітка на сипкому шарі](../../../examples/press/README.md). Лежать у [`kits/`](../../../kits/README.md) | `clearance`, `travel`, `footing`, `fitmesh`, `slip`, `bedstep`, `warp`, `tether`, `press` |
+| Волосини на рухомій сітці | Від коренів на гранях до стрічок і GLB, згин біля опори. Лежать у [`kits/`](../../../kits/README.md) | `bristle`, `filament`, `tipmesh`, `facebind`, `layers` |
+| Рух із матриць | Локальні ключі скелета з матриць деформації. Лежить у [`kits/`](../../../kits/README.md) | `posekeys` |
 | Спільна основа | Вектори й прості форми, спрощення сітки | `core`, `simplify` |
 
 Два приклади збирають частину з цього в модель без сцени: [очниця і пасма](../../../examples/animal/README.md) та [анімовані повіки](../../../examples/blink/README.md).
 
 Готовий рух на нерівній землі перевіряє окрема команда: [де нога ковзає, висить чи провалюється](../../../examples/support-audit/README.md). Доказ у `tests/support_audit_test.py`. Вона лише міряє, руху не виправляє.
 
-Ланцюг [від опису до персонажа чи механізму з рухом, звуком і MP4](../../../examples/articulation/README.md) зібрано з пакетів [`kits/`](../../../kits/README.md): `articulation`, `action`, `compose`, `assemble`. Один файл з числами задає пропорції, скелет, поверхні, кроки й звукові події, а кадри малює звичайна команда `film`. Дві різні вигадані сцени проходять увесь шлях у `scripts/test.sh`. Межа: плоска підлога, рух заданий кривими, шерсті в цих моделях немає.
+Ланцюг [від опису до персонажа чи механізму з рухом, звуком і MP4](../../../examples/articulation/README.md) зібрано з пакетів [`kits/`](../../../kits/README.md): `articulation`, `action`, `compose`, `lamina`, `pattern`, `rebind`, `assemble`. Один файл з числами задає пропорції, скелет, поверхні, кроки й звукові події, а кадри малює звичайна команда `film`. Поверхні можна дати й рядками JSON або перенести готові на скелет з іншими пропорціями. Дві різні вигадані сцени проходять увесь шлях у `scripts/test.sh`. Межа: плоска підлога, рух заданий кривими, шерсті в цих моделях немає.
 
 Ще один приклад малює сам, без сцени, і лише на Mac:
 
@@ -90,9 +93,6 @@
 
 | Що вміє | Де | Доказ | Чого чекає |
 | --- | --- | --- | --- |
-| Волосини на рухомій шкірі, стрічки з них, довжина й проміжки | PR [№220](https://github.com/xliberty2008x/blood-engine/pull/220), [№229](https://github.com/xliberty2008x/blood-engine/pull/229), [№232](https://github.com/xliberty2008x/blood-engine/pull/232), [№238](https://github.com/xliberty2008x/blood-engine/pull/238), [№246](https://github.com/xliberty2008x/blood-engine/pull/246) | Тести авторів. `checks` тестів у `kits/` не запускали | Спільної збірки `kits/` |
-| Дотик, зазори, слід і деформація поверхні на одному годиннику | PR [№219](https://github.com/xliberty2008x/blood-engine/pull/219), [№224](https://github.com/xliberty2008x/blood-engine/pull/224)–[№228](https://github.com/xliberty2008x/blood-engine/pull/228), [№236](https://github.com/xliberty2008x/blood-engine/pull/236), [№237](https://github.com/xliberty2008x/blood-engine/pull/237), [№239](https://github.com/xliberty2008x/blood-engine/pull/239), [№242](https://github.com/xliberty2008x/blood-engine/pull/242), [№245](https://github.com/xliberty2008x/blood-engine/pull/245) | Так само | Так само |
-| Перенесення прив’язок під нові пропорції, смуги з жилкою й волокнами, поверхні з рядів форм | PR [№221](https://github.com/xliberty2008x/blood-engine/pull/221)–[№223](https://github.com/xliberty2008x/blood-engine/pull/223) | Тести авторів | Так само |
 | Ширина й вигин перерізу смуги | PR [№253](https://github.com/xliberty2008x/blood-engine/pull/253) | Тести автора | Рев’ю після паузи |
 | Згин смуги зі сталою довжиною | PR [№203](https://github.com/xliberty2008x/blood-engine/pull/203) | Тести автора | Повторює `bendarc`, радили закрити |
 | Раніші сніг, стрічки шерсті й крони лісу з демо | Гілка `codex-christmas-161-surface-source`, [параметри](https://github.com/xliberty2008x/blood-engine/issues/2#issuecomment-8284118894) | Окремо не збирається, це витяги для читання | PR не буде, сніг і ліс написано наново вище |

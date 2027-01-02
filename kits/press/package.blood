@@ -1,0 +1,16 @@
+Package {
+    name: "press"
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "rig" }
+        Dep { name: "cloth" }
+        Dep { name: "contact" }
+        Dep { name: "collide" }
+        Dep { name: "groom" }
+        Dep { name: "cuepcm" }
+        Dep { name: "cadence" }
+        Dep { name: "sand" }
+        Dep { name: "meshframe" }
+        Dep { name: "conform" }
+    ]
+}

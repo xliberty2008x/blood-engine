@@ -1,0 +1,8 @@
+namespace tipmesh
+
+// Чи грань не звелася до відрізка або точки. Синус кута порівнюємо з 10⁻¹².
+fn has_area(a:[f64;3],b:[f64;3],c:[f64;3]) -> bool {
+    let x=delta(b,a)
+    let y=delta(c,a)
+    square(cross(x,y))>1.0e-24*square(x)*square(y)
+}

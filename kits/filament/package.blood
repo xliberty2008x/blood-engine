@@ -1,0 +1,12 @@
+Package {
+    name: "filament"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["filament_*"] }
+    deps: [
+        Dep { name:"tuft" }
+        Dep { name:"capillary" }
+        Dep { name:"pile" }
+        Dep { name:"mantle" }
+        Dep { name:"canopy" }
+    ]
+}

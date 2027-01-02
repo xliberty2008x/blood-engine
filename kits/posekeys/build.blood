@@ -1,0 +1,140 @@
+namespace posekeys
+
+@derive(Show)
+pub struct Problem { pub code:i32, pub row:u64, pub message:str }
+
+pub struct Sequence {
+    pub centers:Vec<f64>
+    pub keys:Vec<f32>
+    pub drift:f64
+}
+
+priv fn issue(code:i32,row:u64,message:str) -> Problem {
+    Problem{code,row,message:message.clone()}
+}
+
+priv fn basis(a:[f64],k:u64) -> [f64;9] {
+    [a[k],a[k+1],a[k+2],a[k+4],a[k+5],a[k+6],a[k+8],a[k+9],a[k+10]]
+}
+
+priv fn transpose(a:[f64;9]) -> [f64;9] {
+    [a[0],a[3],a[6],a[1],a[4],a[7],a[2],a[5],a[8]]
+}
+
+priv fn mul(a:[f64;9],b:[f64;9]) -> [f64;9] {
+    let out=[0.0f64;9]
+    for r in 0u64..3 {
+        let i=3*r
+        for j in 0u64..3 { out[i+j]=a[i]*b[j]+a[i+1]*b[j+3]+a[i+2]*b[j+6] }
+    }
+    out
+}
+
+// Перевіряємо обидві вхідні матриці окремо. Два відбиття могли б дати обертання.
+priv fn drift(a:[f64;9],row:u64) -> f64 fails {Problem} {
+    let g=mul(transpose(a),a)
+    let det=a[0]*(a[4]*a[8]-a[5]*a[7])-a[1]*(a[3]*a[8]-a[5]*a[6])+a[2]*(a[3]*a[7]-a[4]*a[6])
+    let error=0.0f64
+    for i in 0u64..9 {
+        let v=std.f64.abs(g[i]-(if i%4==0 {1.0f64} else {0.0f64}))
+        if !(v<=0.00005) || !(det>0.0) { fail issue(-3,row,"потрібне власне обертання без масштабу чи перекосу") }
+        error=std.num.max(error,v)
+    }
+    error
+}
+
+// Полярний множник поблизу SO(3). Кожна ітерація зменшує дефект ортогональності квадратично.
+priv fn rotation(a:[f64;9]) -> [f64;9] {
+    let x=a
+    for _ in 0u64..3 {
+        let y=mul(x,mul(transpose(x),x))
+        for i in 0u64..9 { x[i]+=0.5*(x[i]-y[i]) }
+    }
+    x
+}
+
+// Стовпець 4qqᵀ з найбільшою діагоналлю. Стійкий також у півоберті. Порядок XYZW.
+priv fn quaternion(a:[f64;9]) -> [f32;4] {
+    let t=a[0]+a[4]+a[8]
+    let m=[1.0+2.0*a[0]-t,a[1]+a[3],a[2]+a[6],a[7]-a[5],
+           a[1]+a[3],1.0+2.0*a[4]-t,a[5]+a[7],a[2]-a[6],
+           a[2]+a[6],a[5]+a[7],1.0+2.0*a[8]-t,a[3]-a[1],
+           a[7]-a[5],a[2]-a[6],a[3]-a[1],1.0+t]
+    let j=0u64
+    for i in 1u64..4 { if m[i*5]>m[j*5] { j=i } }
+    let sum=0.0f64
+    for i in 0u64..4 { sum+=m[4*j+i]*m[4*j+i] }
+    let size=std.f64.sqrt(sum)
+    let q=[0.0f32;4]
+    for i in 0u64..4 { q[i]=(m[4*j+i]/size).to_f32() }
+    q
+}
+
+/// Палітри діють на вихідну геометрію. Початкові осі паралельні. Зсув world у метрах.
+/// У кожному рядку результату — локальний зсув, XYZW і одиничний масштаб для rig.pose.
+pub fn build(parents:[i32],rest:[f64],palette:[f64],world:[f64],metres:f64) -> Sequence fails {Problem} {
+    let n=parents.len()
+    if n==0 || rest.len()!=3*n || world.len()==0 || world.len()%12!=0 ||
+       palette.len()%12!=0 || palette.len()/12%n!=0 || palette.len()/12/n!=world.len()/12 ||
+       !(metres>0.0) || !std.f64.is_finite(metres) {
+        fail issue(-1,0,"перевір кількість центрів, матриць 3×4 і масштаб одиниць")
+    }
+    let result=Sequence{centers:[],keys:[],drift:0.0}
+    for j in 0u64..n {
+        if (j==0 && parents[j]!= -1) || (j>0 && (parents[j]<0 || parents[j].to_u64()>=j)) {
+            fail issue(-2,j,"перший вузол кореневий, решта мають ранішого батька")
+        }
+        for k in 0u64..3 {
+            let c=rest[3*j+k]*metres
+            if !std.f32.is_finite(c.to_f32()) { fail issue(-4,j,"перевір центр у метрах") }
+            result.centers.push(c)
+        }
+    }
+    let axes:Vec<[f64;9]>=[]
+    for j in 0u64..n { axes.push([0.0f64;9]) }
+    for f in 0u64..world.len()/12 {
+        let w=basis(world,12*f)
+        result.drift=std.num.max(result.drift,drift(w,n*f)?)
+        for j in 0u64..n {
+            let row=f*n+j
+            let a=basis(palette,12*row)
+            result.drift=std.num.max(result.drift,drift(a,row)?)
+            axes[j]=rotation(mul(w,a))
+            let parent=if j==0 {0u64} else {parents[j].to_u64()}
+            let r=axes[j]
+            let local=w
+            if j>0 {
+                let inv=transpose(axes[parent])
+                r=mul(inv,r)
+                local=mul(inv,w)
+            }
+            for k in 0u64..3 {
+                let origin=if j==0 {world[12*f+4*k+3]} else {0.0f64}
+                if !std.f32.is_finite((palette[12*row+4*k+3]*metres).to_f32()) || !std.f32.is_finite(origin.to_f32()) {
+                    fail issue(-4,row,"зсув у метрах не вкладається в діапазон f32")
+                }
+                let d=offset(rest,palette,12*f*n,j,parent,metres,local,k,origin)
+                if !std.f32.is_finite(d.to_f32()) { fail issue(-4,row,"перевір локальний зсув у метрах") }
+                result.keys.push(d.to_f32())
+            }
+            let q=quaternion(r)
+            let flip=f>0 && opposite(result.keys,(row-n)*10+3,q)
+            for k in 0u64..4 { result.keys.push(if flip { -q[k] } else { q[k] }) }
+            for k in 0u64..3 { result.keys.push(1.0) }
+        }
+    }
+    result
+}
+
+@export("posekeys_build")
+pub fn ffi_build(parents:[i32],rest:[f64],palette:[f64],world:[f64],metres:f64,
+                 mut centers:[f64],mut keys:[f32],mut info:[f64]) -> i32 {
+    if centers.len()!=rest.len() || keys.len()!=palette.len()/12*10 || info.len()!=1 { return -1 }
+    try {
+        let data=build(parents,rest,palette,world,metres)?
+        for i in 0u64..centers.len() { centers[i]=data.centers[i] }
+        for i in 0u64..keys.len() { keys[i]=data.keys[i] }
+        info[0]=data.drift
+        0
+    } catch { e => e.code }
+}

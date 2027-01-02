@@ -5,6 +5,8 @@ Package {
     test_caps:[.Fs,.Stdio,.Env,.Process]
     deps:[
         Dep { name:"compose" }
+        Dep { name:"pattern" }
+        Dep { name:"rebind" }
         Dep { name:"soundfilm" }
         Dep { name:"action" }
         Dep { name:"articulation" }

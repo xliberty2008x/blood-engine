@@ -1,0 +1,14 @@
+Package {
+    name:"pattern"
+    version:"0.1.0"
+    deps:[
+        Dep{name:"articulation"}
+        Dep{name:"lamina"}
+        Dep{name:"compose"}
+        Dep{name:"action"}
+        Dep{name:"skinclip"}
+        Dep{name:"rigglb"}
+        Dep{name:"rings"}
+        Dep{name:"sculpt"}
+    ]
+}
