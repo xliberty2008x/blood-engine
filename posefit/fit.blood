@@ -23,6 +23,8 @@ priv const SUM: u64 = 9
 priv const SOFT: f64 = 6.0
 // The furthest that a joint turns in one step, radians.
 priv const HOP: f64 = 0.5
+// Points closer than this are one point, metres.
+priv const MEET: f64 = 1.0e-9
 // A joint in world: rotation xyzw, then a row-major 3x4 matrix.
 priv const WORLD: u64 = 16
 
@@ -115,13 +117,14 @@ priv fn from_box(solids: [f64], k: u64, p: V) -> Out {
     }
     Out {far:far,way:V {x:g.x*c+g.z*n,y:g.y,z:g.z*c-g.x*n}}
 }
+// A point right on the rod has no way out, so the rod itself is given instead.
 priv fn from_line(solids: [f64], k: u64, p: V) -> Out {
     let a = vec(solids,k*SOLID)
     let d = vec(solids,k*SOLID+3).sub(a)
     let t = std.f64.clamp(p.sub(a).dot(d)/std.num.max(d.dot(d),1.0e-18),0.0,1.0)
     let r = p.sub(a.plus(d.scale(t)))
     let far = r.long()
-    Out {far:far,way:if far < 1.0e-9 { V {x:0.0,y:1.0,z:0.0} } else { r.scale(1.0/far) }}
+    Out {far:far,way:if far < MEET { d } else { r.scale(1.0/far) }}
 }
 
 // Slopes of one residual by column. Most columns stay zero, so the ones in use are listed.
@@ -166,6 +169,33 @@ priv fn lever(parents: [i32], moves: [f64], world: [f64], j: u64, p: V, n: V, mu
         if moves[k*MOVE] >= 0.0 { twist(moves,world,k,p.sub(seat(world,k)).cross(n),mut row) }
         i = parents[k].to_i64()
     }
+}
+// A goal to part wants p, carried by j, to move along out and, for a pair, q, carried by other, to move back.
+priv fn split(parents: [i32], moves: [f64], world: [f64], j: u64, p: V, other: i64, q: V, out: V, mut row: Row) {
+    lever(parents,moves,world,j,p,out.scale(-1.0),mut row)
+    if other >= 0 { lever(parents,moves,world,other.to_u64(),q,out,mut row) }
+}
+// Points that meet show no way out. Of the three axes, less their part along the rod, this is the one the joints follow best.
+priv fn aside(parents: [i32], moves: [f64], world: [f64], j: u64, p: V, other: i64, q: V, rod: V, mut row: Row) -> V {
+    let best = V {x:0.0,y:1.0,z:0.0}
+    let most = 0.0
+    for a in 0u64..3u64 {
+        let e = V {x:if a==0 {1.0} else {0.0},y:if a==1 {1.0} else {0.0},z:if a==2 {1.0} else {0.0}}
+        let u = e.sub(rod.scale(e.dot(rod)/std.num.max(rod.dot(rod),1.0e-18)))
+        // At least two axes are well across any rod.
+        if u.long() > 0.1 {
+            u = u.scale(1.0/u.long())
+            split(parents,moves,world,j,p,other,q,u,mut row)
+            let s = 0.0
+            for i in 0u64..row.n { s += row.on[row.ids[i]]*row.on[row.ids[i]] }
+            row.clear()
+            if s > most {
+                most = s
+                best = u
+            }
+        }
+    }
+    best
 }
 // How many times a goal pulls weaker than a square would, for the length of its residual.
 priv fn slack(long2: f64) -> f64 { std.f64.sqrt(1.0+long2/(SOFT*SOFT)) }
@@ -287,7 +317,10 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
             }
             let w = goals[k+6]
             if near.far < goals[k+5] {
-                if slopes { lever(parents,moves,world,j,p,near.way.scale(-w),mut row) }
+                if slopes {
+                    let out = if kind == LINE && near.far < MEET { aside(parents,moves,world,j,p,-1,p,near.way,mut row) } else { near.way }
+                    split(parents,moves,world,j,p,-1,p,out.scale(w),mut row)
+                }
                 cost += one(w*(goals[k+5]-near.far),cols,slopes,mut row,mut sums)
             }
         } else if kind == PART {
@@ -307,17 +340,16 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
             }
             sum = 0.0
         } else {
-            let other = goals[k+5].to_u64()
+            let other = goals[k+5].to_i64()
             let p = place(world,j,vec(goals,k+2))
-            let q = place(world,other,vec(goals,k+6))
+            let q = place(world,other.to_u64(),vec(goals,k+6))
             let d = p.sub(q)
             let far = d.long()
             let w = goals[k+10]
-            if far < goals[k+9] && far > 1.0e-9 {
-                let way_out = d.scale(w/far)
+            if far < goals[k+9] {
                 if slopes {
-                    lever(parents,moves,world,j,p,way_out.scale(-1.0),mut row)
-                    lever(parents,moves,world,other,q,way_out,mut row)
+                    let out = if far < MEET { aside(parents,moves,world,j,p,other,q,V {x:0.0,y:0.0,z:0.0},mut row) } else { d.scale(1.0/far) }
+                    split(parents,moves,world,j,p,other,q,out.scale(w),mut row)
                 }
                 cost += one(w*(goals[k+9]-far),cols,slopes,mut row,mut sums)
             }

@@ -229,6 +229,27 @@ test "posefit: two parts keep their distance" {
     assert gap[0] < 0.1 && gap[1] > 0.1795
 }
 
+test "posefit: a part right on a rod, or right on another part, still gets away" {
+    let first = Body.new(0.2)
+    first.stand()
+    let hand = seat(first.world,6)
+    // Rods along every axis and one aslant, all through the hand, then a point of the chest that is where the hand is.
+    for k in 0u64..5u64 {
+        let d = V {x:if k==0 {0.3} else if k==3 {0.2} else {0.0},y:if k==1 {0.3} else if k==3 {0.2} else {0.0},z:if k==2 {0.3} else if k==3 {0.1} else {0.0}}
+        let (a,e) = (hand.sub(d),hand.plus(d))
+        let chest = back(first.world,3,hand.sub(seat(first.world,3)))
+        let goals = first.held()
+        if k < 4 { for x in [6.0f64,6.0,0.0,0.0,0.0,0.05,1000.0,0.0,1.0,0.0,0.0,0.0] { goals.push(x) } } else {
+            for x in [7.0f64,6.0,0.0,0.0,0.0,3.0,chest.x,chest.y,chest.z,0.05,1000.0,0.0] { goals.push(x) }
+        }
+        let b = Body.new(0.2)
+        assert b.fit(0.05,sample(first.pose,1000.0),goals,[a.x,a.y,a.z,e.x,e.y,e.z,0.0,0.0f64],40) == 1
+        let r = seat(b.world,6).sub(if k < 4 { a } else { place(b.world,3,chest) })
+        let gap = if k < 4 { r.sub(d.scale(r.dot(d)/d.dot(d))).long() } else { r.long() }
+        assert gap > 0.0495 && gap < 0.055
+    }
+}
+
 test "posefit: the middle of several parts stays behind a line, and a part may be out of it" {
     let b = Body.new(0.0)
     let rest = sample(b.pose,1000.0)
