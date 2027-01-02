@@ -1,0 +1,29 @@
+namespace footing
+
+@export("footing_plan")
+pub fn ffi_plan(ticks:[u64],hz:u64,points:[f32],gap:[f64],mask:[u32],
+                limits:[f64],smooth:f32,limit:f32,mut goals:[f64],mut weights:[f64]) -> i32 {
+    let n=ticks.len()
+    let m=limits.len()/3
+    if !shape(n,m) || limits.len()%3!=0 || points.len()!=n*m*4 || gap.len()!=m*n ||
+       mask.len()!=m*n || goals.len()!=m*n || weights.len()!=m*n { return -1 }
+    let rows=Vec.with_capacity(n*m)
+    let stroke=Vec.with_capacity(m)
+    for i in 0u64..n*m {
+        rows.push(Pin{xyz:[points[4*i],points[4*i+1],points[4*i+2]],radius:points[4*i+3],
+                     gap:gap[i],held:mask[i]})
+    }
+    for j in 0u64..m {
+        stroke.push(travel.Stroke{down:limits[3*j],up:limits[3*j+1],speed:limits[3*j+2]})
+    }
+    try {
+        let out=plan(ticks,hz,rows,stroke,smooth,limit)?
+        for i in 0u64..n {
+            for j in 0u64..m {
+                goals[m*i+j]=out[i].goals[j]
+                weights[m*i+j]=out[i].weights[j]
+            }
+        }
+        1
+    } catch { e => e.code }
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "footing"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "clearance" }
+        Dep { name: "travel" }
+        Dep { name: "conform" }
+    ]
+    ffi: Ffi { symbols: ["footing_*"] }
+}
