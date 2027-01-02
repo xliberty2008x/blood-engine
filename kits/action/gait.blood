@@ -459,9 +459,16 @@ pub fn Gait.track(g:Gait,bones:[Bone],c:Clock) -> Track fails {Problem} {
         let a=g.limbs[j]
         let toe=bones[a.toe].pivot
         let arm=bones[a.chain.end].pivot.sub(toe)
-        let gain=0.0
-        for s in g.spine {if s.joint==a.girdle {gain+=s.gain}}
-        let hang=bones[a.chain.start].pivot.sub(bones[a.girdle].pivot)
+        // The girdle and every bent joint above it, each with its share of the bend.
+        let above:Vec<Slot>=[]
+        let up=a.girdle
+        while up!=0 {
+            let gain=0.0
+            for s in g.spine {if s.joint==up {gain+=s.gain}}
+            above.push(Slot{joint:up,gain:gain})
+            up=std.num.max(0i32,bones[up].parent).to_u64()
+        }
+        let root=bones[a.chain.start].pivot
         let goals:Vec<articulation.Pose>=[]
         let bases:Vec<articulation.V>=[]
         let tilt:Vec<f64>=[]
@@ -472,8 +479,12 @@ pub fn Gait.track(g:Gait,bones:[Bone],c:Clock) -> Track fails {Problem} {
             let r=articulation.turn(articulation.V{x:1.0},f.angle)
             goals.push(articulation.Pose{x:toe.add(f.at).add(r.rot(arm)),r:r})
             tilt.push(f.tilt)
-            let q=articulation.turn(articulation.V{x:1.0},gain*out.channels[5][i])
-            bases.push(q.rot(hang).sub(hang))
+            let at=root
+            for s in above {
+                let pivot=bones[s.joint].pivot
+                at=pivot.add(articulation.turn(articulation.V{x:1.0},s.gain*out.channels[5][i]).rot(at.sub(pivot)))
+            }
+            bases.push(at.sub(root))
         }
         out.goals.push(move goals)
         out.bases.push(move bases)

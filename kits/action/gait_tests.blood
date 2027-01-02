@@ -120,6 +120,28 @@ test "a bound rocks the trunk and bends the spine with its girdles" {
     assert lo[0]<-0.02 && hi[0]>0.02 && lo[1]<-0.05 && hi[1]>0.05
 }
 
+test "a shoulder follows its girdle through every bent joint above it" {
+    let b=animal()
+    let run=Move{seconds:2.0,speed:2.5,cycle:0.5,duty:[0.25],phase:[0.5,0.0,0.5,0.0],lift:0.08,bend:0.5}
+    let g=walker([run])
+    b.push(Bone{name:"hips",parent:0,pivot:articulation.V{y:0.5,z:-0.1}})
+    b.push(Bone{name:"chest",parent:17,pivot:articulation.V{y:0.5,z:0.1}})
+    g.spine=[Slot{joint:17},Slot{joint:18,gain:-0.5}]
+    for i in 0u64..4u64 {if g.limbs[i].fore {g.limbs[i].girdle=18}}
+    let c=Clock{frames:60,fps:30,rate:48000,steps:2}
+    let t=try {g.track(b,c)?} catch {_=>{assert false;return}}
+    let most=0.0
+    for i in 0u64..c.count() {
+        // Both turns are about X, so the shoulder is a plane sum of two arms of 0.2 m.
+        let a=t.channels[5][i]
+        let y=-0.2*std.f64.sin(a)-0.2*std.f64.sin(0.5*a)
+        let z=0.2*std.f64.cos(a)+0.2*std.f64.cos(0.5*a)-0.4
+        assert t.bases[0][i].sub(articulation.V{y:y,z:z}).len()<1.0e-12
+        most=std.num.max(most,std.f64.abs(y))
+    }
+    assert most>0.02
+}
+
 test "the same gait written with other phases gives no transition" {
     let g=walker([trot(1.0,0.5),Move{seconds:1.0,speed:1.5,cycle:0.5,duty:[0.5],phase:[0.3,-0.2,1.8,7.3],lift:0.06}])
     let p=phases(g)
