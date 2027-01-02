@@ -1,0 +1,32 @@
+namespace rebind
+
+pub fn main() -> u8 needs {std.sys.Fs,std.sys.Stdio,std.sys.Process,std.sys.Env} {
+    let a=std.os.args()
+    if a.len()<3 || a.len()>4 {
+        std.sys.Stdio.eprintln("rebind PROFILE.json INPUT.glb NEW.glb [SCALES.json]")
+        return 2
+    }
+    try {
+        let p=compose.profile(std.sys.Fs.read_text(a[0])?)?
+        let scales:Vec<Scale>=[]
+        if a.len()==4 {
+            let text=std.sys.Fs.read_text(a[3])?
+            scales=try {std.json.decode<Vec<Scale>>(text)?} catch {bad=>{
+                std.sys.Stdio.eprintln(bad.format_in(text));return 1
+            }}
+        }
+        if std.sys.Fs.exists(a[2])? {
+            std.sys.Stdio.eprintln("output: choose a new file")
+            return 2
+        }
+        let data=transfer(p,std.sys.Fs.read(a[1])?,scales)?
+        std.sys.Fs.write(a[2],data)?
+    } catch {
+        std.sys.IoError{path,kind}=>{std.sys.Stdio.eprintln("$kind $path");return 1}
+        std.Malformed{..}=>{std.sys.Stdio.eprintln("text: use UTF-8");return 1}
+        action.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+        rigglb.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+        skinclip.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+    }
+    0
+}
