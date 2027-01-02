@@ -77,12 +77,12 @@ def main():
         if args.lib:
             path = args.lib.resolve(strict=True)
         else:
-            work = Path(tmp)/'loadlag'
+            work = Path(tmp)/'bend'
             work.mkdir()
-            for file in (Path(__file__).resolve().parents[2]/'loadlag').glob('*.blood'):
+            for file in (Path(__file__).resolve().parents[2]/'bend').glob('*.blood'):
                 shutil.copyfile(file, work/file.name)
             path = work.parent/('loadlag.dylib' if sys.platform == 'darwin' else 'loadlag.so')
-            subprocess.run([args.blood.resolve(strict=True), 'build', 'loadlag', '--emit', 'cdylib',
+            subprocess.run([args.blood.resolve(strict=True), 'build', 'bend', '--emit', 'cdylib',
                             '-o', '../'+path.name], cwd=work, env=dict(os.environ, BLOOD_OFFLINE='1'),
                            stdout=sys.stderr, check=True)
         sample = C.CDLL(str(path)).loadlag_sample

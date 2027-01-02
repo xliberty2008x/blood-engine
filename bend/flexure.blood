@@ -1,4 +1,4 @@
-namespace flexure
+namespace bend
 
 // Neutral line runs along +Y. Positive angles bend it toward +X.
 // Rows contain (x,y,z,nx,ny,nz). Input and output do not overlap.

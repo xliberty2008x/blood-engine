@@ -1,4 +1,4 @@
-namespace cuepcm
+namespace pulse
 
 // Place source[marker] at scene frame event. first is the scene frame
 // at the start of this stereo window. Counts are PCM frames, not scalars.

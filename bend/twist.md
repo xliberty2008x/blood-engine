@@ -27,6 +27,6 @@ int32_t twist_rotate(float angle, const float *rows, size_t n, float *out, size_
 З кореня репозиторію перевірте навантаження, відпускання та спокій на синтетичних даних.
 
 ```sh
-(cd twist && blood test)
+(cd bend && blood test)
 python3 examples/twist/run.py --blood "$(command -v blood)"
 ```

@@ -35,7 +35,7 @@ int32_t loadlag_sample(const float *target, size_t n, float dt, float hz,
 З кореня рушія з підготовленим Blood виконай
 
 ```sh
-(cd loadlag && blood test)
+(cd bend && blood test)
 python3 examples/loadlag/run.py --blood "$(command -v blood)"
 ```
 

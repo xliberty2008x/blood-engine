@@ -37,7 +37,7 @@
 Виконайте з кореня репозиторію. Потрібні Blood і стандартна бібліотека Python 3.
 
 ```sh
-(cd bulk && blood test)
+(cd bend && blood test)
 python3 examples/bulk/run.py --blood "$(command -v blood)"
 ```
 

@@ -1,4 +1,4 @@
-namespace loadlag
+namespace bend
 
 @derive(Show, std.Json)
 pub struct LoadlagProblem {

@@ -44,8 +44,8 @@ pub fn response(data:[f32],channels:u64,m:Mark,ticks:[u64],r:Response) -> Vec<f6
     }
     let a=Vec.filled(ticks.len(),0.0f64)
     let b=Vec.filled(ticks.len(),0.0f64)
-    if pcmcurve.levels(data,channels,m.source,m.event,ticks,r.brief,r.brief,0.0,1.0,mut a)!=1 ||
-       pcmcurve.levels(data,channels,m.source,m.event,ticks,r.span,r.span,0.0,1.0,mut b)!=1 {
+    if pulse.levels(data,channels,m.source,m.event,ticks,r.brief,r.brief,0.0,1.0,mut a)!=1 ||
+       pulse.levels(data,channels,m.source,m.event,ticks,r.span,r.span,0.0,1.0,mut b)!=1 {
         fail error("levels","response","check the PCM layout, source marker and nonzero windows")
     }
     for i in 0u64..a.len() {
@@ -78,7 +78,7 @@ pub fn window(source:[f32],channels:u64,hz:u64,times:[f64],levels:[f64]) -> Sign
 }
 
 pub fn place(source:[f32],channels:u64,m:Mark,first:u64,left:f32,right:f32,mut dst:[f32]) fails {Problem} {
-    let rc=cuepcm.mix(source,channels,m.source,m.event,first,left,right,mut dst)
+    let rc=pulse.mix(source,channels,m.source,m.event,first,left,right,mut dst)
     if rc!=1 { fail error("mix","mark","check channels, gain, marker and output window (cuepcm $rc)") }
 }
 

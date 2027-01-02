@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 2027-01-02 · refactor · Дрібні пакети складено в більші: сім розрахунків смуг у [`bend`](bend/README.md), `cuepcm` і `pcmcurve` у [`pulse`](pulse/README.md). У `package.blood` і перед назвами функцій постав нове ім’я, символи C ті самі.
 - 2027-01-02 · feat · [Дотик і волосини в `kits/`](kits/README.md): зазор між сітками, хід опори без проникнення й ривків, ковзання, слід на м’якому шарі, місцевий зсув поверхні із закріпленнями, волосини на рухомій сітці. [Щітка на сипкому шарі](examples/press/README.md) показує це в кадрах. Розрахунок спрощено до звичайних f64: координати за тисячі кілометрів від початку більше не підтримуються. [Задача №161](https://github.com/xliberty2008x/blood-engine/issues/161).
 - 2027-01-02 · feat · [`assemble forms`](kits/pattern/README.md) будує поверхні персонажа з рядків JSON: овали, трубки, сітки, ряди смуг [із жилкою й волокнами](kits/lamina/README.md). [`assemble rebind`](kits/rebind/README.md) переносить готову поверхню на скелет з іншими пропорціями. [Задача №167](https://github.com/xliberty2008x/blood-engine/issues/167).
 - 2027-01-02 · feat · [Набори `kits/`](kits/README.md): з одного файла з числами виходить персонаж або механізм із рухом, кроками, звуком і MP4. `scripts/test.sh` збирає й перевіряє пакети в `kits/` так само, як у корені, і проходить [увесь шлях двома сценами](examples/articulation/README.md). [Задача №167](https://github.com/xliberty2008x/blood-engine/issues/167).
@@ -72,14 +73,14 @@
 - 2026-12-31 · feat · [Зсув зовнішнього шару](mantle/README.md) окремо вздовж поверхні та по нормалі з плавним обмеженням відстані. Задача [#192](https://github.com/xliberty2008x/blood-engine/issues/192).
 - 2026-12-31 · feat · [Опір і контакт волокон](canopy/README.md) під час повороту та після зупинки, перевірка на трьох профілях. [Задача №195](https://github.com/xliberty2008x/blood-engine/issues/195).
 - 2026-12-31 · feat · [Спільне сферичне джерело](skylobe/README.md) освітлює волокна й відбивається у вологій плівці. [Задача №198](https://github.com/xliberty2008x/blood-engine/issues/198).
-- feat · [Скручування м’якого шару](twist/README.md) між двома рухомими опорами. Задача [#200](https://github.com/xliberty2008x/blood-engine/issues/200).
+- feat · [Скручування м’якого шару](bend/twist.md) між двома рухомими опорами. Задача [#200](https://github.com/xliberty2008x/blood-engine/issues/200).
 
-- 2027-01-01 · feat · [Просторовий згин](bendarc/README.md) одночасно враховує дві компоненти кривини й переносить переріз без осьового скручування. [Задача №204](https://github.com/xliberty2008x/blood-engine/issues/204).
-- 2027-01-01 · feat · [Пружний відгук](loadlag/README.md) під змінним навантаженням для відкритого руху та усталеного циклу. [Задача №206](https://github.com/xliberty2008x/blood-engine/issues/206).
-- 2027-01-01 · feat · [Поперечне розширення](bulk/README.md) гнучкої смуги залежно від стискання та свободи ковзання. [Задача №234](https://github.com/xliberty2008x/blood-engine/issues/234).
+- 2027-01-01 · feat · [Просторовий згин](bend/bendarc.md) одночасно враховує дві компоненти кривини й переносить переріз без осьового скручування. [Задача №204](https://github.com/xliberty2008x/blood-engine/issues/204).
+- 2027-01-01 · feat · [Пружний відгук](bend/loadlag.md) під змінним навантаженням для відкритого руху та усталеного циклу. [Задача №206](https://github.com/xliberty2008x/blood-engine/issues/206).
+- 2027-01-01 · feat · [Поперечне розширення](bend/bulk.md) гнучкої смуги залежно від стискання та свободи ковзання. [Задача №234](https://github.com/xliberty2008x/blood-engine/issues/234).
 
-- 2027-01-01 · feat · [Заокруглення краю](rimarc/README.md) лишає середину перерізу плоскою і плавно загинає обидва краї. [Задача №240](https://github.com/xliberty2008x/blood-engine/issues/240).
-- 2027-01-01 · feat · [Вільна частина смуги](seatspan/README.md) визначає допустиме бічне зміщення за краєм опори. [Задача №243](https://github.com/xliberty2008x/blood-engine/issues/243).
+- 2027-01-01 · feat · [Заокруглення краю](bend/rimarc.md) лишає середину перерізу плоскою і плавно загинає обидва краї. [Задача №240](https://github.com/xliberty2008x/blood-engine/issues/240).
+- 2027-01-01 · feat · [Вільна частина смуги](bend/seatspan.md) визначає допустиме бічне зміщення за краєм опори. [Задача №243](https://github.com/xliberty2008x/blood-engine/issues/243).
 
 - 2026-12-31 · fix · Кулі, що торкаються точно, розходяться після ковзного удару за кілька подій, а не зустрічаються в ту саму мить без кінця. Задача [#18](https://github.com/xliberty2008x/blood-engine/issues/18)
 - 2026-12-31 · feat · [Зісковзування наклейки](balls/cue.md#зісковзування-наклейки): за конусом тертя куля йде вбік і слабше. [Задача №18](https://github.com/xliberty2008x/blood-engine/issues/18).
@@ -96,7 +97,7 @@
 - 2026-12-31 · feat · [Заломлення променя та перетин з площиною](refract/README.md). [Задача №47](https://github.com/xliberty2008x/blood-engine/issues/47).
 - 2026-12-31 · feat · [Світло на волокні та два поздовжні відблиски](fibre/README.md). [Задача №25](https://github.com/xliberty2008x/blood-engine/issues/25).
 - 2026-12-31 · feat · [Рівновага мокрого волокна й напрямної](capillary/README.md). [Задача №25](https://github.com/xliberty2008x/blood-engine/issues/25).
-- 2026-12-31 · feat · [Згин за дугою з перенесенням нормалей](flexure/README.md). [Задача №37](https://github.com/xliberty2008x/blood-engine/issues/37).
+- 2026-12-31 · feat · [Згин за дугою з перенесенням нормалей](bend/flexure.md). [Задача №37](https://github.com/xliberty2008x/blood-engine/issues/37).
 
 - 2026-12-30 · feat · Команда `film` малює [відео зі сцени](docs/agents/engine.md#рух), а з `--frames` лишає й окремі кадри. Кожен такий самий, як намальований окремо. `check --to` проглядає фільм без малювання. [Задача №53](https://github.com/xliberty2008x/blood-engine/issues/53).
 - 2026-12-31 · feat · [Відображення в лаку](live/README.md#відображення-в-лаку): лампа, сусідні кулі й стіл, формулою, без карт і шуму. Краї лампи на гладкому лаку тепер збігаються з еталоном. [Задача №49](https://github.com/xliberty2008x/blood-engine/issues/49).

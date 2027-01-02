@@ -1,4 +1,4 @@
-namespace twist
+namespace bend
 
 @derive(Show, std.Json)
 pub struct TwistProblem {

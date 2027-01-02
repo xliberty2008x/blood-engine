@@ -39,15 +39,15 @@ cp "$here"/core/*.blood "$tmp/src/"
 # A single runtime owns the FFI error channel. Merge only the selected translation
 # units into one namespace, preserving the @export names of shared packages.
 units=(
-    aperture/pupil azimuth/profile bendarc/bend blink/fold blink/sky blink/sweep bulk/bulk
+    aperture/pupil azimuth/profile bend/bendarc blink/fold blink/sky blink/sweep bend/bulk
     canopy/drag canopy/response capillary/bridge cushion/shape digits/solve drape/beam
-    drive/drive fibre/scatter fixation/aim fleece/field flexure/bend glint/arc glint/panel
+    drive/drive fibre/scatter fixation/aim fleece/field bend/flexure glint/arc glint/panel
     groom/fibers groom/spring groom/strand inertial/reaction labial/fold lens/optics
-    lidarc/curve loadlag/load mantle/offset mote/mote muscle/activation orbit/socket
+    lidarc/curve bend/loadlag mantle/offset mote/mote muscle/activation orbit/socket
     photometry/response pile/contact pulse/envelope reed/profile refract/interface
-    relief/normal rig/anchors rig/curve rig/cursor rig/pose rimarc/arc rings/contact
-    rings/grid rings/tests sculpt/brush seam/pair seatspan/offset seatspan/offset_tests
-    skylobe/cap subpixel/filter sweep/sweep tuft/contact twist/support twostream/layer
+    relief/normal rig/anchors rig/curve rig/cursor rig/pose bend/rimarc rings/contact
+    rings/grid rings/tests sculpt/brush seam/pair bend/seatspan bend/seatspan_tests
+    skylobe/cap subpixel/filter sweep/sweep tuft/contact bend/twist twostream/layer
     vellus/ribbon weave/pull wetfilm/film
     curlspan/strip sectionfan/profile sectionfan/profile_tests
 )

@@ -66,13 +66,13 @@ def main():
         if args.lib:
             path = args.lib.resolve(strict=True)
         else:
-            base = Path(__file__).resolve().parents[2]/'bendarc'
-            work = Path(tmp)/'bendarc'
+            base = Path(__file__).resolve().parents[2]/'bend'
+            work = Path(tmp)/'bend'
             work.mkdir()
             for file in base.glob('*.blood'):
                 shutil.copyfile(file, work/file.name)
             path = work.parent/('bendarc.dylib' if sys.platform=='darwin' else 'bendarc.so')
-            subprocess.run([args.blood.resolve(strict=True), 'build', 'bendarc', '--emit', 'cdylib',
+            subprocess.run([args.blood.resolve(strict=True), 'build', 'bend', '--emit', 'cdylib',
                             '-o', '../'+path.name], cwd=work, stdout=sys.stderr, check=True)
         api = C.CDLL(str(path))
         profiles = [(1.,.75,-.5), (4.,-.25,.125), (.5,0.,.0001)]

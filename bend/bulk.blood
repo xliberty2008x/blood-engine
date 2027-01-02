@@ -1,4 +1,4 @@
-namespace bulk
+namespace bend
 
 @derive(Show, std.Json)
 pub struct BulkProblem {

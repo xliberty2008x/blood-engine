@@ -41,7 +41,7 @@ int32_t seatspan_sample(const float *rows, size_t nrows, float *out, size_t nout
 З кореня репозиторію виконайте
 
 ```sh
-(cd seatspan && blood test)
+(cd bend && blood test)
 python3 examples/seatspan/run.py --blood blood
 ```
 

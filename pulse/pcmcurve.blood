@@ -1,4 +1,4 @@
-namespace pcmcurve
+namespace pulse
 
 // RMS in [tick-before,tick+after), zero extended outside the recording
 // and the scene clock. marker (recording) and event (scene) coincide.

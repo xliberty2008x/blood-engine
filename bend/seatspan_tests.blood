@@ -1,4 +1,4 @@
-namespace seatspan
+namespace bend
 
 test "seatspan: contact, release, reflection, zero slope" {
     let rows=[3.0f32,-1.0,2.0,3.0,0.0,2.0,3.0,2.0,2.0,-3.0,2.0,2.0,3.0,2.0,0.0]

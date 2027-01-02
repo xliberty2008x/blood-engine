@@ -1,4 +1,4 @@
-namespace seatspan
+namespace bend
 
 @derive(Show, std.Json)
 pub struct SeatspanProblem {

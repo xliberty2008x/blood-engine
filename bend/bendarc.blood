@@ -1,4 +1,4 @@
-namespace bendarc
+namespace bend
 
 @derive(Show, std.Json)
 pub struct BendarcProblem {

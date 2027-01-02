@@ -6,7 +6,5 @@ Package {
         Dep { name:"linkage" }
         Dep { name:"groom" }
         Dep { name:"pulse" }
-        Dep { name:"cuepcm" }
-        Dep { name:"pcmcurve" }
     ]
 }
