@@ -1,0 +1,10 @@
+Package {
+    name: "fitmesh"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "clearance" }
+        Dep { name: "footing" }
+        Dep { name: "meshframe" }
+        Dep { name: "travel" }
+    ]
+}

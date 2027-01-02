@@ -1,0 +1,221 @@
+namespace fitmesh
+
+priv fn tile(name:str,x:f32,y:f32) -> meshframe.Part {
+    meshframe.Part { name:name.clone(),
+        positions:[x,y,0.0, x,y,0.25, x+0.25,y,0.0], indices:[0,1,2],
+        normals:[0.0,1.0,0.0, 0.0,1.0,0.0, 0.0,1.0,0.0],
+        colors:[1.0,0.0,0.0, 0.0,0.5,0.0, 0.0,0.0,0.25],
+        uv:[0.0,0.0, 0.0,0.5, 0.75,0.0] }
+}
+
+priv fn base() -> Profile {
+    Profile { axis:[0.0,3.0,0.0],
+        contacts:[Contact { upper:"cap", lower:"floor", followers:["bar"],
+            radius:0.5, down:0.5, up:0.5, speed:0.5 }] }
+}
+
+priv fn sample(y:f32) -> Frame {
+    Frame { held:[true], parts:[tile("cap",0.0,y),tile("floor",0.0,0.0),
+        tile("bar",0.5,1.0),tile("edge",0.0,0.125)] }
+}
+
+priv fn denied(p:Profile,frames:[Frame],code:str,row:u64) -> bool {
+    let ticks:Vec<u64>=[]
+    for i in 0u64..frames.len() { ticks.push(8*i) }
+    try {
+        let _=solve(p,ticks,8,frames)?
+        false
+    }
+    catch { e => e.code==code && e.row==row }
+}
+
+test "рух за іменем незалежно від порядку поверхонь, цілий GLB як еталон" {
+    let a=sample(-0.125)
+    let b=sample(0.25)
+    let first=b.parts[0].clone()
+    b.parts[0]=b.parts[1].clone()
+    b.parts[1]=first
+    let p=std.json.decode<Profile>(std.json.encode(base()))?
+    let fit=solve(p,[7u64,24],16,[a.clone(),b.clone()])?
+    assert fit.len()==2 && fit[0].before[0].distance== -0.125
+    assert fit[1].before[0].distance==0.25 && fit[0].after[0].distance==0.0
+    assert fit[1].after[0].distance==0.0 && fit[1].parts[0].name=="floor"
+    assert fit[1].parts[2].positions[1]==0.75 && fit[0].parts[2].positions[1]==1.125
+    assert a.parts[0].positions[1]== -0.125 && b.parts[1].positions[1]==0.25
+    let want=meshframe.encode([tile("cap",0.0,0.0),tile("floor",0.0,0.0),
+        tile("bar",0.5,1.125),tile("edge",0.0,0.125)])?
+    assert fit[0].glb==want
+}
+
+test "наступна вільна мітка зберігає обмеження швидкості" {
+    let a=sample(-0.25)
+    let b=sample(0.125)
+    b.held[0]=false
+    let fit=solve(base(),[101u64,102],8,[a,b])?
+    assert fit[1].field.goals[0]==0.1875
+    assert fit[1].after[0].distance==0.3125
+}
+
+test "гнучка верхня поверхня та окрема оболонка отримують спільне поле" {
+    let p=base()
+    p.flexible=["cap","edge"]
+    let f=sample(-0.03125)
+    f.parts[0].positions[4]=0.125
+    f.parts[0].positions[7]=0.125
+    let fit=solve(p,[0u64],60,[f.clone()])?
+    assert fit[0].after[0].distance==0.0
+    assert fit[0].parts[3].positions[1]>0.125 && fit[0].parts[3].positions[1]<0.15625
+    assert fit[0].parts[2].positions[1]==1.03125
+    assert fit[0].parts[0].colors==f.parts[0].colors && fit[0].parts[3].uv==f.parts[3].uv
+    assert fit[0].parts[0].indices==f.parts[0].indices
+}
+
+test "різні осі, видимий залишок після обмеження ваги" {
+    let p=base()
+    p.axis=[0.0,0.0,5.0]
+    p.limit=0.0625
+    p.flexible=["cap"]
+    let frame=sample(-0.125)
+    for i in 0u64..frame.parts.len() {
+        for j in 0u64..3 {
+            let y=frame.parts[i].positions[3*j+1]
+            frame.parts[i].positions[3*j+1]=frame.parts[i].positions[3*j+2]
+            frame.parts[i].positions[3*j+2]=y
+            frame.parts[i].normals[3*j+1]=0.0
+            frame.parts[i].normals[3*j+2]=1.0
+        }
+        frame.parts[i].indices=[0,2,1]
+    }
+    let q=solve(p,[1u64],10,[frame])?
+    assert q[0].field.goals[0]==0.125 && q[0].after[0].distance< -0.06249 && q[0].after[0].distance>= -0.125
+    assert q[0].parts[2].positions[2]==1.125
+}
+
+test "дві опори й два різні ходи на одній мітці" {
+    let p=base()
+    p.contacts.push(Contact { upper:"other",lower:"slab",radius:0.4,up:0.25,down:0.125,speed:0.5 })
+    let f=sample(-0.125)
+    f.parts.push(tile("slab",1.0,0.0))
+    f.parts.push(tile("other",1.0,0.0625))
+    f.held.push(true)
+    let q=solve(p,[91u64],3,[f])?
+    assert q[0].after[0].distance==0.0 && q[0].after[1].distance==0.0
+    assert q[0].parts[2].positions[1]==1.125 && q[0].parts[5].positions[1]==0.0
+}
+
+test "відмова на останньому вузлі зберігає і перший кадр" {
+    let clip=[sample(-0.125),sample(-0.375)]
+    let old=meshframe.encode(clip[0].parts)?
+    clip[1].parts[3].uv.pop()?
+    assert denied(base(),clip,"glb",1)
+    assert meshframe.encode(clip[0].parts)?==old && clip[1].parts[3].uv.len()==5
+    clip[1].parts[2].normals.pop()?
+    assert denied(base(),clip,"layout",1)
+}
+
+test "без перекриття немає припущення про нульовий дотик" {
+    let clip=[sample(0.0),sample(0.0)]
+    clip[1].parts[0]=tile("cap",1.0,0.0)
+    assert denied(base(),clip,"disjoint",1)
+    clip[1].parts[0].indices[0]=8
+    assert denied(base(),clip,"measure",1)
+}
+
+test "кожний вузол має одне правило руху" {
+    let p=base()
+    let clip=[sample(0.0)]
+    p.flexible=["floor"]
+    assert denied(p,clip,"fixed",0)
+    p.flexible=["edge","edge"]
+    assert denied(p,clip,"duplicate",0)
+    p.flexible=["bar"]
+    assert denied(p,clip,"duplicate",0)
+    p.flexible=["lost"]
+    assert denied(p,clip,"missing",0)
+    p.flexible=[]
+    p.contacts[0].followers=["cap"]
+    assert denied(p,clip,"duplicate",0)
+    p.contacts[0].followers=[]
+    clip[0].parts[2].name="edge"
+    assert denied(p,clip,"duplicate",0)
+}
+
+test "узгоджені довжини таблиць і коректний поріг" {
+    let p=base()
+    assert denied(p,[],"shape",0)
+    let clip=[sample(0.0)]
+    p.min_det=std.f32.from_bits(0x7fc00000u32)
+    assert denied(p,clip,"threshold",0)
+    p.min_det=1.0
+    clip[0].held=[]
+    assert denied(p,clip,"shape",0)
+    p.contacts=[]
+    assert denied(p,clip,"shape",0)
+}
+
+test "назвати кадр, який потребує завеликого ходу" {
+    let p=base()
+    let clip=[sample(0.0),sample(-0.75)]
+    assert denied(p,clip,"plan",1)
+    assert clip[1].parts[2].positions[1]==1.0
+}
+
+test "напрямок жорсткої нормалі незалежний від величини" {
+    let clip=[sample(-0.125)]
+    let expected=solve(base(),[0u64],600,clip)?
+    clip[0].parts[0].normals[1]=1.0e-30f32
+    clip[0].parts[2].normals[7]=1.0e30f32
+    let before=meshframe.encode(clip[0].parts)?
+    let result=solve(base(),[0u64],600,clip)?
+    assert result[0].glb==expected[0].glb
+    assert result[0].parts[0].normals[1]==1.0 && result[0].parts[2].normals[7]==1.0
+    assert meshframe.encode(clip[0].parts)?==before && clip[0].parts[2].normals[7]==1.0e30f32
+}
+
+test "відмова для жорсткої нормалі нульової довжини" {
+    let clip=[sample(-0.125),sample(-0.125)]
+    clip[1].parts[2].normals[7]=0.0
+    assert denied(base(),clip,"normal",1)
+    assert clip[0].parts[0].positions[1]== -0.125 && clip[1].parts[2].normals[7]==0.0
+}
+
+test "одне округлення звичайної нормалі як при прямому виклику travel" {
+    let clip=[sample(-0.125)]
+    let vertex=[0.0f32,-0.125,0.0, 0.3,0.7,-0.2, 1.0,0.0,0.0,0.0, 1.0,0.0,0.0,0.0]
+    for k in 0u64..3 { clip[0].parts[0].normals[k]=vertex[3+k] }
+    let reference=travel.apply([0.125f64],base().axis,vertex)?
+    let fit=solve(base(),[0u64],600,clip)?
+    for k in 0u64..3 {
+        assert fit[0].parts[0].normals[k]==reference[3+k]
+        assert clip[0].parts[0].normals[k]==vertex[3+k]
+    }
+}
+
+test "одна гнучка накладка на двох окремих нижніх опорах" {
+    let p=base()
+    p.contacts.push(Contact { upper:"cap",lower:"slab",radius:0.5,up:0.25,down:0.125,speed:0.5 })
+    let clip=[sample(-0.015625)]
+    let right=tile("right",1.0,0.03125)
+    for v in right.positions { clip[0].parts[0].positions.push(v) }
+    for v in right.normals { clip[0].parts[0].normals.push(v) }
+    for v in right.colors { clip[0].parts[0].colors.push(v) }
+    for v in right.uv { clip[0].parts[0].uv.push(v) }
+    for v in right.indices { clip[0].parts[0].indices.push(v+3) }
+    clip[0].parts.push(tile("slab",1.0,0.0))
+    clip[0].held.push(true)
+    let initial=meshframe.encode(clip[0].parts)?
+    assert denied(p,clip,"duplicate",0)
+    p.flexible=["cap"]
+    let fit=solve(p,[7u64],600,clip)?
+    assert fit[0].field.goals==[0.015625f64,-0.03125]
+    assert fit[0].after[0].distance>fit[0].before[0].distance
+    assert fit[0].after[1].distance<fit[0].before[1].distance
+    assert fit[0].parts[2].positions[1]==1.015625
+    let swap=p.contacts[1].clone()
+    p.contacts[1]=p.contacts[0].clone()
+    p.contacts[0]=swap
+    assert solve(p,[7u64],600,clip)?[0].glb==fit[0].glb
+    p.contacts[0].lower="floor"
+    assert denied(p,clip,"duplicate",0)
+    assert meshframe.encode(clip[0].parts)?==initial
+}
