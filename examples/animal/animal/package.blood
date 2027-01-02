@@ -1,1 +1,1 @@
-Package { name: "animal", deps: [Dep { name: "orbit" }, Dep { name: "azimuth" }, Dep { name: "reed" }], ffi: Ffi { symbols: ["orbit_mesh","reed_tangents","azimuth_scatter"] } }
+Package { name: "animal", deps: [Dep { name: "face" }, Dep { name: "fibre" }, Dep { name: "groom" }], ffi: Ffi { symbols: ["orbit_mesh","reed_tangents","azimuth_scatter"] } }

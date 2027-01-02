@@ -95,7 +95,7 @@ pub fn solve(c:Chain,pivots:[articulation.V],origin:articulation.V,target:articu
     let r=target.r
     let aim=[origin.x,origin.y,origin.z,d.x,d.y,d.z,r.x,r.y,r.z,r.w]
     let keys=[0.0f64;30]
-    let rc=linkage.solve(rest,aim,c.axis,c.side,c.share,mut keys)
+    let rc=rig.linkage(rest,aim,c.axis,c.side,c.share,mut keys)
     if rc!=1 {fail error("linkage","chain[${c.start}]","check plane, side and reach (linkage $rc)")}
     for j in 0u64..3u64 {
         let a=j*10

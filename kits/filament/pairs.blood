@@ -26,14 +26,14 @@ fn couple(roots:[f32],ends:[u32],links:[f32],a:u64,b:u64,w:[f32],i:u64,
     }
     let row=[distance.to_f32(),w[0],w[1],w[2],w[3]]
     let pull=[0.0f32]
-    try { capillary.bridge_pull(row,mut pull)? } catch { e => fail error(-4,i,e.message) }
+    try { groom.bridge_pull(row,mut pull)? } catch { e => fail error(-4,i,e.message) }
     // Вісь X локальної системи спрямована від B до A.
     // Ізотропний контакт у ній дає скалярну поправку без обертання.
     let after=std.num.max(0.0f64,distance-pull[0].to_f64())
     let anchor=if norm(fallback)>0.0 {1.0f32} else {0.0f32}
     let pair=[after.to_f32(),0.0,0.0,anchor,0.0,0.0,w[4],w[5],w[2]]
     let drag=[0.0f32;3]
-    if tuft.contact(pair,mut drag)!=1 { fail error(-4,i,"перевір зазор і напрямок розділення") }
+    if groom.tuft_contact(pair,mut drag)!=1 { fail error(-4,i,"перевір зазор і напрямок розділення") }
     let goal=w[4].to_f64()
     let target=std.f64.clamp(after+2.0*drag[0].to_f64(),std.num.min(after,goal),std.num.max(after,goal))
     if target==distance { return distance.to_f32() }

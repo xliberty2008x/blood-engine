@@ -61,12 +61,12 @@ def main():
         if args.lib:
             path=args.lib.resolve(strict=True)
         else:
-            cwd=Path(tmp)/'cushion'
+            cwd=Path(tmp)/'rings'
             cwd.mkdir()
-            for src in (Path(__file__).resolve().parents[2]/'cushion').glob('*.blood'):
+            for src in (Path(__file__).resolve().parents[2]/'rings').glob('*.blood'):
                 shutil.copyfile(src,cwd/src.name)
             path=Path(tmp)/('model.dylib' if sys.platform=='darwin' else 'model.so')
-            subprocess.run([args.blood.resolve(strict=True),'build','cushion','--emit','cdylib','-o','../'+path.name],
+            subprocess.run([args.blood.resolve(strict=True),'build','rings','--emit','cdylib','-o','../'+path.name],
                            cwd=cwd,check=True,stdout=sys.stderr)
         api=ct.CDLL(str(path))
         t=perf_counter()

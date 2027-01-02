@@ -1,0 +1,5 @@
+Package {
+    name: "face"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["fixation_local", "orbit_mesh", "blink_*", "lidarc_*", "labial_*", "seam_close"] }
+}
