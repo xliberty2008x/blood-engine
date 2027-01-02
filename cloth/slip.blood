@@ -1,0 +1,203 @@
+/// Points of a sheet that go to new places all at once must not take one part of it through another.
+namespace cloth
+
+/// So often a move that takes a part of the sheet through another is halved, and then it is taken back.
+const HALVES: u64 = 6
+const BACKS: u64 = 4
+/// A move takes the sheet along for so many cells around, the less the farther they are.
+const TAKES: f64 = 3.0
+
+/// A point moves to another place, or as far as its way there is free.
+priv fn Sheet.push(mut s: Sheet, ground: contact.Shape, i: u64, to: contact.V) { put(mut s.x, i, ground.reach(at(s.x, i), to, s.gap())) }
+
+/// Its points have moved here from `was`. Where that took a part of the sheet through the rest of it, they go back as
+/// far as they have to. Where it went through itself already, there is no side to go back to.
+fn Sheet.slip(mut s: Sheet, was: [f64], ground: contact.Shape) {
+    let crowded = s.crowded(0.0)
+    if !crowded.contains(true) || !s.grow() { return }
+    let bad = s.crossed(crowded)
+    if !bad.contains(true) { return }
+    let lost = s.crossed_at(was, crowded)
+    for turn in 0..HALVES + BACKS {
+        for i in 0..bad.len() { if lost[i] || at(was, i).sub(at(s.x, i)).long() == 0.0 { bad[i] = false } }
+        if !bad.contains(true) { return }
+        let (far, part): (Vec<f64>, f64) = (s.cells_to(bad), if turn < HALVES { 0.5 } else { 1.0 })
+        for i in 0..far.len() {
+            let much = part * (1.0 - far[i] / TAKES)
+            if much > 0.0 { s.push(ground, i, at(s.x, i).add(at(was, i).sub(at(s.x, i)).mul(much))) }
+        }
+        if !s.grow() { return }
+        bad = s.crossed(crowded)
+    }
+}
+
+/// A sheet with smaller cells is nowhere worse than the one before. Where its threads are longer than the share
+/// `tight`, where it is deeper than `deep` in what is around it or goes through itself, it goes back to `flat`, with
+/// the new points in the middle between the old ones, and as much around that as it takes.
+fn Sheet.mend(mut s: Sheet, flat: [f64], all: contact.Shape, ground: contact.Shape, tight: f64, deep: f64) {
+    let crowded = s.crowded(0.0)
+    let lost = s.crossed_at(flat, crowded)
+    let (here, back, near): (Vec<f64>, Vec<f64>, f64) = (s.x.clone(), Vec.filled(s.cols * s.rows, 0.0), TAKES)
+    loop {
+        let bad = if s.grow() { s.crossed(crowded) } else { Vec.filled(back.len(), false) }
+        let (across, along, depths) = (s.stretched(false), s.stretched(true), s.depths(all, ground))
+        for i in 0..bad.len() {
+            if lost[i] { bad[i] = false }
+            if across[i] > tight { bad[i] = true; bad[i + 1] = true }
+            if along[i] > tight { bad[i] = true; bad[i + s.cols] = true }
+            if depths[i] > deep { bad[i] = true }
+        }
+        // What is back already is as good as it was.
+        for i in 0..bad.len() { if back[i] == 1.0 { bad[i] = false } }
+        if !bad.contains(true) { return }
+        let far = s.cells_to(bad)
+        for i in 0..far.len() {
+            back[i] = std.f64.max(back[i], std.num.clamp(2.0 - far[i] / near, 0.0, 1.0))
+            put(mut s.x, i, at(here, i).mul(1.0 - back[i]).add(at(flat, i).mul(back[i])))
+        }
+        near *= 2.0
+    }
+}
+
+/// How many cells it is from each point to the nearest marked one.
+priv fn Sheet.cells_to(s: Sheet, marked: [bool]) -> Vec<f64> {
+    let far = Vec.from_fn(marked.len(), |k| if marked[k] { 0.0 } else { 1.0e9 })
+    // Once from the first point to the last and once back, each time from the neighbours that have been before.
+    for back in [false, true] {
+        for q in 0..far.len() {
+            let k = if back { far.len() - 1 - q } else { q }
+            let (u, v) = (k % s.cols, k / s.cols)
+            for (x, y, more) in [(1u64, 0u64, 1.0f64), (0, 1, 1.0), (1, 1, 1.414)] {
+                if back {
+                    if u + x < s.cols && v + y < s.rows { far[k] = std.f64.min(far[k], far[k + y * s.cols + x] + more) }
+                    if x * y > 0 && u > 0 && v + 1 < s.rows { far[k] = std.f64.min(far[k], far[k + s.cols - 1] + more) }
+                } else {
+                    if u >= x && v >= y { far[k] = std.f64.min(far[k], far[k - y * s.cols - x] + more) }
+                    if x * y > 0 && v > 0 && u + 1 < s.cols { far[k] = std.f64.min(far[k], far[k - s.cols + 1] + more) }
+                }
+            }
+        }
+    }
+    far
+}
+
+/// An edge of the sheet, from point `i` to point `j`, the points across from it in the one or two triangles that it
+/// belongs to, and another triangle that it goes through.
+@derive(Copy)
+priv struct Cross { i: u64, j: u64, beside: [u64; 2], f: [u64; 3] }
+/// There is no such point.
+const MISSING: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// Where edges of the marked points go through the sheet somewhere else.
+priv fn Sheet.crosses(s: Sheet, marked: [bool]) -> Vec<Cross> {
+    let out: Vec<Cross> = []
+    let hits: Vec<collide.Hit> = []
+    let n = s.cols * s.rows
+    for k in 0..n {
+        if !marked[k] { continue }
+        // Threads across and along, and the edge between the two triangles of a cell.
+        let (left, right, up, down) = (k % s.cols > 0, k % s.cols + 1 < s.cols, k >= s.cols, k + s.cols < n)
+        let edges = [
+            (right, k, k + 1, [if down { k + s.cols } else { MISSING }, if up { k + 1 - s.cols } else { MISSING }])
+            (down, k, k + s.cols, [if right { k + 1 } else { MISSING }, if left { k + s.cols - 1 } else { MISSING }])
+            (right && down, k + 1, k + s.cols, [k, k + s.cols + 1])
+        ]
+        for (there, i, j, beside) in edges {
+            if !there { continue }
+            let (p, q) = (at(s.x, i), at(s.x, j))
+            let mid = p.add(q).mul(0.5)
+            s.tree[0].near([mid.x.to_f32(), mid.y.to_f32(), mid.z.to_f32()], (0.5 * q.sub(p).long()).to_f32(), mut hits) catch { _ => continue }
+            for h in hits {
+                let cell = h.triangle / 2
+                let m = cell / (s.cols - 1) * s.cols + cell % (s.cols - 1)
+                let f = if h.triangle % 2 == 0 { [m, m + s.cols, m + 1] } else { [m + 1, m + s.cols, m + s.cols + 1] }
+                if f[0] == i || f[1] == i || f[2] == i || f[0] == j || f[1] == j || f[2] == j { continue }
+                let (a, b, c) = (at(s.x, f[0]), at(s.x, f[1]), at(s.x, f[2]))
+                let face = b.sub(a).cross(c.sub(a))
+                let (from, to) = (p.sub(a).dot(face), q.sub(a).dot(face))
+                if from * to >= 0.0 { continue }
+                let x = p.add(q.sub(p).mul(from / (from - to)))
+                if b.sub(a).cross(x.sub(a)).dot(face) < 0.0 || c.sub(b).cross(x.sub(b)).dot(face) < 0.0 || a.sub(c).cross(x.sub(c)).dot(face) < 0.0 { continue }
+                out.push(Cross { i, j, beside, f })
+            }
+        }
+    }
+    out
+}
+
+/// The points that have to do with that.
+priv fn Sheet.crossed(s: Sheet, marked: [bool]) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(s.cols * s.rows, false)
+    for c in s.crosses(marked) { for e in [c.i, c.j, c.f[0], c.f[1], c.f[2]] { out[e] = true } }
+    out
+}
+
+/// The same with the points at `x`. Where nobody can tell, all of them may.
+priv fn Sheet.crossed_at(mut s: Sheet, x: [f64], marked: [bool]) -> Vec<bool> {
+    let here = s.x.clone()
+    s.x = Vec.from_fn(x.len(), |q| x[q])
+    let out = if s.grow() { s.crossed(marked) } else { Vec.filled(marked.len(), true) }
+    s.x = here
+    out
+}
+
+/// The lines where the sheet goes through itself are made shorter by moves of this share of a cell, until that has been
+/// of no use for so many moves.
+const SHIFT: f64 = 0.1
+const USELESS: u64 = 20
+
+/// Add a move at the middle of three points to all around it, and how much it counts for each of them.
+priv fn Sheet.drag(s: Sheet, mut way: Vec<f64>, mut count: Vec<f64>, f: [u64; 3], go: contact.V) {
+    let (u, v) = ((f[0] % s.cols + f[1] % s.cols + f[2] % s.cols).to_f64() / 3.0, (f[0] / s.cols + f[1] / s.cols + f[2] / s.cols).to_f64() / 3.0)
+    let (left, top, wide) = (std.f64.max(0.0, u - TAKES).to_u64(), std.f64.max(0.0, v - TAKES).to_u64(), (2.0 * TAKES).to_u64() + 2)
+    for j in top..std.num.min(top + wide, s.rows) {
+        for i in left..std.num.min(left + wide, s.cols) {
+            let (x, y) = (i.to_f64() - u, j.to_f64() - v)
+            let much = 1.0 - std.f64.sqrt(x * x + y * y) / TAKES
+            if much <= 0.0 { continue }
+            plus(mut way, j * s.cols + i, go.mul(much))
+            count[j * s.cols + i] += much
+        }
+    }
+}
+
+/// Take the sheet out of itself. Which side is right nobody knows there, but where two parts of it go through each
+/// other there is a line, and as it gets shorter and shorter it ends: see Volino and Magnenat-Thalmann, Resolving
+/// surface collisions through intersection contour minimization, 2006. Returns whether it was through itself.
+fn Sheet.untangle(mut s: Sheet, ground: contact.Shape) -> bool {
+    let marked = s.crowded(0.0)
+    if !marked.contains(true) { return false }
+    let step = SHIFT * std.f64.min(s.across(), s.along())
+    let (best, first, least, idle): (Vec<f64>, u64, u64, u64) = (s.x.clone(), 0, MISSING, 0)
+    while s.grow() {
+        let all = s.crosses(marked)
+        if least == MISSING { first = all.len() }
+        if all.len() < least { best = s.x.clone(); least = all.len(); idle = 0 } else { idle += 1 }
+        if least == 0 || idle == USELESS { break }
+        let (way, count): (Vec<f64>, Vec<f64>) = (Vec.filled(s.x.len(), 0.0), Vec.filled(s.cols * s.rows, 0.0))
+        for c in all {
+            let (p, q) = (at(s.x, c.i), at(s.x, c.j))
+            let a = at(s.x, c.f[0])
+            let (edge, face) = (q.sub(p).unit(), at(s.x, c.f[1]).sub(a).cross(at(s.x, c.f[2]).sub(a)).unit())
+            let through = edge.dot(face)
+            if std.f64.abs(through) < 0.1 { through = if through < 0.0 { -0.1 } else { 0.1 } }
+            let go = contact.vec(0.0, 0.0, 0.0)
+            for b in c.beside {
+                if b == MISSING { continue }
+                // The line goes from the edge into this triangle.
+                let side = at(s.x, b).sub(p)
+                side = side.sub(edge.mul(side.dot(edge)))
+                let line = face.cross(edge.cross(side)).unit()
+                if line.dot(side) < 0.0 { line = line.mul(-1.0) }
+                go = go.add(line.sub(face.mul(line.dot(edge) / through)))
+            }
+            let long = go.long()
+            if long > 1.0 { go = go.mul(1.0 / long) }
+            s.drag(mut way, mut count, [c.i, c.j, c.i], go)
+            s.drag(mut way, mut count, c.f, go.mul(-1.0))
+        }
+        for i in 0..count.len() { if count[i] > 0.0 && s.mass[i] < FIRM { s.push(ground, i, at(s.x, i).add(at(way, i).mul(step / std.f64.max(1.0, count[i])))) } }
+    }
+    s.x = best
+    first > 0
+}

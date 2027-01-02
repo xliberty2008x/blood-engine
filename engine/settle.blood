@@ -2,6 +2,9 @@
 /// calculation itself, which is done once, and the check whether what it left still belongs to the scene.
 namespace engine
 
+/// Cells of a cloth in a picture, in metres. Larger ones are seen as corners in a fold from a few steps away.
+const PICTURED: f64 = 0.006
+
 /// The numbers of a cloth as the solver takes them. Call it for a row whose vectors are whole.
 fn ClothDoc.plan(c: ClothDoc) -> cloth.Plan {
     let fabric = cloth.Fabric.named(c.fabric) ?? cloth.Fabric { weight: 0.0, bend: 0.0, thickness: 0.0 }
@@ -19,7 +22,7 @@ fn ClothDoc.plan(c: ClothDoc) -> cloth.Plan {
     }
     let ties: Vec<cloth.Tie> = []
     for t in c.tie { ties.push(cloth.Tie { at: contact.vec(t.at[0], t.at[1], t.at[2]), radius: t.radius, height: t.height }) }
-    cloth.Plan { fabric, width: c.size[0], length: c.size[1], at: solid(t.origin), across: solid(t.x).unit(), along: solid(t.z).unit(), holds, ties, cell: c.cell_mm * 0.001 }
+    cloth.Plan { fabric, width: c.size[0], length: c.size[1], at: solid(t.origin), across: solid(t.x).unit(), along: solid(t.z).unit(), holds, ties, cell: c.cell_mm * 0.001, drawn: PICTURED }
 }
 
 fn solid(v: bloodshot.V3) -> contact.V { contact.vec(v.x.to_f64(), v.y.to_f64(), v.z.to_f64()) }

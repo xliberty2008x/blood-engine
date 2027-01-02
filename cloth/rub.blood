@@ -158,6 +158,15 @@ fn Sheet.apart(s: Sheet) -> f64 { std.f64.max(s.fabric.thickness + 2.0 * AIRY, s
 fn Sheet.grow(mut s: Sheet) -> bool {
     let points: Vec<f32> = Vec.with_capacity(s.x.len())
     for i in 0..3 * s.cols * s.rows { points.push(s.x[i].to_f32()) }
+    if s.grown(points) { return true }
+    // Where corners of a cell meet, it has no area, and no tree takes it. A few of the smallest steps that such a
+    // number can make part them.
+    let seed = 0x9E3779B97F4A7C15u64
+    for q in 0..points.len() { points[q] += (chance(mut seed) * (0.000002 + 0.0000004 * std.f64.abs(points[q].to_f64()))).to_f32() }
+    s.grown(points)
+}
+/// The same with the points at `points`.
+priv fn Sheet.grown(mut s: Sheet, points: [f32]) -> bool {
     if s.tree.len() > 0 { s.tree[0].refit(points) catch { _ => return false }; return true }
     let cells: Vec<u32> = Vec.with_capacity((s.cols - 1) * (s.rows - 1) * 6)
     for j in 0..s.rows - 1 {

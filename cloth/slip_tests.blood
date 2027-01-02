@@ -1,0 +1,110 @@
+/// Sheets whose points are moved many at once, or halved for a picture: nothing of them goes through the rest.
+namespace cloth
+
+/// Half a turn of 2 cm has this radius.
+priv const HALF_TURN: f64 = 0.02 / std.f64.PI
+/// A sheet of 1 cm cells, 30 cm wide, whose back half lies over its front half, 13 mm higher.
+priv fn folded() -> Sheet {
+    let s = Sheet.flat(COTTON, (0.3, 0.6), (31, 61), (contact.vec(0.0, 0.0, 0.0), contact.vec(1.0, 0.0, 0.0), contact.vec(0.0, 0.0, 1.0)))
+    for k in 0..s.mass.len() {
+        let t = 0.01 * (k / 31).to_f64()
+        let (y, z): (f64, f64) = if t < 0.29 { (0.0, t) } else if t > 0.31 { (2.0 * HALF_TURN, 0.6 - t) } else { (HALF_TURN - HALF_TURN * std.f64.cos((t - 0.29) / HALF_TURN), 0.29 + HALF_TURN * std.f64.sin((t - 0.29) / HALF_TURN)) }
+        put(mut s.x, k, contact.vec(at(s.x, k).x, y, z))
+    }
+    s
+}
+/// A dent in its upper half, this deep in the middle and 5 cm around it.
+priv fn Sheet.dented(mut s: Sheet, deep: f64) {
+    for k in 31 * 31..s.mass.len() {
+        let p = at(s.x, k)
+        let far = (p.x * p.x + (p.z - 0.15) * (p.z - 0.15)) / 0.0025
+        if far < 1.0 { put(mut s.x, k, contact.vec(p.x, p.y - deep * (1.0 - far), p.z)) }
+    }
+}
+
+test "cloth: points that went through another layer go back as far as they have to, and no others do" {
+    let s = folded()
+    let was = s.x.clone()
+    s.dented(0.03)
+    let aside = 5u64 * 31 + 3
+    put(mut s.x, aside, at(was, aside).sub(contact.vec(0.0, 0.004, 0.0)))
+    assert tangled(s.x, s.cols, s.rows) > 20
+    s.slip(was, contact.Shape {})
+    assert tangled(s.x, s.cols, s.rows) == 0
+    assert at(s.x, aside).y == -0.004
+    // The dent is still as deep as there is room for, give or take a halving.
+    let low = 1.0f64
+    for k in 31 * 31..s.mass.len() { low = std.f64.min(low, at(s.x, k).y) }
+    assert low > 0.0 && low < 2.0 * HALF_TURN - 0.004
+}
+
+test "cloth: where two points of a sheet are at one place, the rest of it still keeps apart" {
+    let s = folded()
+    put(mut s.x, 1, at(s.x, 0))
+    let was = s.x.clone()
+    s.dented(0.03)
+    s.slip(was, contact.Shape {})
+    assert tangled(s.x, s.cols, s.rows) == 0
+}
+
+test "cloth: two layers that are through each other come apart, and neither goes into what they lie on" {
+    let table = Things {}
+    table.block(contact.vec(-0.3, -0.1, -0.3), contact.vec(0.3, -COTTON.gap(), 0.6))
+    // In the air, and on a table, where the lower one cannot give way.
+    for (ground, deep, least) in [(contact.Shape {}, 0.018f64, -0.01f64), (table.shape()?, 0.0133, -0.0001)] {
+        let s = folded()
+        s.dented(deep)
+        let here = s.x.clone()
+        assert tangled(s.x, s.cols, s.rows) > 10
+        assert s.untangle(ground)
+        assert tangled(s.x, s.cols, s.rows) == 0
+        for k in 0..s.mass.len() {
+            let (p, q) = (at(here, k), at(s.x, k))
+            assert p.sub(q).long() < 0.01 && q.y > least
+            if std.f64.abs(p.x) > 0.1 { assert p.sub(q).long() == 0.0 }
+        }
+    }
+}
+
+test "cloth: a finer sheet goes back to how it was where it is worse, and only there" {
+    let flat = Sheet.flat(COTTON, (0.4, 0.4), (41, 41), (contact.vec(0.0, 0.0, 0.0), contact.vec(1.0, 0.0, 0.0), contact.vec(0.0, 0.0, 1.0)))
+    // Low waves, and one point far out.
+    let s = Sheet.flat(COTTON, (0.4, 0.4), (41, 41), (contact.vec(0.0, 0.0, 0.0), contact.vec(1.0, 0.0, 0.0), contact.vec(0.0, 0.0, 1.0)))
+    for k in 0..s.mass.len() { let p = at(s.x, k); put(mut s.x, k, contact.vec(p.x, 0.002 * std.f64.sin(40.0 * p.x), p.z)) }
+    let waves = s.x.clone()
+    let out = 10u64 * 41 + 10
+    put(mut s.x, out, at(s.x, out).add(contact.vec(0.0, 0.01, 0.0)))
+    s.mend(flat.x, contact.Shape {}, contact.Shape {}, 0.02, 0.0005)
+    assert s.tightest().0 <= 0.02 && at(s.x, out).y == 0.0
+    for k in 0..s.mass.len() { if k % 41 > 20 { assert at(s.x, k).sub(at(waves, k)).long() == 0.0 } }
+    // Over a table the waves stay where they go up, and lie flat where they would go into it.
+    let table = Things {}
+    table.block(contact.vec(-0.3, -0.1, -0.3), contact.vec(0.3, -COTTON.gap(), 0.3))
+    let wood = table.shape()?
+    s.mend(flat.x, wood, wood, 0.02, 0.0005)
+    assert s.deepest(wood, wood).0 <= 0.0005
+    let high = 0.0f64
+    for k in 0..s.mass.len() { high = std.f64.max(high, at(s.x, k).y) }
+    assert high > 0.0015
+}
+
+test "cloth: for its picture a cloth gets small cells, and it is nowhere worse for that" {
+    // A ball that has sunk in deep squeezes the folds of a blanket around its foot.
+    let (radius, deep, fabric) = (0.06f64, 0.06f64, Fabric.named("blanket") ?? COTTON)
+    let (soft, ball) = (hollow(radius, deep, 100), Things {})
+    let mid = contact.vec(0.0, radius - deep, 0.0)
+    ball.ball(mid, radius)
+    let plan = Plan { fabric, width: 0.4, length: 0.4, cell: 0.02, at: contact.vec(0.0, 0.01, 0.0) }
+    let was = drape_under(plan, soft.corners(), [ball.corners()])?
+    let d = drape_under(Plan { drawn: 0.006, ..plan }, soft.corners(), [ball.corners()])?
+    assert was.cols == 21 && d.cols == 81 && d.rows == 81
+    assert d.stretch == was.stretch && d.deep == was.deep && d.calm()
+    assert tangled(d.points, d.cols, d.rows) == 0
+    // Under the ball there was hardly room for it. There it comes no nearer than the middles of its first cells.
+    let near = radius
+    for k in 0..20u64 * 21 { if k % 21 < 20 { near = std.f64.min(near, at(was.points, k + 1).add(at(was.points, k + 21)).mul(0.5).sub(mid).long()) } }
+    assert near > radius - 3.0 * fabric.gap()
+    for k in 0..d.cols * d.rows { assert at(d.points, k).sub(mid).long() > near - 0.0001 }
+    // It still lies as it did.
+    for k in 0..was.cols * was.rows { assert at(was.points, k).sub(d.at(4 * (k % 21), 4 * (k / 21))).long() < 0.01 }
+}

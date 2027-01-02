@@ -105,7 +105,7 @@ pub struct Sheet {
     slick: bool = false
     /// The points that are held, and where they go.
     pins: Vec<Pin> = []
-    /// Those of them that lie under a thing, and which things are under the cloth after all.
+    /// The points that lie right under a thing, and which things are under the cloth after all.
     pressed: Vec<u64> = []
     under: Vec<u64> = []
     /// What brings points out of the things they are in, and is there any? That is no motion, and gives them
@@ -687,39 +687,46 @@ priv fn Sheet.open(mut s: Sheet, square: f64) {
 /// where a ring holds it may be tighter: the thinner it is, the tighter.
 const STRIP: f64 = 0.025
 
-/// The largest stretch of a strip of the cloth, as a share of its length, and where that is. Right under a thing
-/// nobody sees it, and there the cloth is held as it was pressed.
+/// How much too long a strip of the cloth is around each piece of thread, across or `down`, as a share of its length.
+/// Right under a thing nobody sees it, and there the cloth is as it was pressed.
+fn Sheet.stretched(s: Sheet, down: bool) -> Vec<f64> {
+    let (out, under): (Vec<f64>, Vec<bool>) = (Vec.filled(s.mass.len(), 0.0), Vec.filled(s.mass.len(), false))
+    for i in s.pressed { under[i] = true }
+    // Pieces of threads, how many threads lie side by side, and how far apart.
+    let (n, lines, step, over) = if down { (s.rows - 1, s.cols, s.cols, 1u64) } else { (s.cols - 1, s.rows, 1u64, s.cols) }
+    let (rest, wide) = if down { (s.along(), s.across()) } else { (s.across(), s.along()) }
+    let near = std.f64.ceil(0.5 * STRIP / wide + 0.5).to_u64()
+    let more: Vec<f64> = Vec.filled(lines, 0.0)
+    for i in 0..n {
+        for l in 0..lines {
+            let k = l * over + i * step
+            more[l] = if under[k] && under[k + step] { 0.0 } else { std.f64.max(0.0, at(s.x, k + step).sub(at(s.x, k)).long() / rest - 1.0) }
+        }
+        for l in 0..lines {
+            // Each thread counts by how much of its own width is in the strip.
+            let (sum, all) = (0.0f64, 0.0f64)
+            for m in (if l > near { l - near } else { 0 })..std.num.min(l + near + 1, lines) {
+                let off = std.f64.abs(m.to_f64() - l.to_f64()) * wide
+                let part = std.f64.min(0.5 * STRIP, off + 0.5 * wide) - std.f64.max(-0.5 * STRIP, off - 0.5 * wide)
+                if part <= 0.0 { continue }
+                sum += part * more[m]
+                all += part
+            }
+            out[l * over + i * step] = sum / all
+        }
+    }
+    out
+}
+
+/// The largest stretch of a strip of the cloth, and where that is.
 fn Sheet.tightest(s: Sheet) -> (f64, contact.V) {
     let (most, place) = (0.0f64, at(s.x, 0))
-    let under: Vec<bool> = Vec.filled(s.mass.len(), false)
-    for i in s.pressed { under[i] = true }
     for down in [false, true] {
-        // Pieces of threads, how many threads lie side by side, and how far apart.
-        let (n, lines, step, over) = if down { (s.rows - 1, s.cols, s.cols, 1u64) } else { (s.cols - 1, s.rows, 1u64, s.cols) }
-        let (rest, wide) = if down { (s.along(), s.across()) } else { (s.across(), s.along()) }
-        let near = std.f64.ceil(0.5 * STRIP / wide + 0.5).to_u64()
-        let more: Vec<f64> = Vec.filled(lines, 0.0)
-        for i in 0..n {
-            for l in 0..lines {
-                let k = l * over + i * step
-                more[l] = if under[k] && under[k + step] { 0.0 } else { std.f64.max(0.0, at(s.x, k + step).sub(at(s.x, k)).long() / rest - 1.0) }
-            }
-            for l in 0..lines {
-                // Each thread counts by how much of its own width is in the strip.
-                let (sum, all) = (0.0f64, 0.0f64)
-                for m in (if l > near { l - near } else { 0 })..std.num.min(l + near + 1, lines) {
-                    let off = std.f64.abs(m.to_f64() - l.to_f64()) * wide
-                    let part = std.f64.min(0.5 * STRIP, off + 0.5 * wide) - std.f64.max(-0.5 * STRIP, off - 0.5 * wide)
-                    if part <= 0.0 { continue }
-                    sum += part * more[m]
-                    all += part
-                }
-                if sum > most * all {
-                    most = sum / all
-                    let k = l * over + i * step
-                    place = at(s.x, k).add(at(s.x, k + step)).mul(0.5)
-                }
-            }
+        let more = s.stretched(down)
+        for k in 0..more.len() {
+            if more[k] <= most { continue }
+            most = more[k]
+            place = at(s.x, k).add(at(s.x, if down { k + s.cols } else { k + 1 })).mul(0.5)
         }
     }
     (most, place)

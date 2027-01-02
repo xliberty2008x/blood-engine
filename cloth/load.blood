@@ -245,7 +245,7 @@ fn Sheet.carries(s: Sheet, loads: [Load]) -> Vec<u64> {
 
 /// What is in the way of the things goes down under them, as far as the ground lets it.
 fn Sheet.make_way(mut s: Sheet, loads: [Load], ground: contact.Shape) {
-    let hits: Vec<collide.Hit> = []
+    let (was, hits): (Vec<f64>, Vec<collide.Hit>) = (s.x.clone(), [])
     for i in 0..s.mass.len() {
         if s.mass[i] >= FIRM { continue }
         let p = at(s.x, i)
@@ -256,6 +256,7 @@ fn Sheet.make_way(mut s: Sheet, loads: [Load], ground: contact.Shape) {
         if covered { p = kept_off(ground, p, s.gap(), mut hits) }
         put(mut s.x, i, p)
     }
+    s.slip(was, ground)
 }
 
 /// The place beside `p` that is `gap` metres in front of all that is nearer than that.
@@ -280,6 +281,16 @@ fn Sheet.pinned(s: Sheet, loads: [Load], ground: contact.Shape) -> Vec<Pin> {
         }
     }
     out
+}
+
+/// What lies right under a thing, or is in it, counts as pressed by it: nobody sees how it lies there.
+fn Sheet.cover(mut s: Sheet, loads: [Load]) {
+    let (known, near): (Vec<bool>, f64) = (Vec.filled(s.mass.len(), false), (FIRMLY - 1.0) * s.gap())
+    for i in s.pressed { known[i] = true }
+    for i in 0..known.len() {
+        let p = at(s.x, i)
+        for l in loads { if !known[i] && l.covers(p.x, p.z) && p.y + near > l.room(p.x, p.z) { known[i] = true; s.pressed.push(i) } }
+    }
 }
 
 /// Is a point inside of something, or nearer to it than `near` metres?

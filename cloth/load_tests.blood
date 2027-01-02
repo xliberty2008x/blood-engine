@@ -3,7 +3,7 @@ namespace cloth
 
 /// Something soft, 60 cm wide, with a hollow where a ball of this radius has sunk in by `deep` metres. The ball
 /// touches it up to where its slope is 1 in 1, or as far as it is in there.
-priv fn hollow(radius: f64, deep: f64, n: u64) -> Things {
+fn hollow(radius: f64, deep: f64, n: u64) -> Things {
     let t = Things {}
     let most = std.f64.min(radius * 0.7, 0.8 * std.f64.sqrt(2.0 * radius * deep - deep * deep))
     let low = radius - deep

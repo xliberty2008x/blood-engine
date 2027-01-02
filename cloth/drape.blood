@@ -4,7 +4,7 @@ namespace cloth
 
 /// Another number when the same plan comes to rest in another shape than before. Who keeps shapes
 /// knows by it which of them are out of date.
-pub const VERSION: u64 = 3
+pub const VERSION: u64 = 4
 
 /// One cloth, from the pattern to where it begins.
 pub struct Plan {
@@ -24,6 +24,9 @@ pub struct Plan {
     pub begin: Option<Begin> = .None
     /// Size of the smallest cells in metres. 0 takes it from the fabric.
     pub cell: f64 = 0.0
+    /// Once it lies still, its cells are halved for the picture until they are no larger than this, in metres, as long
+    /// as it has no more than 100 thousand points. 0: it stays as it was laid.
+    pub drawn: f64 = 0.0
     /// Time steps as a share of the longest ones that are safe. Shorter ones take longer.
     pub pace: f64 = 1.0
 }
@@ -96,7 +99,7 @@ pub fn drape(plan: Plan, ground: contact.Shape) -> Draped fails { Problem } {
     plan.check()?
     let begin = plan.begin ?? plan.find_begin(ground)
     let (s, drift, steps) = drapes(plan, ground, begin, [], ground)
-    s.draped(ground, drift, begin, steps)
+    s.draped(plan, ground, [], ground, drift, begin, steps)
 }
 
 /// The same for a cloth that things stand on. They and the ground are triangles: x, y, z of three corners for
@@ -121,7 +124,8 @@ pub fn drape_under(plan: Plan, ground: [f32], things: [Vec<f32>]) -> Draped fail
         let (s, drift, more) = drapes(plan, base, begin, loads, all)
         steps += more
         if s.under.len() == 0 {
-            let (out, held) = (s.draped(all, drift, begin, steps), s.carries(loads))
+            let held = s.carries(loads)
+            let out = s.draped(plan, base, loads, all, drift, begin, steps)
             out.on = Vec.from_fn(held.len(), |q| on[held[q]])
             out.under = under
             return out
@@ -133,12 +137,61 @@ pub fn drape_under(plan: Plan, ground: [f32], things: [Vec<f32>]) -> Draped fail
 }
 
 /// What is known of a sheet at the end.
-priv fn Sheet.draped(s: Sheet, ground: contact.Shape, drift: f64, begin: Begin, steps: u64) -> Draped {
-    let ((stretch, tight_at), (deep, deep_at)) = (s.tightest(), s.deepest(ground))
+priv fn Sheet.draped(move laid: Sheet, plan: Plan, ground: contact.Shape, loads: [Load], all: contact.Shape, drift: f64, begin: Begin, steps: u64) -> Draped {
+    // What is measured is the cloth as it came to rest. Its picture is nowhere worse.
+    let s = laid
+    let fast_at = s.liveliest()
+    s.cover(loads)
+    let ((stretch, tight_at), (deep, deep_at)) = (s.tightest(), s.deepest(all, ground))
+    let (s, more) = if plan.drawn > 0.0 && drift < AWAY && stretch < TORN { s.drawn(plan, ground, loads, all, stretch, deep) } else { (s, 0u64) }
     let points = s.x.clone()
     points.truncate(3 * s.cols * s.rows)
-    Draped { cols: s.cols, rows: s.rows, points, drift, stretch, deep, fast_at: s.liveliest(), tight_at, deep_at, begin, steps }
+    Draped { cols: s.cols, rows: s.rows, points, drift, stretch, deep, fast_at, tight_at, deep_at, begin, steps: steps + more }
 }
+
+/// A cloth is drawn with so many points at most.
+const MANY: u64 = 100000
+/// The threads of halved cells get time until they are no longer than they were, or than this share too long. So often
+/// in a row they may get no shorter in that.
+const HARDLY: f64 = 0.01
+const AGAIN: u64 = 3
+/// Where they are longer than this share after that, or this deep in something, the sheet stays as it was.
+const TIGHT: f64 = 0.02
+const INSIDE: f64 = 0.0005
+
+/// The same sheet with smaller cells, for its picture, and the steps that it took. How it lies doesn't change: new
+/// points are on a curve through the old ones, as far as nothing is in the way, and no thread gets longer. `stretch`
+/// and `deep` are what the sheet has.
+priv fn Sheet.drawn(move s: Sheet, plan: Plan, ground: contact.Shape, loads: [Load], all: contact.Shape, stretch: f64, deep: f64) -> (Sheet, u64) {
+    let (out, steps) = (s, 0u64)
+    loop {
+        let (across, along) = (out.across() > plan.drawn, out.along() > plan.drawn)
+        let more = (if across { 2u64 } else { 1 }) * (if along { 2u64 } else { 1 })
+        if more == 1 || more * out.cols * out.rows > MANY { return (out, steps) }
+        let fine = out.finer(ground, across, along)
+        fine.loose = if fine.bands.len() > 0 { PRESSED } else { CLOSE }
+        fine.hold_on(plan, plan.grid().ripple, all, loads, ground)
+        fine.cover(loads)
+        fine.folds = true
+        fine.string(all)
+        let (least, idle) = (1.0e30f64, 0u64)
+        while idle < AGAIN {
+            let was = fine.x.clone()
+            fine.heal(all, plan.pace * fine.quickest())
+            fine.slip(was, all)
+            steps += HEALS
+            let now = fine.tightest().0
+            if now <= std.f64.max(stretch, HARDLY) { break }
+            idle = if now < 0.99 * least { 0 } else { idle + 1 }
+            least = std.f64.min(least, now)
+        }
+        fine.mend(out.middles(across, along), all, ground, std.f64.max(stretch, TIGHT), std.f64.max(deep, INSIDE))
+        out = fine
+    }
+}
+
+/// Halved cells are a little too long or too short. Setting that right is no motion.
+priv fn Sheet.heal(mut s: Sheet, ground: contact.Shape, dt: f64) { for _ in 0..HEALS { s.step(ground, dt, 0.0, 0.0); for i in 0..s.v.len() { s.v[i] = 0.0 } } }
 
 /// The first and the last cells of a plan.
 struct Grid {
@@ -197,6 +250,12 @@ fn drapes(plan: Plan, ground: contact.Shape, begin: Begin, loads: [Load], all: c
         let (gone, still) = s.relax(if level > 0 { all } else { ground }, plan.pace, level == 0, last)
         steps += gone
         drift = still
+        // Where it went through itself in spite of everything, it is taken apart, and rests once more.
+        if last && s.untangle(if level > 0 { all } else { ground }) {
+            let (more, calmed) = s.relax(if level > 0 { all } else { ground }, plan.pace, false, true)
+            steps += more
+            drift = calmed
+        }
         if level == 0 && !begin.straight() && plan.ties.len() > 0 {
             // Bands need a cloth that hangs already.
             for t in plan.ties { s.bands.push(s.band(t)) }
@@ -283,8 +342,7 @@ fn Sheet.relax(mut s: Sheet, ground: contact.Shape, pace: f64, drops: bool, clos
     let swing = std.f64.max(1.0, std.f64.PI * std.f64.sqrt(std.f64.max(s.width, s.length) / (1.5 * GRAVITY)))
     let (ends, high, before, idle, torn) = (swing, 0.0f64, 1.0e30f64, 0u64, 0u64)
     if !drops {
-        // Halved cells are a little too long or too short. Setting that right is no motion.
-        for _ in 0..HEALS { s.step(ground, dt, 0.0, 0.0); for i in 0..s.v.len() { s.v[i] = 0.0 } }
+        s.heal(ground, dt)
         steps = HEALS
         time = HEALS.to_f64() * dt
         was = s.x.clone()
@@ -349,7 +407,23 @@ priv fn Sheet.finer(s: Sheet, ground: contact.Shape, across: bool, along: bool) 
             put(mut out.next, k, ground.reach(at(s.x, (j / q) * s.cols + i / p), to, s.gap()))
         }
     }
-    for j in 0..rows { for i in 0..cols { if i % p == 1 || j % q == 1 { put(mut out.x, j * cols + i, at(out.next, j * cols + i)) } } }
+    for j in 0..rows { for i in 0..cols { if i % p == 1 || j % q == 1 { let k = j * cols + i; put(mut out.x, k, at(out.next, k)) } } }
+    out.slip(s.middles(across, along), ground)
+    let _ = out.untangle(ground)
+    out
+}
+
+/// The points of a sheet with such smaller cells, if the new ones are on the sheet as it is: in the middle of its
+/// threads and its cells.
+priv fn Sheet.middles(s: Sheet, across: bool, along: bool) -> Vec<f64> {
+    let (p, q) = (if across { 2u64 } else { 1 }, if along { 2u64 } else { 1 })
+    let out: Vec<f64> = []
+    for j in 0..q * (s.rows - 1) + 1 {
+        for i in 0..p * (s.cols - 1) + 1 {
+            let m = at(s.x, (j / q) * s.cols + i / p + i % p).add(at(s.x, (j / q + j % q) * s.cols + i / p)).mul(0.5)
+            out.push(m.x); out.push(m.y); out.push(m.z)
+        }
+    }
     out
 }
 

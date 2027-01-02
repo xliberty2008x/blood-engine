@@ -28,22 +28,22 @@ priv fn Draped.inside(d: Draped, t: Things) -> f64 {
 }
 
 /// How many pieces of thread go through the cloth somewhere else.
-priv fn Draped.tangled(d: Draped) -> u64 {
+fn tangled(points: [f64], cols: u64, rows: u64) -> u64 {
     let n = 0u64
-    for k in 0..d.cols * d.rows {
-        for step in [1u64, d.cols] {
-            if (if step == 1 { k % d.cols + 1 == d.cols } else { k + step >= d.cols * d.rows }) { continue }
-            let (p, q) = (at(d.points, k), at(d.points, k + step))
+    for k in 0..cols * rows {
+        for step in [1u64, cols] {
+            if (if step == 1 { k % cols + 1 == cols } else { k + step >= cols * rows }) { continue }
+            let (p, q) = (at(points, k), at(points, k + step))
             let (lo, hi) = (std.f64.min(p.y, q.y), std.f64.max(p.y, q.y))
-            for j in 0..d.rows - 1 {
-                for i in 0..d.cols - 1 {
-                    let c = j * d.cols + i
-                    let four = [c, c + 1, c + d.cols, c + d.cols + 1]
-                    let y = [d.points[3 * four[0] + 1], d.points[3 * four[1] + 1], d.points[3 * four[2] + 1], d.points[3 * four[3] + 1]]
+            for j in 0..rows - 1 {
+                for i in 0..cols - 1 {
+                    let c = j * cols + i
+                    let four = [c, c + 1, c + cols, c + cols + 1]
+                    let y = [points[3 * four[0] + 1], points[3 * four[1] + 1], points[3 * four[2] + 1], points[3 * four[3] + 1]]
                     if (y[0] < lo && y[1] < lo && y[2] < lo && y[3] < lo) || (y[0] > hi && y[1] > hi && y[2] > hi && y[3] > hi) { continue }
                     for f in [[four[0], four[2], four[1]], [four[1], four[2], four[3]]] {
                         if f[0] == k || f[1] == k || f[2] == k || f[0] == k + step || f[1] == k + step || f[2] == k + step { continue }
-                        let (a, b, e) = (at(d.points, f[0]), at(d.points, f[1]), at(d.points, f[2]))
+                        let (a, b, e) = (at(points, f[0]), at(points, f[1]), at(points, f[2]))
                         let face = b.sub(a).cross(e.sub(a))
                         let (from, to) = (p.sub(a).dot(face), q.sub(a).dot(face))
                         if from * to >= 0.0 { continue }
@@ -56,6 +56,7 @@ priv fn Draped.tangled(d: Draped) -> u64 {
     }
     n
 }
+priv fn Draped.tangled(d: Draped) -> u64 { tangled(d.points, d.cols, d.rows) }
 
 test "cloth: neither a sharp edge nor a ball goes into the sheet, between its points either" {
     let (box, ball) = (Things {}, Things {})
