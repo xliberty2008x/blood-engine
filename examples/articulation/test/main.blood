@@ -1,0 +1,122 @@
+namespace analytic
+
+@derive(std.Json)
+struct Evidence {
+    pole:f64=0.0
+    turn:f64=0.0
+    min_y:f64=10.0
+    planted:f64=0.0
+    drift:f64=0.0
+    supports:u64=0
+    lift:Vec<f64>=[]
+    peak:f64=0.0
+    silent:f64=0.0
+    reaction_samples:Vec<u64>=[]
+    travel:f64=0.0
+    sweep:f64=0.0
+    flags:f64=0.0
+    turn_y:f64=0.0
+}
+
+// Measure the actual skinned surfaces, not only the target of each IK chain.
+// Both fixtures have a flat ground at y=0 and one stride per support.
+fn check(p:compose.Profile,active:[u8],silent:[u8]) -> Evidence fails {rigglb.Problem} {
+    let data=rigglb.read(active,0)?
+    let mute=rigglb.read(silent,0)?
+    let clip=data.clips[0]
+    let n=data.parents.len()
+    let count=data.vertices.len()/14
+    assert data.parents==mute.parents && data.vertices==mute.vertices && data.indices==mute.indices
+    assert clip.times==mute.clips[0].times && clip.times.len()==p.clock.count()
+    assert n==p.bones.len() && p.contacts.len()==2
+    let out=Evidence{}
+    let shape=p.layers[0].ovals[0]
+    let center=p.bones[shape.skin.a].pivot
+    let pole=articulation.v(data.vertices[0].to_f64(),data.vertices[1].to_f64(),data.vertices[2].to_f64())
+    out.pole=pole.sub(center.sub(articulation.V{y:shape.size.y})).len()
+    assert out.pole<0.0001
+    let probe:Vec<u8>=[]
+    out.turn=std.num.max(known(1.0,0.625,1.0,mut probe),known(-1.0,1.75,0.375,mut probe))
+    let world=Vec.filled(12*n,0.0f32)
+    let palette=Vec.filled(12*n,0.0f32)
+    let mesh=Vec.filled(6*count,0.0f32)
+    out.lift=Vec.filled(p.contacts.len(),0.0)
+    let marker=n
+    for d in p.drives { if d.reaction is .Some(_) {marker=d.joint} }
+    assert marker<n && data.names[marker]=="Marker"
+    let low=0.0
+    let high=0.0
+    for k in 0u64..clip.times.len() {
+        let t=k.to_f64()/(p.clock.steps*p.clock.fps).to_f64()
+        assert clip.times[k]==t.to_f32()
+        assert rig.pose(data.parents,data.bind,clip.keys,k,k,0.0f32,mut world,mut palette)==1
+        assert rig.skin(data.vertices,palette,mut mesh)==1
+        for i in 0u64..count {out.min_y=std.num.min(out.min_y,mesh[6*i+1].to_f64())}
+        for j in 0u64..p.contacts.len() {
+            let a=p.contacts[j]
+            let id=a.chain.end
+            let low=10.0
+            for i in 0u64..count {
+                if data.vertices[i*14+10]==id.to_f32() && data.vertices[i*14+6]==1.0f32 {
+                    low=std.num.min(low,mesh[6*i+1].to_f64())
+                }
+            }
+            assert low<1.0
+            out.lift[j]=std.num.max(out.lift[j],low)
+            let stride=a.strides[0]
+            if t<=stride.land-stride.duration || t>=stride.land {
+                out.supports+=1
+                out.planted=std.num.max(out.planted,std.f64.abs(low))
+                let target=if t>=stride.land {a.origin.add(stride.travel)} else {a.origin}
+                let offset=id*12
+                let pos=articulation.v(world[offset+3].to_f64(),world[offset+7].to_f64(),world[offset+11].to_f64())
+                out.drift=std.num.max(out.drift,pos.sub(target).len())
+            }
+        }
+        for j in 0u64..n {
+            for c in 0u64..10u64 {
+                let i=10*(k*n+j)+c
+                let x=clip.keys[i]
+                let y=mute.clips[0].keys[i]
+                if j!=marker {assert x==y}
+                let name=data.names[j]
+                if name=="Base" && c==2 {out.travel=x.to_f64()}
+                if name=="Lens" && c==4 {
+                    low=std.num.min(low,x.to_f64())
+                    high=std.num.max(high,x.to_f64())
+                }
+                if name=="Flap.L" && c==4 {out.sweep=std.num.max(out.sweep,x.to_f64())}
+                if name=="Flag.a" && c==5 {out.flags=std.num.max(out.flags,x.to_f64())}
+                if j==marker && c==3 {
+                    let v=std.f64.abs(x.to_f64())
+                    out.peak=std.num.max(out.peak,v)
+                    out.silent=std.num.max(out.silent,std.f64.abs(y.to_f64()))
+                    if v>0.001 {out.reaction_samples.push(k*p.clock.rate/(p.clock.steps*p.clock.fps))}
+                }
+            }
+        }
+    }
+    assert out.min_y>=-0.0001 && out.planted<0.0001 && out.drift<0.0001 && out.supports>0
+    for y in out.lift {assert y>0.03}
+    assert out.peak>0.1 && out.silent==0.0 && out.reaction_samples.len()==p.cues.len()
+    for i in 0u64..p.cues.len() { assert out.reaction_samples[i]==p.cues[i].mark.event }
+    out.turn_y=high-low
+    assert out.turn_y>0.35 && out.sweep>0.25 && out.flags>0.25
+    assert std.f64.abs(out.travel-p.drives[0].curve.changes[0].amount)<0.0001
+    out
+}
+
+pub fn main() -> u8 needs {std.sys.Stdio,std.sys.Fs,std.sys.Env,std.sys.Process} {
+    let args=std.os.args()
+    if args.len()!=3 {return 2}
+    try {
+        let p=compose.profile(std.sys.Fs.read_text(args[0])?)?
+        let a=check(p,std.sys.Fs.read(args[1])?,std.sys.Fs.read(args[2])?)?
+        std.sys.Stdio.write_out(std.json.encode(a))?
+    } catch {
+        action.Problem{message,..}=>{std.sys.Stdio.eprintln(message);return 1}
+        rigglb.Problem{message,..}=>{std.sys.Stdio.eprintln(message);return 1}
+        _=>{return 1}
+    }
+    0
+}
