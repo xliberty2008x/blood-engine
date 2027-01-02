@@ -233,6 +233,18 @@ def verify_light(folder):
             print(f"sphere {color} r={r}: {100*(value/expected-1):+.1f}%")
             assert abs(value/expected - 1) < 0.05
 
+    # A metal ball beside what it mirrors, and metal seen from the side where its normal looks away from the eye.
+    metal = dict(points=points+floor["points"], normals=points+floor["normals"], indices=indices+[len(points)//3+i for i in floor["indices"]],
+                 meshes=[0, len(indices), 0, 1, len(indices), 6, 1, 1], transforms=[0.06, 0, 0, -1, 0, 0.06, 0, 0.06, 0, 0, 0.06, 0.5]+floor["transforms"],
+                 colors=[0.8]*6, materials=[1, 1, 0.3, 0, 1, 1], spheres=[-1, 0.06, 0.5, 0.06], lamp=[-0.5, 0.8, 0, 0.8, 1, 1],
+                 camera=looking((0, 1.5, 1.5), (0, 0, 0)))
+    away = dict(floor, normals=[0, 0.1, -1]*4, materials=[1, 1, 0.3], camera=metal["camera"])
+    for name, scene in (("metal ball", metal), ("metal from behind", away)):
+        pixel = run(scene)
+        broken = sum(not all(map(math.isfinite, pixel(x, y))) for y in range(H) for x in range(W))
+        print(f"{name}: {broken} broken pixels")
+        assert broken == 0
+
     # The screen curve: a glare fifty times brighter than white keeps its gradient, dark stays visible.
     run(dict(floor, colors=[0.02]*3, camera=[1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, -2]))
     dark = (Path(folder) / "frame.ppm").read_bytes().split(b"\n", 3)[3][3*(W*(H//2)+W//2)]

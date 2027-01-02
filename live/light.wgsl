@@ -153,7 +153,7 @@ fn lamp_gloss(lamp: Lamp, p: vec3f, n: vec3f, v: vec3f, roughness: f32) -> Gloss
 // Unpolarised reflection of a clear coat with refractive index ior.
 fn coat(c: f32, ior: f32) -> f32 {
   let g = sqrt(ior * ior - 1.0 + c * c);
-  let a = (g - c) / (g + c);
+  let a = (g - c) / max(g + c, 1e-6); // both are zero on the very edge of a thing without a coat
   let b = (c * (g + c) - 1.0) / (c * (g - c) + 1.0);
   return 0.5 * a * a * (1.0 + b * b);
 }
