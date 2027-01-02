@@ -155,6 +155,27 @@ test "posefit: a part takes the turn and the direction it is given" {
     assert way(b.world,10,from).sub(to).long() < 1.0e-5
 }
 
+test "posefit: a direction that looks straight back, or nearly, still turns round" {
+    // The hinge has one way to turn, the shoulder any.
+    for k in 0u64..6u64 {
+        let first = Body.new(0.2)
+        first.stand()
+        let goals = first.held()
+        let j = if k < 3 { 4u64 } else { 5u64 }
+        let a = if k < 3 { V {x:0.6,y:0.0,z:0.8} } else { V {x:0.8,y:0.6,z:0.0} }
+        let u = way(first.world,j,a)
+        // Exactly behind, then off by a hundredth of a degree and by six degrees.
+        let lean = [0.0f64,1.0e-4,0.1][k%3]
+        let side = way(first.world,j,if k < 3 { V {x:0.0,y:1.0,z:0.0} } else { V {x:-0.6,y:0.8,z:0.0} })
+        let d = u.scale(-1.0).plus(side.scale(lean))
+        d = d.scale(1.0/d.long())
+        for x in [3.0f64,j.to_f64(),a.x,a.y,a.z,d.x,d.y,d.z,50.0,0.0,0.0,0.0] { goals.push(x) }
+        let b = Body.new(0.2)
+        assert b.fit(0.01,sample(first.pose,1000.0),goals,[],60) == 1
+        assert way(b.world,j,a).dot(d) > 0.999
+    }
+}
+
 test "posefit: joints that share a column bend by the same turn" {
     let b = Body.new(0.0)
     let rest = sample(b.pose,1.0)
@@ -348,8 +369,23 @@ test "posefit: input that is not in order is refused and the pose stays" {
     assert b.fit(1.0,odd,goals,[],9) == -4
     odd[0] = std.f64.NAN
     assert b.fit(1.0,odd,goals,[],9) == -4
-    // A kind that does not exist, a joint that does not, a limit of a joint that does not bend, a box outside of the list.
-    for bad in [[10.0f64,1.0,0.0,0.0],[0.5,1.0,0.0,0.0],[1.0,11.0,0.0,0.0],[7.0,1.0,0.0,-1.0],[4.0,6.0,0.0,0.0],[5.0,6.0,0.0,0.0]] {
+    // A goal that asks for a turn or a direction of no length would be met by any pose.
+    for bad in [[2.0f64,0.0,0.0,0.0],[3.0,0.0,0.0,1.0],[3.0,1.0,0.0,0.0]] {
+        let row = [0.0f64;12]
+        row[0] = bad[0]
+        row[1] = 6.0
+        row[2] = bad[1]
+        row[5] = bad[3]
+        row[8] = 1.0
+        assert b.fit(1.0,good,row,[],9) == -4
+    }
+    // An axis twice too long.
+    moves[6] = 3.0
+    moves[5*6+4] = 2.0
+    assert fit(PARENTS,OFFSETS,moves,good,goals,[],9,mut b.pose,mut b.world,mut b.sums,mut b.root,mut b.next) == -4
+    // A kind that does not exist, a joint that does not, a limit of a joint that does not bend and of one that bends
+    // every way, a box outside of the list, a term without its sum.
+    for bad in [[10.0f64,1.0,0.0,0.0],[0.5,1.0,0.0,0.0],[1.0,11.0,0.0,0.0],[7.0,1.0,0.0,-1.0],[4.0,6.0,0.0,0.0],[4.0,4.0,0.0,0.0],[5.0,6.0,0.0,0.0],[8.0,6.0,0.0,1.0]] {
         let row = [0.0f64;12]
         row[0] = bad[0]
         row[1] = bad[1]

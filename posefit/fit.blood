@@ -175,17 +175,18 @@ priv fn split(parents: [i32], moves: [f64], world: [f64], j: u64, p: V, other: i
     lever(parents,moves,world,j,p,out.scale(-1.0),mut row)
     if other >= 0 { lever(parents,moves,world,other.to_u64(),q,out,mut row) }
 }
-// Points that meet show no way out. Of the three axes, less their part along the rod, this is the one the joints follow best.
-priv fn aside(parents: [i32], moves: [f64], world: [f64], j: u64, p: V, other: i64, q: V, rod: V, mut row: Row) -> V {
+// Points that meet show no way out, and a direction that looks straight back shows no side to turn to. Of the three axes,
+// less their part along the rod or the direction, this is the one the joints follow best.
+priv fn aside(parents: [i32], moves: [f64], world: [f64], turn: bool, j: u64, p: V, other: i64, q: V, rod: V, mut row: Row) -> V {
     let best = V {x:0.0,y:1.0,z:0.0}
     let most = 0.0
     for a in 0u64..3u64 {
         let e = V {x:if a==0 {1.0} else {0.0},y:if a==1 {1.0} else {0.0},z:if a==2 {1.0} else {0.0}}
         let u = e.sub(rod.scale(e.dot(rod)/std.num.max(rod.dot(rod),1.0e-18)))
-        // At least two axes are well across any rod.
+        // At least two axes are well across any line.
         if u.long() > 0.1 {
             u = u.scale(1.0/u.long())
-            split(parents,moves,world,j,p,other,q,u,mut row)
+            if turn { spin(parents,moves,world,j,u,mut row) } else { split(parents,moves,world,j,p,other,q,u,mut row) }
             let s = 0.0
             for i in 0u64..row.n { s += row.on[row.ids[i]]*row.on[row.ids[i]] }
             row.clear()
@@ -289,11 +290,20 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
             let d = vec(goals,k+5)
             let w = goals[k+8]
             let c = u.sub(d)
-            let r = [c.x,c.y,c.z]
             let s = slack(w*w*c.dot(c))
+            // Straight back the difference of two directions pulls to no side, and near it hardly at all. There the
+            // step follows what is left of the turn itself.
+            let n = d.cross(u)
+            let long = n.long()
+            let back = u.dot(d) < 0.0 && long < 0.05
+            if back && slopes {
+                let axis = if long < MEET { aside(parents,moves,world,true,j,u,-1,u,d,mut row) } else { n.scale(1.0/long) }
+                c = axis.scale(std.f64.atan2(long,u.dot(d)))
+            }
+            let r = [c.x,c.y,c.z]
             for a in 0u64..3u64 {
                 let e = V {x:if a==0 {w} else {0.0},y:if a==1 {w} else {0.0},z:if a==2 {w} else {0.0}}
-                if slopes { spin(parents,moves,world,j,u.cross(e),mut row) }
+                if slopes { spin(parents,moves,world,j,if back { e } else { u.cross(e) },mut row) }
                 put(w*r[a],s,cols,slopes,mut row,mut sums)
             }
             cost += price(s)
@@ -318,7 +328,7 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
             let w = goals[k+6]
             if near.far < goals[k+5] {
                 if slopes {
-                    let out = if kind == LINE && near.far < MEET { aside(parents,moves,world,j,p,-1,p,near.way,mut row) } else { near.way }
+                    let out = if kind == LINE && near.far < MEET { aside(parents,moves,world,false,j,p,-1,p,near.way,mut row) } else { near.way }
                     split(parents,moves,world,j,p,-1,p,out.scale(w),mut row)
                 }
                 cost += one(w*(goals[k+5]-near.far),cols,slopes,mut row,mut sums)
@@ -348,7 +358,7 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
             let w = goals[k+10]
             if far < goals[k+9] {
                 if slopes {
-                    let out = if far < MEET { aside(parents,moves,world,j,p,other,q,V {x:0.0,y:0.0,z:0.0},mut row) } else { d.scale(1.0/far) }
+                    let out = if far < MEET { aside(parents,moves,world,false,j,p,other,q,V {x:0.0,y:0.0,z:0.0},mut row) } else { d.scale(1.0/far) }
                     split(parents,moves,world,j,p,other,q,out.scale(w),mut row)
                 }
                 cost += one(w*(goals[k+9]-far),cols,slopes,mut row,mut sums)
@@ -445,7 +455,7 @@ pub fn fit(parents: [i32], offsets: [f64], moves: [f64], rest: [f64], goals: [f6
         if parents[j] < -1 || parents[j].to_i64() >= j.to_i64() || (parents[j] < 0 && j > 0) { return -3 }
         let c = moves[j*MOVE]
         if c != -1.0 && !(c >= 3.0 && c <= (COLUMNS-3).to_f64() && std.f64.floor(c) == c) { return -2 }
-        for q in [quat(pose,4*j),quat(rest,4*j)] { if std.f64.abs(q.v.dot(q.v)+q.w*q.w-1.0) > 0.01 { return -4 } }
+        if off(pose[4*j..4*j+4]) || off(rest[4*j..4*j+4]) || (bends(moves,j) && off(moves[j*MOVE+2..j*MOVE+5])) { return -4 }
     }
     let cols = columns(moves)
     if world.len() != n*WORLD || sums.len() != cols*cols+cols || root.len() != cols*cols || next.len() != 4*n+3 { return -1 }
@@ -455,10 +465,15 @@ pub fn fit(parents: [i32], offsets: [f64], moves: [f64], rest: [f64], goals: [f6
         if !(kind >= 1.0 && kind <= 9.0 && std.f64.floor(kind) == kind) { return -5 }
         if !index(goals[k+1],n) { return -5 }
         if kind == 7.0 && !index(goals[k+5],n) { return -5 }
-        if kind == 4.0 && moves[goals[k+1].to_u64()*MOVE] < 0.0 { return -5 }
+        if kind == 2.0 && off(goals[k+2..k+6]) { return -4 }
+        if kind == 3.0 && (off(goals[k+2..k+5]) || off(goals[k+5..k+8])) { return -4 }
+        if kind == 4.0 && (moves[goals[k+1].to_u64()*MOVE] < 0.0 || !bends(moves,goals[k+1].to_u64())) { return -5 }
         if kind == 5.0 || kind == 6.0 {
-            if !(goals[k+7] >= 0.0 && goals[k+8] >= 1.0 && goals[k+7]+goals[k+8] <= (solids.len()/SOLID).to_f64()) { return -5 }
+            let all = solids.len()/SOLID
+            if !(index(goals[k+7],all) && goals[k+8] >= 1.0 && index(goals[k+7]+goals[k+8]-1.0,all)) { return -5 }
         }
+        // A term of a sum has the next term or the sum itself right after it.
+        if kind == 8.0 && !(k+GOAL < goals.len() && (goals[k+GOAL] == 8.0 || goals[k+GOAL] == 9.0)) { return -5 }
     }
     let row = blank()
     let x = [0.0f64;64]
@@ -500,6 +515,14 @@ pub fn fit(parents: [i32], offsets: [f64], moves: [f64], rest: [f64], goals: [f6
     sums[0] = cost
     sums[1] = done.to_f64()
     1
+}
+// A joint with an axis is a hinge.
+priv fn bends(moves: [f64], j: u64) -> bool { vec(moves,j*MOVE+2).long() > 0.0 }
+// A turn or a direction that is not of length one.
+priv fn off(a: [f64]) -> bool {
+    let s = 0.0
+    for x in a { s += x*x }
+    std.f64.abs(s-1.0) > 0.01
 }
 priv fn index(x: f64, n: u64) -> bool { x >= 0.0 && x < n.to_f64() && std.f64.floor(x) == x }
 
