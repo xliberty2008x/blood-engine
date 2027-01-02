@@ -500,7 +500,7 @@
     ],
     "lights": [{"id":"Sun","kind":{"kind":"area","size":[5,5],"target":[0,0,8]},"at":[16,18,22],"color":"#ffe3bd","power":10000}],
     "cameras": [{"id":"Side","eye":[2.5,0.62,0.55],"target":[0,0.34,0.02],"fov_deg":34}],
-    "render": {"width":640,"height":360,"samples":8,"exposure":0.9,"ambient":"#cfdcec","ambient_power":0.75,"haze":{"half_m":45,"from_m":8}},
+    "render": {"width":640,"height":360,"samples":5,"bounces":8,"exposure":0.9,"ambient":"#cfdcec","ambient_power":0.75,"haze":{"half_m":45,"from_m":8}},
     "woods": [
       {
         "id": "Pines",
