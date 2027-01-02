@@ -1,0 +1,168 @@
+namespace warp
+
+@derive(Show)
+pub struct Problem { pub code:i32, pub row:u64, pub message:str }
+
+pub struct Report {
+    pub min_step:f64
+    pub min_det:f64
+    pub max_shift:f64
+    pub touched:u64
+}
+
+fn problem(code:i32,row:u64,message:str) -> Problem {
+    Problem{code,row,message:message.clone()}
+}
+
+fn triple(v:[f64],i:u64) -> [f64;3] { [v[i],v[i+1],v[i+2]] }
+
+fn sub(a:[f64;3],b:[f64;3]) -> [f64;3] {
+    [a[0]-b[0],a[1]-b[1],a[2]-b[2]]
+}
+
+fn dot(a:[f64;3],b:[f64;3]) -> f64 {
+    a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
+}
+
+fn norm(a:[f64;3]) -> f64 { std.f64.sqrt(dot(a,a)) }
+
+fn mul(a:[f64;3],k:f64) -> [f64;3] { [a[0]*k,a[1]*k,a[2]*k] }
+
+@derive(Copy)
+struct Lock {
+    center:[f64;3]
+    axis:[f64;3]
+    raw:[f64;3]
+    size:f64
+    round:bool
+    start:f64
+    width:f64
+}
+
+@derive(Copy)
+struct Field {
+    center:[f64;3]
+    delta:[f64;3]
+    radius:f64
+    square:f64
+    gaussian:bool
+    first:u64
+    end:u64
+}
+
+fn bounded(a:[f64]) -> bool {
+    for x in a { if !std.f32.is_finite(x.to_f32()) { return false } }
+    true
+}
+
+fn lock_list(g:[f64]) -> Vec<Lock> fails {Problem} {
+    let result:Vec<Lock>=[]
+    for i in 0u64..g.len()/8 {
+        let row=g[8*i..8*i+8]
+        let n=triple(row,3)
+        let sphere=n[0]==0.0 && n[1]==0.0 && n[2]==0.0
+        let size=norm(n)
+        if !bounded(row) || row[7].to_f32()<=0.0 || (sphere && row[6]<0.0) ||
+           (!sphere && size.to_f32()==0.0) {
+            fail problem(-3,i,"перевір напрямок, радіус і ширину переходу")
+        }
+        result.push(Lock{center:triple(row,0),raw:n,size,axis:if sphere {n} else {mul(n,1.0/size)},
+                         round:sphere,start:row[6],width:row[7]})
+    }
+    result
+}
+
+fn field_list(f:[f64],ends:[u32],total:u64,steps:u32) -> Vec<Field> fails {Problem} {
+    let first=0u64
+    let out:Vec<Field>=[]
+    for i in 0u64..ends.len() {
+        let end=ends[i].to_u64()
+        if end<first || end>total { fail problem(-1,i,"перевір кінець списку закріплень") }
+        let row=f[8*i..8*i+8]
+        if !bounded(row) || row[6].to_f32()<=0.0 || (row[7]!=0.0 && row[7]!=1.0) {
+            fail problem(-2,i,"задай скінченний зсув, додатний радіус і вид спаду 0 або 1")
+        }
+        let delta=mul(triple(row,3),1.0/steps.to_f64())
+        if delta[0]!=0.0 || delta[1]!=0.0 || delta[2]!=0.0 {
+            out.push(Field{center:triple(row,0),delta,radius:row[6],square:row[6]*row[6],
+                           gaussian:row[7]==1.0,first,end})
+        }
+        first=end
+    }
+    if first!=total { fail problem(-1,first,"кожне закріплення має належати полю") }
+    out
+}
+
+// Дія градієнта на визначник і нормаль через матрицю кофакторів.
+// Векторний добуток виконуємо до масштабування, щоб колінеарні
+// вектори не набули штучного нахилу після великого зсуву.
+fn differential(axis:[f64;3],delta:[f64;3],n:[f64;3],factor:f64,divisor:f64) -> [f64;4] {
+    let term=[0.0f64;4]
+    term[0]=factor*robust_dot(axis,delta)/divisor
+    for i in 0u64..3 {
+        let row=[0.0f64;3]
+        for j in 0u64..3 {
+            if i!=j { row[j]=wedge(n[i],axis[j],n[j],axis[i]) }
+        }
+        term[1+i]=factor*robust_dot(row,delta)/divisor
+    }
+    term
+}
+
+// Вага, зміна визначника, три поправки до нормалі та масштаб
+// складових для перевірки майже виродженого кроку.
+fn value(field:Field,locks:[Lock],p:[f64;3],n:[f64;3]) -> [f64;7] {
+    let d=sub(p,field.center)
+    let r=dot(d,d)/field.square
+    let w=0.0f64
+    let coeff=0.0f64
+    if field.gaussian {
+        w=std.f64.exp(-r)
+        if w==0.0 { return [0.0f64;7] }
+        coeff= -2.0*w
+    } else {
+        let u=compact_weight(field,d,r)
+        if u<=0.0 { return [0.0f64;7] }
+        w=u*u*u
+        coeff= -6.0*u*u
+    }
+    let direct=if field.gaussian {0.0f64} else {1.0f64}
+    let change=differential(d,field.delta,n,coeff,field.square)
+    let scale=std.f64.abs(change[0])
+    for j in field.first..field.end {
+        let gate=locks[j]
+        let v=sub(p,gate.center)
+        let t=clearance(gate,p,v)/gate.width
+        if t<=0.0 { return [0.0f64;7] }
+        if t>=1.0 { continue }
+        direct=0.0
+        let axis=if gate.round {v} else {gate.raw}
+        let size=if gate.round {norm(v)} else {gate.size}
+        let c=t*t*(3.0-2.0*t)
+        let slope=6.0*t*(1.0-t)/gate.width
+        let grad=differential(axis,field.delta,n,w*slope,size)
+        for k in 0u64..4 { change[k]=c*change[k]+grad[k] }
+        scale=c*scale+std.f64.abs(grad[0])
+        w*=c
+    }
+    [w,change[0],change[1],change[2],change[3],scale,direct]
+}
+
+fn crosses(field:Field,locks:[Lock],p:[f64;3],travel:[f64;3]) -> bool {
+    let size=dot(travel,travel)
+    if size==0.0 { return false }
+    let end=sub(p,mul(travel,-1.0))
+    for j in field.first..field.end {
+        let g=locks[j]
+        let v=sub(p,g.center)
+        if g.round {
+            if robust_dot(v,travel)>=0.0 { continue }
+            if robust_dot(sub(end,g.center),travel)>0.0 {
+                if interior(g,p,v,travel,size) { return true }
+                continue
+            }
+        }
+        if clearance(g,end,sub(end,g.center))<0.0 { return true }
+    }
+    false
+}
