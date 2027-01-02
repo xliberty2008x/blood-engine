@@ -1,0 +1,10 @@
+Package {
+    name: "layers"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "meshframe" }
+        Dep { name: "tether" }
+        Dep { name: "warp" }
+        Dep { name: "facebind" }
+    ]
+}

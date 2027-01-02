@@ -1,0 +1,130 @@
+namespace layers
+
+pub struct Problem { pub code:str, pub at:u64, pub message:str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Profile {
+    pub layer:facebind.Profile
+    pub pull:tether.Profile
+    pub steps:u32
+    pub min_det:f64
+    pub tolerance:f64
+}
+
+pub struct Plan {
+    source:str
+    size:u64
+    indices:Vec<u32>
+    binding:facebind.Binding
+    anchor:u64
+    rest:[f64;3]
+    pull:tether.Profile
+    steps:u32
+    min_det:f64
+    tolerance:f64
+}
+
+pub struct Frame {
+    pub parts:Vec<meshframe.Part>
+    pub glb:Vec<u8>
+    pub lines:Vec<f32>
+    pub motion:warp.Report
+}
+
+priv fn problem(code:str,at:u64,message:str) -> Problem {
+    Problem{code:code.clone(),at,message:message.clone()}
+}
+
+priv fn locate(name:str,parts:[meshframe.Part]) -> u64 fails {Problem} {
+    let found=parts.len()
+    for i in 0u64..parts.len() {
+        if parts[i].name!=name { continue }
+        if found!=parts.len() { fail problem("duplicate",i,"опора має бути одна") }
+        found=i
+    }
+    if found==parts.len() { fail problem("missing",0,"немає опори за вказаним іменем") }
+    found
+}
+
+// У групах зміщення можуть бути й точки поза гранями кріплення.
+// Зберігаємо нумерацію усієї опори, незалежно від її місця серед інших частин.
+pub fn bind(p:Profile,parts:[meshframe.Part]) -> Plan fails {Problem} {
+    let i=locate(p.layer.source,parts)?
+    let binding=try { facebind.bind(p.layer,parts)? }
+        catch { e => fail problem(e.code,e.at,e.message) }
+    let _=try { tether.bind(p.pull,parts[i].positions)? }
+        catch { e => fail problem("pull",e.at,e.message) }
+    let anchor=parts[i].indices[3*p.layer.faces[0].to_u64()].to_u64()*3
+    Plan{anchor,rest:vector(parts[i].positions,anchor),source:p.layer.source.clone(),size:parts[i].positions.len(),indices:parts[i].indices.clone(),
+         binding,pull:p.pull.clone(),steps:p.steps,min_det:p.min_det,tolerance:p.tolerance}
+}
+
+// Один pull має одну систему відліку. Перша прив’язка задає її
+// орієнтацію і початок. Усі групи переводимо разом, бо центр описаної
+// за осями коробки після повороту загалом не дорівнює повернутому центру.
+priv fn vector(x:[f32],i:u64) -> [f64;3] {
+    [x[i].to_f64(),x[i+1].to_f64(),x[i+2].to_f64()]
+}
+
+priv fn local(r:facebind.Rotation,values:[f32],origin:[f64;3],rest:[f64;3]) -> Vec<f32> {
+    let dst=Vec.with_capacity(values.len())
+    for i in 0u64..values.len()/3 {
+        let v=vector(values,3*i)
+        for k in 0u64..3 { v[k]-=origin[k] }
+        let q=facebind.rotate(r,v)
+        for k in 0u64..3 { dst.push((q[k]+rest[k]).to_f32()) }
+    }
+    dst
+}
+
+// Переносимо лише приріст. Вершина, якої поле не торкнулося, збереже
+// свої біти навіть після повороту на некратний прямому кут.
+priv fn transfer(r:facebind.Rotation,original:[f32],before:[f32],after:[f32]) -> Vec<f32> {
+    let dst=Vec.with_capacity(original.len())
+    for i in 0u64..original.len()/3 {
+        let v=vector(after,3*i)
+        for k in 0u64..3 { v[k]-=before[3*i+k].to_f64() }
+        let q=facebind.rotate(r,v)
+        for k in 0u64..3 {
+            let x=original[3*i+k]
+            if q[k]==0.0 { dst.push(x) }
+            else { dst.push((x.to_f64()+q[k]).to_f32()) }
+        }
+    }
+    dst
+}
+
+/// Позиції у метрах. Масив вузлів може змінювати порядок між кадрами.
+/// Вихід зберігає порядок поточного кадру, новий вузол завжди останній.
+pub fn compose(plan:Plan,parts:[meshframe.Part]) -> Frame fails {Problem} {
+    let i=locate(plan.source,parts)?
+    let item=parts[i]
+    if item.positions.len()!=plan.size || item.indices!=plan.indices {
+        fail problem("topology",i,"змінилася нумерація поверхні, виконай прив’язку заново")
+    }
+    if item.normals.len()!=plan.size { fail problem("surface",i,"звір кількість нормалей і вершин") }
+    let r=try { facebind.rotation(plan.binding,parts,0)? }
+        catch { e => fail problem(e.code,e.at,e.message) }
+    let inverse=facebind.inverse(r)
+    let zero=[0.0f64;3]
+    let pos=local(inverse,item.positions,vector(item.positions,plan.anchor),plan.rest)
+    let normals=local(inverse,item.normals,zero,zero)
+    let field=try { tether.bind(plan.pull,pos)? }
+        catch { e => fail problem("pull",e.at,e.message) }
+    let moved=try {
+        tether.surface(field,pos,normals,plan.steps,plan.min_det,plan.tolerance)?
+    } catch { e => fail problem("surface",e.at,e.message) }
+
+    // Новий шар має врахувати і положення, і нормалі деформованої опори.
+    let result:Vec<meshframe.Part>=Vec.with_capacity(parts.len()+1)
+    for part in parts { result.push(part.clone()) }
+    result[i].positions=transfer(r,item.positions,pos,moved.positions)
+    result[i].normals=transfer(r,item.normals,normals,moved.normals)
+    let next=try { facebind.place(plan.binding,result)? }
+        catch { e => fail problem(e.code,e.at,e.message) }
+    result.push(next.part)
+    let glb=try { meshframe.encode(result)? }
+        catch { e => fail problem("glb",0,e.message) }
+    Frame{parts:result,glb,lines:next.lines,motion:moved.report}
+}
