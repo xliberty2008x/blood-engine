@@ -1,0 +1,101 @@
+namespace assemble
+
+// Narrow exchange contract for use with soundfilm. 44 header bytes,
+// then exactly one pair of signed 16-bit samples per PCM frame.
+fn wave(pcm:[i16],hz:u64) -> Vec<u8> fails {action.Problem} {
+    if hz==0 || hz>65535 || pcm.len()==0 || pcm.len()%2!=0 || pcm.len()>(4294967295u64-36)/2 {
+        fail action.Problem{code:"wave",at:"mix",message:"use complete stereo PCM16 within RIFF and soundfilm limits"}
+    }
+    let out:Vec<u8>=[]
+    out.push_str("RIFF")
+    out.push_u32_le((36+2*pcm.len()).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(2)
+    out.push_u32_le(hz.to_u32())
+    out.push_u32_le((hz*4).to_u32())
+    out.push_u16_le(4)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le((2*pcm.len()).to_u32())
+    for x in pcm {out.push_u16_le((x.to_i32() & 65535).to_u16())}
+    out
+}
+
+fn take(bytes:[u8],hz:u64) -> Vec<f32> fails {action.Problem} {
+    if hz==0 || header(bytes)!=hz {
+        fail action.Problem{code:"source",at:"wav",message:"use stereo PCM16 at clock.rate with a 44-byte header"}
+    }
+    let data:Vec<f32>=Vec.with_capacity((bytes.len()-44)/2)
+    for j in 0u64..((bytes.len()-44)/2) {
+        let k=44+2*j
+        let x=bytes[k].to_i32()+256*bytes[k+1].to_i32()
+        if x>=32768 {x-=65536}
+        data.push(x.to_f32()/32768.0f32)
+    }
+    data
+}
+
+fn build(file:str,out:str,paths:[str]) -> u8 needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError} {
+    let doc=try {std.sys.Fs.read_text(file)?} catch {
+        std.Malformed{..}=>{std.sys.Stdio.eprintln("text: use UTF-8");return 1}
+        std.sys.IoError{path,kind}=>{std.sys.Stdio.eprintln("$kind $path");return 1}
+    }
+    try {
+        let p=compose.profile(doc)?
+        let scene=compose.scene(doc)?
+        p.clock.check()?
+        if p.clock.rate>65535 || p.clock.tick(p.clock.count()-1)>(4294967295u64-36)/4 {
+            fail action.Problem{code:"clock",at:"wave",message:"exceeds the WAV or film format"}
+        }
+        let asset:Vec<u8>=[]
+        if paths.len()!=0 && paths[0]!="-" {asset=std.sys.Fs.read(paths[0])?}
+        let takes:Vec<Vec<f32>>=[]
+        if paths.len()>1 {
+            for i in 1u64..paths.len() {takes.push(take(std.sys.Fs.read(paths[i])?,p.clock.rate)?)}
+        }
+        let product=compose.build_with(p,asset,takes)?
+        let report=compose.verify(p,product)?
+        let sound=wave(product.pcm,p.clock.rate)?
+        std.sys.Fs.write(std.path.join(out,"model.glb"),product.glb)?
+        std.sys.Fs.write(std.path.join(out,"mix.wav"),sound)?
+        std.sys.write_text(std.path.join(out,"scene.json"),scene)?
+        std.sys.write_text(std.path.join(out,"report.json"),std.json.encode(report))?
+    } catch {
+        action.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+        articulation.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+        skinclip.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+        rigglb.Problem{code,at,message}=>{std.sys.Stdio.eprintln("$code $at $message");return 1}
+        std.sys.IoError{path,kind}=>{std.sys.Stdio.eprintln("$kind $path");return 1}
+    }
+    0
+}
+
+test "header, signed samples, wrong rate, truncation" {
+    let bytes=try {wave([-32767i16,32767,1,-1],44100)?} catch {_=>{assert false;return}}
+    assert bytes.len()==52 && header(bytes)==44100
+    assert bytes[44]==1 && bytes[45]==128 && bytes[46]==255 && bytes[47]==127
+    assert bytes[50]==255 && bytes[51]==255
+    let samples=try {take(bytes,44100)?} catch {_=>{assert false;return}}
+    assert samples[1]*32768.0f32==32767.0f32 && samples[3]*32768.0f32== -1.0f32
+    let rate=try {let _=take(bytes,48000)?;false} catch {_=>true}
+    assert rate
+    for i in 0u64..52u64 {assert header(bytes[0..i])==0}
+    bytes[28]=0
+    assert header(bytes)==0
+}
+test "empty buffers, invalid clocks, wrong length and wrong PCM format are rejected" {
+    let mono=try {let _=wave([1i16],8000)?;false} catch {_=>true}
+    let empty=try {let _=wave([],48000)?;false} catch {_=>true}
+    let wide=try {let _=wave([0i16,0],65536)?;false} catch {_=>true}
+    assert mono && empty && wide
+    let bytes=try {wave([-32768i16,0],8000)?} catch {_=>{assert false;return}}
+    let samples=try {take(bytes,8000)?} catch {_=>{assert false;return}}
+    assert samples[0]== -1.0f32 && samples[1]==0.0f32
+    for i in [0u64,4,8,12,16,20,22,24,28,32,34,36,40] {
+        let invalid=bytes.clone()
+        invalid[i]=invalid[i]^1u8
+        assert header(invalid)==0
+    }
+}

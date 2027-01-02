@@ -1,0 +1,125 @@
+namespace articulation
+
+// Left, right and crown are distances in metres. Rake multiplies each half width.
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Section {
+    pub left:f64
+    pub right:f64
+    pub rake:f64=0.0
+    pub roll:f64=0.0
+    pub crown:f64=0.0
+}
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Guide {
+    pub root:V
+    pub direction:V
+    pub normal:V
+    pub length:f64
+    pub arch:f64=0.0
+    pub drop:f64=0.0
+    pub swing:f64=0.0
+}
+pub struct Strip {
+    pub axis:Vec<V>=[]
+    pub normals:Vec<V>=[]
+    pub across:V
+    pub grid:Vec<f32>
+    pub indices:Vec<u32>
+}
+fn Guide.slope(g:Guide,t:f64) -> f64 { g.arch*(1.0-2.0*t)-2.0*g.drop*t }
+
+pub fn strip(g:Guide,shape:[Section],half:u64,first:u64) -> Strip fails {Problem} {
+    let rows=shape.len()
+    let end=4294967296u64
+    if rows<2 || half==0 || half>=end || first>=end || rows>(end-first)/(2*half+1) {
+        fail problem("size","strip","use two rows or more and half >= 1 within the u32 range")
+    }
+    for x in [g.direction.x,g.direction.y,g.direction.z,g.normal.x,g.normal.y,g.normal.z] {
+        if !std.f32.is_finite(x.to_f32()) { fail problem("number","guide","use finite directions in f32 range") }
+    }
+    let forward=g.direction.norm()
+    let side0=forward.cross(g.normal)
+    if !(g.direction.len()>1.0e-16 && side0.len()>1.0e-16 && g.length.to_f32()>0.0f32) {
+        fail problem("frame","guide","use positive length and nonparallel direction and normal")
+    }
+    let across=side0.norm()
+    let up=across.cross(forward).norm()
+    let lengths:Vec<f32>=[]
+    for i in 0u64..(rows-1) {
+        let t=(i.to_f64()+0.5)/(rows-1).to_f64()
+        v(g.swing*t,g.slope(t),1.0).push(mut lengths)
+        lengths.push((g.length/(rows-1).to_f64()).to_f32())
+    }
+    let guide=Vec.filled(3*rows,0.0f32)
+    if groom.strand(g.length.to_f32(),lengths,mut guide)!=1 {
+        fail problem("strand","guide","check finite length and slopes")
+    }
+    let result=Strip{across,grid:Vec.filled(6*rows*(2*half+1),0.0f32),
+        indices:Vec.filled(12*(rows-1)*half,0u32)}
+    let data:Vec<f32>=[]
+    for j in 0u64..rows {
+        let t=ratio(j,rows-1)
+        let a=shape[j]
+        if !(a.left>0.0 && a.right>0.0) {
+            fail problem("width","shape[$j]","supply two positive half widths")
+        }
+        let pt=triple(guide,j*3)
+        let root=g.root.add(forward.mul(pt.z)).add(up.mul(pt.y)).add(across.mul(pt.x))
+        let rot=turn(forward,a.roll)
+        let side=rot.rot(across)
+        let along=forward.add(rot.rot(up).mul(g.slope(t))).add(side.mul(g.swing*t)).norm()
+        let crest=side.cross(along).norm()
+        let offset=along.mul(a.rake)
+        root.push(mut data)
+        offset.sub(side).mul(a.left).push(mut data)
+        offset.add(side).mul(a.right).push(mut data)
+        crest.mul(a.crown).push(mut data)
+        result.axis.push(root)
+        result.normals.push(crest)
+    }
+    if vane.sheet(data,half,first,mut result.grid,mut result.indices)!=1 {
+        fail problem("sheet","shape","check finite sections and area of the cells")
+    }
+    result
+}
+
+// Consume unchanged geometry with a flat material or supply a custom
+// interpolated colour and influence per vertex through Mesh.pt.
+pub fn Mesh.panel(mut m:Mesh,g:Guide,shape:[Section],half:u64,paint:V,skin:Bind) fails {Problem} {
+    let s=strip(g,shape,half,m.points.len())?
+    let width=2*half+1
+    for i in 0u64..(s.grid.len()/6) {
+        m.pt(triple(s.grid,6*i),triple(s.grid,6*i+3),paint,skin,ratio(i%width,width-1),ratio(i/width,shape.len()-1))
+    }
+    for i in s.indices { m.indices.push(i) }
+}
+
+test "asymmetric strip with known guide length, crown, orientation and base index" {
+    let g=Guide{root:V{x:1.0},direction:V{y:1.0},normal:V{z:1.0},length:2.0}
+    let section=Section{left:0.25,right:0.75,crown:-0.125}
+    let rows=[section;5]
+    let s=try {strip(g,rows,2,10)?} catch { _=>{assert false;return} }
+    assert s.axis.len()==5 && s.axis[3].y==1.5
+    assert s.normals[1].z==1.0 && s.grid[0]==0.75f32 && s.grid[2]== -0.125f32
+    assert s.grid[24]==1.75f32 && s.indices.len()==96
+    for k in s.indices { assert k>=10 && k<35 }
+    let m=Mesh{}
+    try {m.panel(g,rows,2,V{z:1.0},Bind{a:0})?} catch { _=>{assert false;return} }
+    assert m.points.len()==25 && m.points[24].t==1.0
+    let bad=try {let _=strip(g,rows,2,4294967294)?; false} catch { _=>true }
+    assert bad
+}
+test "a folded frame and invalid first row cannot append a partial panel" {
+    let m=Mesh{}
+    let g=Guide{root:V{},direction:V{z:1.0},normal:V{z:1.0},length:1.0}
+    let shape=[Section{left:0.2,right:0.3};3]
+    for reason in ["frame","width","number"] {
+        let code=try {m.panel(g,shape,2,V{},Bind{a:0})?; ""} catch { err=>err.code.clone() }
+        assert code==reason && m.points.len()==0 && m.indices.len()==0
+        g.normal=V{x:1.0}
+        shape[0].left=0.0
+        if reason=="width" { g.direction.y=std.f64.sqrt(-1.0) }
+    }
+}

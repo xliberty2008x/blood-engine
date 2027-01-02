@@ -1,0 +1,132 @@
+namespace articulation
+
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Bind { pub a:u64, pub b:u64=0, pub w:f64=0.0 }
+@derive(Copy)
+pub struct Point { pub p:V, pub n:V, pub c:V, pub skin:Bind, pub u:f64=0.0, pub t:f64=0.0 }
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Knot { pub p:V, pub x:f64, pub z:f64, pub color:V, pub skin:Bind }
+pub struct Mesh {
+    pub points:Vec<Point> = []
+    pub indices:Vec<u32> = []
+    pub fault:str=""
+}
+
+// Build a material group in rest coordinates. Errors stick until finish()
+// so several primitives can share a single buffer without partial export.
+pub fn Mesh.pt(mut m:Mesh,p:V,n:V,c:V,skin:Bind,u:f64,t:f64) {
+    if !std.f64.is_finite(c.x) || !std.f64.is_finite(c.y) || !std.f64.is_finite(c.z) { m.fault="color"; return }
+    m.points.push(Point{p,n,c:c.sat(),skin,u,t})
+}
+pub fn Mesh.vertex(mut m:Mesh,p:V,n:V,c:V,skin:Bind) { m.pt(p,n,c,skin,0.0,0.0) }
+pub fn Mesh.tri(mut m:Mesh,a:u64,b:u64,c:u64) {
+    if a>4294967295 || b>4294967295 || c>4294967295 { m.fault="index"; return }
+    m.indices.push(a.to_u32())
+    m.indices.push(b.to_u32())
+    m.indices.push(c.to_u32())
+}
+pub fn Mesh.row(mut m:Mesh,first:u64,n:u64,rows:u64,flags:u32) {
+    if !grid_size(n,rows) || first>m.points.len() || rows*n>m.points.len()-first {
+        m.fault="rows"; return
+    }
+    let caps=(flags&1u32).to_u64()+((flags&2u32)/2).to_u64()
+    let ix=Vec.filled(3*n*(2*(rows-1)-caps),0u32)
+    if rings.ring_indices(n,rows,first,flags,mut ix)!=1 { m.fault="indices"; return }
+    for i in ix { m.indices.push(i) }
+}
+fn grid_size(n:u64,rows:u64) -> bool {
+    n>=3 && rows>=2 && rows<=4294967296u64/n
+}
+fn ratio(a:u64,b:u64) -> f64 { a.to_f64()/b.to_f64() }
+
+pub fn Mesh.oval(mut m:Mesh,center:V,size:V,orient:Q,paint:V,skin:Bind,n:u64,steps:u64,
+                 variation:f64=0.0,gradient:V=V{y:1.0}) {
+    if steps<2 || steps>=4294967296 || !grid_size(n,steps+1) { m.fault="oval.size"; return }
+    let rows=steps+1
+    let first=m.points.len()
+    let grid=Vec.filled(6*n*rows,0.0f32)
+    let sphere=Vec.filled(3*n*rows,0.0f64)
+    let pivot=[center.x,center.y,center.z]
+    let radii=[size.x,size.y,size.z]
+    let rot=[orient.x,orient.y,orient.z,orient.w]
+    if loft.ellipsoid(pivot,radii,rot,n,rows,mut grid,mut sphere)!=1 { m.fault="oval"; return }
+    for i in 0u64..(rows*n) {
+        let d=sphere[3*i+1]*gradient.y+gradient.z*sphere[3*i+2]+gradient.x*sphere[3*i]
+        let c=paint.mul(1.0+variation*d)
+        m.pt(triple(grid,6*i),triple(grid,6*i+3),c,skin,ratio(i%n,n),ratio(i/n,steps))
+    }
+    m.row(first,n,rows,3)
+}
+
+pub fn Mesh.pipe(mut m:Mesh,path:[Knot],across:V,n:u64,caps:bool) {
+    let count=path.len()
+    if !grid_size(n,count) { m.fault="pipe.size"; return }
+    let first=m.points.len()
+    let flat=Vec.filled(count*n*6,0.0f32)
+    let profile:Vec<f64>=[]
+    for a in path {
+        for value in [a.p.x,a.p.y,a.p.z,a.x,a.z] { profile.push(value) }
+    }
+    let flags=if caps {3u32}else{0u32}
+    let hint=[across.x,across.y,across.z]
+    if loft.sections(profile,hint,n,flags,mut flat)!=1 ||
+        rings.ring_normals(n,count,flags,6,mut flat)!=1 { m.fault="pipe"; return }
+    for j in 0u64..count {
+        for k in 0u64..n {
+            let i=(j*n+k)*6
+            m.pt(triple(flat,i),triple(flat,i+3),path[j].color,path[j].skin,ratio(k,n),ratio(j,count-1))
+        }
+    }
+    m.row(first,n,count,flags)
+}
+
+pub fn Mesh.ribbon(mut m:Mesh,a:V,b:V,c:V,normal:V,width:f64,tint:V,skin:Bind,taper:f64) {
+    let i=m.points.len()
+    let d=b.sub(a).cross(normal).norm().mul(width)
+    m.vertex(a.sub(d),normal,tint,skin)
+    m.vertex(a.add(d),normal,tint,skin)
+    m.vertex(b.sub(d.mul(taper)),normal,tint,skin)
+    m.vertex(b.add(d.mul(taper)),normal,tint,skin)
+    m.vertex(c,normal,tint,skin)
+    m.tri(i,i+1,i+2)
+    m.tri(i+2,i+1,i+3)
+    m.tri(i+2,i+3,i+4)
+}
+
+pub fn Mesh.finish(a:Mesh,name:str,rough:f64,metal:f64) -> skinclip.Surface fails {Problem} {
+    if a.fault!="" { fail problem("mesh","$name.${a.fault}","check section frames, dimensions and sampling") }
+    let m=skinclip.Surface{name:name.clone(),roughness:rough,metallic:metal,
+        vertices:[],indices:a.indices.clone()}
+    for q in a.points {
+        if !(q.skin.w>=0.0 && q.skin.w<=1.0) || q.skin.a>65535 || q.skin.b>65535 {
+            fail problem("weight",name,"use two valid joint indices and a weight in [0,1]")
+        }
+        q.p.push(mut m.vertices)
+        q.n.push(mut m.vertices)
+        let w=q.skin.w.to_f32()
+        for x in [1.0f32-w,w,0.0,0.0,q.skin.a.to_f32(),q.skin.b.to_f32(),0.0,0.0] {
+            m.vertices.push(x)
+        }
+        q.c.push(mut m.colors)
+        m.uvs.push(q.u.to_f32())
+        m.uvs.push(q.t.to_f32())
+    }
+    m
+}
+
+test "ellipsoid plus two-pivot sweep retain weight, addressing and UV" {
+    let m=Mesh{}
+    let b=Bind{a:1,b:3,w:0.25}
+    m.oval(V{},v(0.8,0.2,0.5),Q{},V{x:1.0},b,8,4)
+    let path=Vec.from_fn(3u64,|i| Knot{p:V{y:i.to_f64()},x:0.5,z:0.5,color:V{z:1.0},skin:b})
+    m.pipe(path,V{x:1.0},6,true)
+    let part=try { m.finish("Band",0.4,0.1)? } catch { _=>{assert false;return} }
+    assert part.vertices.len()==58*14 && part.indices.len()==(48+12)*3
+    assert part.uvs.len()==116 && part.vertices[6]==0.75f32 && part.vertices[11]==3.0f32
+    assert part.indices[144]>=40 && part.colors[120+2]==1.0f32
+    m.pipe([],V{},4,true)
+    let failed=try { let _=m.finish("Bad",0.1,0.0)?; false } catch { _=>true }
+    assert failed
+}

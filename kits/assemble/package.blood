@@ -1,0 +1,14 @@
+Package {
+    name:"assemble"
+    entry:"assemble.main"
+    caps:[.Fs,.Stdio,.Env,.Process]
+    test_caps:[.Fs,.Stdio,.Env,.Process]
+    deps:[
+        Dep { name:"compose" }
+        Dep { name:"soundfilm" }
+        Dep { name:"action" }
+        Dep { name:"articulation" }
+        Dep { name:"skinclip" }
+        Dep { name:"rigglb" }
+    ]
+}

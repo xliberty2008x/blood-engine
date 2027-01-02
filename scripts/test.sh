@@ -27,7 +27,8 @@ example() {
   "$REPO/scripts/build.sh" &&
     "$ENGINE_BIN" check "$scene" && "$ENGINE_BIN" export "$scene" --out "$out" && "$ENGINE_BIN" audit "$scene" --out "$out" &&
     python3 "$REPO/tests/studio/run.py" "$TOOLS/luau/luau" "$out" &&
-    python3 "$REPO/tests/library_test.py" "$ENGINE_BIN"
+    python3 "$REPO/tests/library_test.py" "$ENGINE_BIN" &&
+    python3 "$REPO/examples/articulation/run.py" --out "$logs/articulation"
 }
 
 # The same shots in Node and in native code, byte for byte.

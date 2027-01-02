@@ -1,0 +1,142 @@
+namespace action
+
+@derive(Show,std.Json)
+pub struct Problem { pub code:str, pub at:str, pub message:str }
+fn error(code:str,at:str,message:str) -> Problem {
+    Problem{code:code.clone(),at:at.clone(),message:message.clone()}
+}
+
+pub fn ease(from:f64,to:f64,t:f64) -> f64 {
+    let u=std.num.min(1.0,std.num.max(0.0,(t-from)/(to-from)))
+    u*u*(3.0-2.0*u)
+}
+pub fn bump(a:f64,b:f64,c:f64,t:f64) -> f64 { ease(a,b,t)*ease(c,b,t) }
+
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Sweep {
+    pub land:f64
+    pub duration:f64
+    pub travel:articulation.V
+    pub clearance:articulation.V
+    pub start:f64=0.0
+    pub stop:f64=1.0
+}
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Roll {
+    pub from:f64
+    pub peak:f64
+    pub to:f64
+    pub angle:f64
+}
+
+// In the support frame +Y rises above the plane, +Z points forward.
+// Motions add, including any completed displacements. No history on seek.
+pub fn support(origin:articulation.V,strides:[Sweep],rolls:[Roll],back:f64,front:f64,t:f64)
+    -> (articulation.V,f64) fails {Problem} {
+    if !(back>0.0 && front>0.0 && std.f64.is_finite(t)) {
+        fail error("plane","support","use a finite time and positive rear and front arms")
+    }
+    let p=origin
+    let h=0.0
+    let angle=0.0
+    for a in rolls {
+        if !(0.0<=a.from && a.from<a.peak && a.peak<a.to && a.to<=1.0 && std.f64.is_finite(a.angle)) {
+            fail error("roll","support","order three phases in [0,1] and supply a finite angle")
+        }
+    }
+    for s in strides {
+        if !(s.duration>0.0 && std.f64.is_finite(s.duration) && std.f64.is_finite(s.land) &&
+             s.start>=0.0 && s.start<s.stop && s.stop<=1.0 && s.clearance.y>=0.0) {
+            fail error("sweep","support","check time, phase interval and nonnegative lift")
+        }
+        let u=std.num.min(1.0,std.num.max(0.0,(t-s.land+s.duration)/s.duration))
+        let lift=if u==1.0 {0.0} else {std.f64.sin(std.f64.PI*u)}
+        let d=s.clearance.mul(lift).mul(lift)
+        p=p.add(s.travel.mul(ease(s.start,s.stop,u))).add(d)
+        h+=d.y
+        for a in rolls { angle+=a.angle*bump(a.from,a.peak,a.to,u) }
+    }
+    for x in [p.x,p.y,p.z,angle,front,back] {
+        if !std.f64.is_finite(x) {fail error("number","support","use finite positions, arms and angles")}
+    }
+    (p,std.num.min(h/front,std.num.max(-h/back,angle)))
+}
+
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Chain {
+    pub start:u64
+    pub mid:u64
+    pub end:u64
+    pub axis:u64=0
+    pub side:i32=1
+    pub share:f64=0.5
+}
+
+// The first joint is relative to the caller's parent. Supply origin,
+// target and orientation in that same frame. Joint IDs need not be adjacent.
+pub fn solve(c:Chain,pivots:[articulation.V],origin:articulation.V,target:articulation.Pose,
+             mut pose:[articulation.Pose]) fails {Problem} {
+    if c.start==c.mid || c.start==c.end || c.mid==c.end {
+        fail error("joint","chain","pick three different joints")
+    }
+    let ids=[c.start,c.mid,c.end]
+    let rest=[0.0f64;9]
+    for j in 0u64..3u64 {
+        let i=ids[j]
+        if i>=pivots.len() || i>=pose.len() {fail error("joint","chain","check each pivot index")}
+        rest[j*3]=pivots[i].x
+        rest[j*3+1]=pivots[i].y
+        rest[j*3+2]=pivots[i].z
+    }
+    let d=target.x
+    let r=target.r
+    let aim=[origin.x,origin.y,origin.z,d.x,d.y,d.z,r.x,r.y,r.z,r.w]
+    let keys=[0.0f64;30]
+    let rc=linkage.solve(rest,aim,c.axis,c.side,c.share,mut keys)
+    if rc!=1 {fail error("linkage","chain[${c.start}]","check plane, side and reach (linkage $rc)")}
+    for j in 0u64..3u64 {
+        let a=j*10
+        pose[ids[j]]=articulation.Pose{x:articulation.v(keys[a],keys[a+1],keys[a+2]),
+            r:articulation.Q{x:keys[a+3],y:keys[a+4],z:keys[a+5],w:keys[a+6]}}
+    }
+}
+
+pub fn lag(base:[f32],stride:u64,hz:u64,frequency:f32,damping:f32) -> Vec<f32> fails {Problem} {
+    let y=Vec.filled(base.len(),0.0f32)
+    if hz==0 || groom.spring(base,stride,(1.0/hz.to_f64()).to_f32(),frequency,damping,0,mut y)!=1 {
+        fail error("spring","lag","check clock, frequency, damping and at least three complete rows")
+    }
+    y
+}
+
+test "two planted intervals and a slanted transfer with both roll bounds" {
+    let p=articulation.V{x:2.0}
+    let s=Sweep{land:1.5,duration:0.5,travel:articulation.V{z:2.0},clearance:articulation.V{y:0.1,x:0.2}}
+    let r=Roll{from:0.0,peak:0.5,to:1.0,angle:2.0}
+    try {
+        let (a,ar)=support(p,[s],[r],0.25,0.5,0.5)?
+        let (b,br)=support(p,[s],[r],0.25,0.5,1.25)?
+        let (c,cr)=support(p,[s],[r],0.25,0.5,1.75)?
+        assert a.z==0.0 && ar==0.0 && c.z==2.0 && cr==0.0
+        assert b.x==2.2 && b.y==0.1 && b.z==1.0 && br==0.2
+        r.angle= -2.0
+        let (_,angle)=support(p,[s],[r],0.25,0.5,1.25)?
+        assert angle== -0.4
+    } catch {_=>{assert false}}
+}
+
+test "nonconsecutive joints reach an analytic endpoint without moving the other joint" {
+    let p=[articulation.V{},articulation.V{},articulation.V{y:1.0},articulation.V{y:2.0}]
+    let chain=Chain{start:0,mid:2,end:3}
+    let pose=[articulation.Pose{};4]
+    let goal=articulation.Pose{x:articulation.V{y:1.0}}
+    try {solve(chain,p,p[0],goal,mut pose)?} catch {_=>{assert false}}
+    let endpoint=pose[0].r.rot(pose[2].x.add(pose[2].r.rot(pose[3].x)))
+    assert endpoint.sub(goal.x).len()<1.0e-10 && pose[1].r.w==1.0
+    goal.x.y=3.0
+    let failed=try {solve(chain,p,p[0],goal,mut pose)?;false} catch {_=>true}
+    assert failed && pose[3].x.y<1.00001
+}

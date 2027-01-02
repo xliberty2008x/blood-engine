@@ -1,0 +1,110 @@
+namespace compose
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Names {
+    pub root:str
+    pub node:str
+    pub mesh:str
+    pub clip:str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Oval {
+    pub skin:articulation.Bind
+    pub offset:articulation.V=articulation.V{}
+    pub size:articulation.V
+    pub rotation:articulation.Q=articulation.Q{}
+    pub paint:articulation.V
+    pub sides:u64=16
+    pub steps:u64=10
+    pub contrast:f64=0.0
+    pub gradient:articulation.V=articulation.V{y:1.0}
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Pipe {
+    pub path:Vec<articulation.Knot>
+    pub across:articulation.V
+    pub sides:u64=12
+    pub caps:bool=true
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Panel {
+    pub skin:articulation.Bind
+    pub guide:articulation.Guide
+    pub shape:Vec<articulation.Section>
+    pub half:u64
+    pub paint:articulation.V
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Layer {
+    pub name:str
+    pub roughness:f64
+    pub metallic:f64=0.0
+    pub ovals:Vec<Oval>=[]
+    pub pipes:Vec<Pipe>=[]
+    pub panels:Vec<Panel>=[]
+    pub rows:Vec<Row>=[]
+}
+
+// Each oval centre is relative to the first bind. Paths and guide roots
+// use the same world rest frame as Bone.pivot.
+pub fn Layer.build(a:Layer,bones:[action.Bone]) -> articulation.Mesh fails {articulation.Problem} {
+    let m=articulation.Mesh{}
+    for x in a.ovals {
+        if x.skin.a>=bones.len() {
+            fail articulation.Problem{code:"joint",at:a.name.clone(),message:"check the centre joint"}
+        }
+        let center=bones[x.skin.a].pivot.add(x.offset)
+        m.oval(center,x.size,x.rotation,x.paint,x.skin,x.sides,x.steps,x.contrast,x.gradient)
+    }
+    for x in a.pipes {m.pipe(x.path,x.across,x.sides,x.caps)}
+    for x in a.panels {m.panel(x.guide,x.shape,x.half,x.paint,x.skin)?}
+    for r in a.rows {r.append(a.ovals,bones,mut m)?}
+    if m.fault!="" {fail articulation.Problem{code:"mesh",at:a.name.clone(),message:m.fault.clone()}}
+    m
+}
+
+// Import this function directly for authored surfaces and custom drivers.
+// All dimensions, actions, part names and clocks come from the consumer.
+pub fn record(names:Names,bones:[action.Bone],parts:[skinclip.Surface],clock:action.Clock,
+              poses:[Vec<articulation.Pose>]) -> Vec<u8> fails {action.Problem,skinclip.Problem} {
+    clock.check()?
+    if poses.len()!=clock.count() {
+        fail action.Problem{code:"clock",at:"poses",message:"include one closing pose after the last frame"}
+    }
+    let s=skinclip.Skeleton{name:names.root.clone(),names:[],parents:[],centers:[]}
+    for b in bones {
+        s.names.push(b.name.clone())
+        s.parents.push(b.parent)
+        for x in [b.pivot.x,b.pivot.y,b.pivot.z] {s.centers.push(x)}
+    }
+    let c=skinclip.Clip{name:names.clip.clone(),times:[],keys:[]}
+    for i in 0u64..poses.len() {
+        if poses[i].len()!=bones.len() {
+            fail action.Problem{code:"layout",at:"poses[$i]",message:"supply one pose per joint"}
+        }
+        c.times.push(clock.time(i).to_f32())
+        for p in poses[i] {p.push(mut c.keys)}
+    }
+    skinclip.encode(names.node,names.mesh,s,parts,c)?
+}
+
+test "the reference joint translates a primitive without changing its weights" {
+    let bones=[action.Bone{name:"pin",parent:-1,pivot:articulation.V{z:1.0}}]
+    let a=Layer{name:"part",roughness:0.25,ovals:[
+        Oval{skin:articulation.Bind{a:0},size:articulation.v(1.0,0.25,2.0),
+            offset:articulation.V{y:0.5},paint:articulation.V{z:0.4},sides:8,steps:4}]}
+    let m=try {a.build(bones)?} catch {_=>{assert false;return}}
+    assert m.points.len()==40 && m.points[0].p.z==1.0 && m.points[0].p.y==0.25
+    assert m.points[0].skin.a==0 && m.points[0].skin.w==0.0
+    let invalid=try {let _=a.build([])?;false} catch {_=>true}
+    assert invalid
+}

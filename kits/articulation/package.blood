@@ -1,0 +1,11 @@
+Package {
+    name: "articulation"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "loft" }
+        Dep { name: "groom" }
+        Dep { name: "rings" }
+        Dep { name: "vane" }
+        Dep { name: "skinclip" }
+    ]
+}

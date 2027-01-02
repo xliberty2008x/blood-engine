@@ -1,0 +1,59 @@
+namespace action
+
+// Build the same rest pose for a caller with custom controls and a document
+// reader. Pivots are in world coordinates, the result is parent-relative.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Bone {
+    pub name:str
+    pub parent:i32
+    pub pivot:articulation.V
+}
+pub fn rest(bones:[Bone]) -> Vec<articulation.Pose> fails {Problem} {
+    if bones.len()==0 || bones.len()>65536 {fail error("count","bones","supply from 1 to 65536 joints")}
+    let out:Vec<articulation.Pose>=[]
+    for i in 0u64..bones.len() {
+        let b=bones[i]
+        if b.name=="" || (i==0 && b.parent!= -1) || (i>0 && (b.parent<0 || b.parent>=i.to_i32())) {
+            fail error("parent","bones[$i]","name the root with parent -1, then each child after its parent")
+        }
+        let p=if i==0 {b.pivot} else {b.pivot.sub(bones[b.parent.to_u64()].pivot)}
+        for x in [p.x,p.y,p.z] {
+            if !std.f32.is_finite(x.to_f32()) {fail error("pivot","bones[$i]","use offsets in the f32 range")}
+        }
+        out.push(articulation.Pose{x:p})
+    }
+    out
+}
+
+// Transform a goal declared in world space into the frame of its parent.
+// Accumulate inverse ancestor rotations from the immediate parent up.
+pub fn align(bones:[Bone],pose:[articulation.Pose],joint:u64,goal:articulation.Q)
+    -> articulation.Q fails {Problem} {
+    if bones.len()!=pose.len() || joint>=bones.len() { fail error("layout","align","check joint and pose rows") }
+    let i=joint
+    let q=articulation.Q{}
+    while i>0 {
+        let p=bones[i].parent
+        if p<0 || p.to_u64()>=i {fail error("parent","align","put the root at zero and parents before children")}
+        i=p.to_u64()
+        q=q.cat(pose[i].r.inv())
+    }
+    q.cat(goal)
+}
+
+test "a world target cancels a chain of two different rotations" {
+    let bones=[Bone{name:"a",parent:-1,pivot:articulation.V{y:1.0}},
+               Bone{name:"b",parent:0,pivot:articulation.V{y:2.0}},
+               Bone{name:"c",parent:1,pivot:articulation.V{y:4.0}}]
+    try {
+        let p=rest(bones)?
+        assert p[1].x.y==1.0 && p[2].x.y==2.0
+        p[0].r=articulation.turn(articulation.V{x:1.0},0.7)
+        p[1].r=articulation.turn(articulation.V{y:1.0},-1.1)
+        let goal=articulation.turn(articulation.V{z:1.0},std.f64.PI*0.5)
+        p[2].r=align(bones,p,2,goal)?
+        let endpoint=p[0].r.rot(p[1].r.rot(p[2].r.rot(articulation.V{x:1.0})))
+        assert endpoint.sub(articulation.V{y:1.0}).len()<1.0e-10
+    } catch {_=>{assert false}}
+}

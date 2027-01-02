@@ -1,0 +1,320 @@
+namespace compose
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Cue {
+    pub channels:u64=1
+    pub source:Vec<f32>=[]
+    pub take:Option<u64> = .None
+    pub start:u64=0
+    pub stop:Option<u64> = .None
+    pub mark:action.Mark
+    pub left:f32=1.0
+    pub right:f32=1.0
+    pub times:Vec<f64>=[]
+    pub levels:Vec<f64>=[]
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Link {
+    pub channel:u64
+    pub gain:f64=1.0
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Listen {
+    pub take:u64
+    pub mark:action.Mark
+    pub response:action.Response
+    pub gain:f64=1.0
+    pub window:Vec<f64>=[]
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Drive {
+    pub joint:u64
+    pub count:u64=1
+    pub spread:bool=false
+    pub axis:articulation.V=articulation.V{}
+    pub shift:articulation.V=articulation.V{}
+    pub curve:action.Curve=action.Curve{}
+    pub samples:Vec<f64>=[]
+    pub links:Vec<Link>=[]
+    pub listen:Vec<Listen>=[]
+    pub relative:bool=false
+    pub reaction:Option<action.Response> = .None
+    pub gain:f64=1.0
+    pub hz:f32=0.0
+    pub damping:f32=0.5
+    pub lag:f64=1.0
+    pub world:bool=false
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Contact {
+    pub chain:action.Chain
+    pub origin:articulation.V
+    pub back:f64
+    pub front:f64
+    pub offset:articulation.V=articulation.V{}
+    pub rotation:articulation.Q=articulation.Q{}
+    pub offsets:Vec<articulation.V>=[]
+    pub strides:Vec<action.Sweep>=[]
+    pub rolls:Vec<action.Roll>=[]
+}
+
+pub fn mix(c:action.Clock,cues:[Cue],takes:[Vec<f32>]) -> Vec<f32> fails {action.Problem} {
+    c.check()?
+    let n=c.tick(c.count()-1)
+    if n>18446744073709551615u64/8 {
+        fail action.Problem{code:"size",at:"pcm",message:"stereo f32 bytes must fit u64"}
+    }
+    let dst=Vec.filled(n*2,0.0f32)
+    for a in cues {
+        if a.mark.event>=n {
+            fail action.Problem{code:"event",at:"cues",message:"put the event inside the film"}
+        }
+        if a.take is .Some(k) {
+            if k>=takes.len() || a.source.len()!=0 || a.channels!=2 {
+                fail action.Problem{code:"source",at:"cues",message:"select one stereo take or inline PCM"}
+            }
+            add(a,takes[k],c.rate,mut dst)?
+        } else { add(a,a.source,c.rate,mut dst)? }
+    }
+    dst
+}
+
+fn add(a:Cue,source:[f32],rate:u64,mut dst:[f32]) fails {action.Problem} {
+    let ch=a.channels
+    if (ch!=1 && ch!=2) || source.len()%ch!=0 {
+        fail action.Problem{code:"channels",at:"cues",message:"supply mono or stereo frames"}
+    }
+    let end=a.stop ?? source.len()/ch
+    if end>source.len()/ch || a.start>=end {
+        fail action.Problem{code:"interval",at:"cues",message:"select complete source frames [start,stop)"}
+    }
+    let block=source[a.start*ch..end*ch]
+    if a.times.len()>0 || a.levels.len()>0 {
+        let w=action.window(block,ch,rate,a.times,a.levels)?
+        action.place(w.data,ch,a.mark,0,a.left,a.right,mut dst)?
+    } else { action.place(block,ch,a.mark,0,a.left,a.right,mut dst)? }
+}
+
+// Links reference earlier scalar channels. A zero-axis, zero-shift channel
+// can supply the same envelope to any number of later joint controls.
+fn signal(c:action.Clock,d:Drive,pcm:[f32],takes:[Vec<f32>],previous:[Vec<f64>]) -> Vec<f64> fails {action.Problem} {
+    d.curve.check()?
+    let y=Vec.from_fn(c.count(),|i|d.curve.value(c.time(i)))
+    if d.samples.len()>0 {
+        if d.samples.len()!=c.count() {
+            fail action.Problem{code:"count",at:"samples",message:"supply one scalar per pose"}
+        }
+        for i in 0u64..c.count() {
+            if d.curve.base==0.0 && d.curve.changes.len()==0 { y[i]=d.samples[i] }
+            else { y[i]+=d.samples[i] }
+        }
+    }
+    for r in d.links {
+        if r.channel>=previous.len() {
+            fail action.Problem{code:"link",at:"links",message:"reference an earlier drive"}
+        }
+        for i in 0u64..c.count() { y[i]+=r.gain*previous[r.channel][i] }
+    }
+    for r in d.listen {
+        if r.take>=takes.len() || (r.window.len()!=0 && r.window.len()!=c.count()) {
+            fail action.Problem{code:"input",at:"listen",message:"check stereo take index and per-pose window"}
+        }
+        let ticks=Vec.from_fn(c.count(),|i|c.tick(i))
+        let level=action.response(takes[r.take],2,r.mark,ticks,r.response)?
+        for i in 0u64..c.count() {
+            let w=if r.window.len()==0 {1.0} else {r.window[i]}
+            y[i]+=r.gain*level[i]*w
+        }
+    }
+    if d.reaction is .Some(shape) {
+        let ticks=Vec.from_fn(c.count(),|i|c.tick(i))
+        let level=action.response(pcm,2,action.Mark{event:0},ticks,shape)?
+        for i in 0u64..c.count() { y[i]+=level[i]*d.gain }
+    }
+    if d.relative && d.hz==0.0f32 {fail action.Problem{code:"spring",at:"relative",message:"set a positive frequency"}}
+    if d.hz!=0.0f32 {
+        let base=Vec.from_fn(c.count(),|i|y[i].to_f32())
+        let delta=action.lag(base,1,c.hz(),d.hz,d.damping)?
+        for i in 0u64..c.count() {
+            if d.relative { y[i]=0.0 }
+            y[i]+=d.lag*delta[i].to_f64()
+        }
+    }
+    y
+}
+
+// Linear distribution of a scalar across symmetric joint slots.
+pub fn fan(k:u64,count:u64,amplitude:f64) -> f64 { action.span(k,count)*amplitude }
+
+pub fn drive(mut pose:[articulation.Pose],id:u64,axis:articulation.V,shift:articulation.V,value:f64)
+    fails {action.Problem} {
+    if id>=pose.len() || !std.f64.is_finite(value) || !std.f64.is_finite(axis.len()) ||
+       !std.f64.is_finite(shift.len()) {
+        fail action.Problem{code:"channel",at:"drive",message:"check joint index, axis and scalar"}
+    }
+    let x=pose[id].x.add(shift.mul(value))
+    if !std.f64.is_finite(x.len()) {fail action.Problem{code:"overflow",at:"drive",message:"reduce translation"}}
+    pose[id].x=x
+    if axis.len()>1.0e-16 {
+        let turn=articulation.turn(axis,value)
+        let q=pose[id].r
+        // Preserve the sign of zero when applying the first rotation.
+        pose[id].r=if q.w==1.0 && q.x==0.0 && q.y==0.0 && q.z==0.0 {turn} else {q.cat(turn)}
+    }
+}
+
+// Bindings stay planted in world space while the root translates.
+// The two-link solve is expressed in the root frame.
+pub fn hold(h:Contact,t:f64,pivots:[articulation.V],mut pose:[articulation.Pose],step:u64=0)
+    -> articulation.V fails {action.Problem} {
+    if h.chain.start>=pivots.len() || pose.len()!=pivots.len() || pose.len()==0 {
+        fail action.Problem{code:"layout",at:"hold",message:"check base and pivot count"}
+    }
+    let (at,roll)=action.support(h.origin,h.strides,h.rolls,h.back,h.front,t)?
+    let q=pose[0].r.inv()
+    let angle=h.rotation.cat(articulation.turn(articulation.V{x:1.0},roll))
+    let goal=articulation.Pose{x:q.rot(at.sub(pose[0].x)),r:q.cat(angle)}
+    let base=pivots[h.chain.start].sub(pivots[0]).add(h.offset)
+    if h.offsets.len()!=0 {
+        if step>=h.offsets.len() { fail action.Problem{code:"offset",at:"hold",message:"provide the offset for this step"} }
+        base=base.add(h.offsets[step])
+    }
+    action.solve(h.chain,pivots,base,goal,mut pose)?
+    at
+}
+
+pub fn animate(bones:[action.Bone],c:action.Clock,drives:[Drive],contacts:[Contact],pcm:[f32],takes:[Vec<f32>])
+    -> Vec<Vec<articulation.Pose>> fails {action.Problem} {
+    c.check()?
+    if pcm.len()!=2*c.tick(c.count()-1) {
+        fail action.Problem{code:"length",at:"pcm",message:"provide stereo samples for the whole clip"}
+    }
+    let initial=action.rest(bones)?
+    if c.count()>4294967295u64/4 || c.count()>18446744073709551615u64/56/bones.len() {
+        fail action.Problem{code:"size",at:"poses",message:"check pose count against GLB time and memory layout"}
+    }
+    let rows=Vec.from_fn(c.count(),|_|initial.clone())
+    let world=Vec.filled(bones.len(),false)
+    let fixed=Vec.filled(bones.len(),false)
+    let channels:Vec<Vec<f64>>=[]
+    for d in drives {
+        if d.joint>=bones.len() || d.count==0 || d.count>bones.len()-d.joint {
+            fail action.Problem{code:"joint",at:"drives",message:"pick a nonempty joint range"}
+        }
+        let y=signal(c,d,pcm,takes,channels)?
+        for k in 0u64..d.count {
+            let id=d.joint+k
+            world[id]=world[id] || d.world
+            for j in 0u64..c.count() {
+                let amount=if d.spread {fan(k,d.count,y[j])} else {y[j]}
+                drive(mut rows[j],id,d.axis,d.shift,amount)?
+            }
+        }
+        channels.push(move y)
+    }
+    let pivots=Vec.from_fn(bones.len(),|i|bones[i].pivot)
+    for a in contacts {
+        let k=a.chain
+        if k.end>=bones.len() || k.start>=bones.len() || k.mid>=bones.len() ||
+           bones[k.start].parent!=0 || bones[k.mid].parent!=k.start.to_i32() ||
+           bones[k.end].parent!=k.mid.to_i32() {
+            fail action.Problem{code:"chain",at:"contacts",message:"use a chain rooted at joint zero"}
+        }
+        for i in [k.start,k.mid,k.end] {
+            if fixed[i] {fail action.Problem{code:"overlap",at:"contacts",message:"use disjoint contact joints"}}
+            for d in drives {
+                if i>=d.joint && i-d.joint<d.count {fail action.Problem{code:"overlap",at:"drives",message:"do not drive a contact joint twice"}}
+            }
+            fixed[i]=true
+        }
+        if a.offsets.len()!=0 && a.offsets.len()!=c.count() {
+            fail action.Problem{code:"count",at:"offsets",message:"supply one base offset per pose"}
+        }
+        for j in 0u64..c.count() { let _=hold(a,c.time(j),pivots,mut rows[j],j)? }
+    }
+    for i in 1u64..bones.len() {
+        if world[i] {
+            for j in 0u64..c.count() {
+                let q=action.align(bones,rows[j],i,rows[j][i].r)?
+                rows[j][i].r=q
+            }
+        }
+    }
+    rows
+}
+
+test "a real sampled drive changes the pose at its tick, a muted cue does not" {
+    let b=[action.Bone{name:"origin",parent:-1,pivot:articulation.V{}}]
+    let c=action.Clock{fps:8,frames:4,steps:2,rate:8000}
+    let impulse=Cue{source:[0.5],mark:action.Mark{event:1000}}
+    let d=Drive{joint:0,shift:articulation.V{y:1.0},reaction:.Some(
+        action.Response{brief:2,span:2,weight:1.0,low:0.0,high:0.5})}
+    try {
+        let pcm=mix(c,[impulse],[])?
+        let drivers=[d]
+        let a=animate(b,c,drivers,[],pcm,[])?
+        let zero=animate(b,c,drivers,[],mix(c,[],[])?,[])?
+        assert a[2][0].x.y==0.5 && a[3][0].x.y==0.0
+        assert zero[2][0].x.y==0.0 && zero[3][0].x.y==0.0
+    } catch {_=>{assert false}}
+}
+test "one scalar controls a symmetric range and the solver refuses ambiguous bindings" {
+    let bones=[action.Bone{name:"o",parent:-1,pivot:articulation.V{}},
+        action.Bone{name:"a",parent:0,pivot:articulation.V{y:1.0}},
+        action.Bone{name:"b",parent:1,pivot:articulation.V{y:2.0}},
+        action.Bone{name:"c",parent:2,pivot:articulation.V{y:3.0}}]
+    let c=action.Clock{frames:2,fps:2,rate:12}
+    let d=Drive{joint:1,count:3,spread:true,axis:articulation.V{x:1.0},curve:action.Curve{base:1.0}}
+    let h=Contact{chain:action.Chain{start:1,mid:2,end:3},origin:articulation.V{},back:0.1,front:0.2}
+    let pcm=[0.0f32;24]
+    try {
+        let rows=animate(bones,c,[d.clone()],[],pcm,[])?
+        assert rows[0][1].r.x<0.0 && rows[1][2].r.x==0.0 && rows[2][3].r.x== -rows[0][1].r.x
+    } catch {_=>{assert false}}
+    let conflict=try {let _=animate(bones,c,[d.clone()],[h],pcm,[])?;false} catch {err=>err.code=="overlap"}
+    let short=try {let _=animate(bones,c,[d.clone()],[],[],[])?;false} catch {err=>err.code=="length"}
+    d.count=18446744073709551615u64
+    let long=try {let _=animate(bones,c,[d.clone()],[],pcm,[])?;false} catch {err=>err.code=="joint"}
+    assert conflict && short && long
+}
+test "one clipped take controls two joints even when a second sound overlaps" {
+    let src:Vec<f32>=[0.25,0.25,0.0,0.0,0.75,0.75,0.125,0.125]
+    let clip=Cue{channels:2,take:.Some(0),start:1,stop:.Some(3),
+        mark:action.Mark{source:1,event:2},left:0.5}
+    let c=action.Clock{frames:4,fps:2,rate:4}
+    let r=Listen{take:0,mark:action.Mark{source:2,event:2},
+        response:action.Response{brief:1,span:1,weight:1.0,low:0.0,high:1.0},
+        window:[0.0,1.0,0.0,0.0,0.0]}
+    let b=[action.Bone{name:"root",parent:-1,pivot:articulation.V{}},
+        action.Bone{name:"tip",parent:0,pivot:articulation.V{}}]
+    let d=[Drive{joint:0,shift:articulation.V{x:1.0},listen:[r]},
+        Drive{joint:1,shift:articulation.V{z:1.0},links:[Link{channel:0,gain:2.0}]}]
+    let sources=[src]
+    try {
+        let y=mix(c,[clip,Cue{source:[0.125],mark:action.Mark{event:2}}],sources)?
+        let a=animate(b,c,d,[],y,sources)?
+        assert y[2]==0.0f32 && y[4]==0.5f32 && y[5]==0.875f32 && y[6]==0.0f32
+        assert a[0][1].x.z==0.0 && a[2][1].x.z==0.0
+        assert std.f64.abs(a[1][1].x.z-1.5/std.f64.sqrt(2.0))<1.0e-8
+    } catch {_=>{assert false}}
+}
+test "a measured signed zero survives the first axis and forward links fail" {
+    let b=[action.Bone{name:"root",parent:-1,pivot:articulation.V{}}]
+    let c=action.Clock{frames:1,fps:1,rate:1}
+    let d=Drive{joint:0,axis:articulation.V{y:1.0},samples:[-0.0,0.1]}
+    let pcm=[0.0f32,0.0]
+    let poses=try {animate(b,c,[d.clone()],[],pcm,[])?} catch {_=>{assert false;return}}
+    assert poses[0][0].r.x.to_f32().to_bits()==2147483648u32
+    d.links.push(Link{channel:0})
+    let invalid=try {let _=animate(b,c,[d],[],pcm,[])?;false} catch {e=>e.code=="link"}
+    assert invalid
+}
