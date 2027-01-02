@@ -291,22 +291,18 @@ priv fn total(parents: [i32], moves: [f64], rest: [f64], goals: [f64], solids: [
             let u = way(world,j,vec(goals,k+2))
             let d = vec(goals,k+5)
             let w = goals[k+8]
-            let c = u.sub(d)
-            let s = slack(w*w*c.dot(c))
-            // Straight back the difference of two directions pulls to no side, and near it hardly at all. There the
-            // step follows what is left of the turn itself.
             let n = d.cross(u)
             let long = n.long()
-            let back = u.dot(d) < 0.0 && long < 0.05
-            if back && slopes {
+            let far = std.f64.atan2(long,u.dot(d))
+            let s = slack(w*w*far*far)
+            if slopes {
+                // The turn that is left goes about the axis across both. About the third axis nothing is left, and the turn
+                // about the direction itself is free. Two directions on one line have no such axis of their own.
                 let axis = if long < MEET { aside(parents,moves,world,true,j,u,-1,u,d,mut row) } else { n.scale(1.0/long) }
-                c = axis.scale(std.f64.atan2(long,u.dot(d)))
-            }
-            let r = [c.x,c.y,c.z]
-            for a in 0u64..3u64 {
-                let e = V {x:if a==0 {w} else {0.0},y:if a==1 {w} else {0.0},z:if a==2 {w} else {0.0}}
-                if slopes { spin(parents,moves,world,j,if back { e } else { u.cross(e) },mut row) }
-                put(w*r[a],s,cols,slopes,mut row,mut sums)
+                spin(parents,moves,world,j,axis.scale(w),mut row)
+                put(w*far,s,cols,slopes,mut row,mut sums)
+                spin(parents,moves,world,j,axis.cross(u).scale(w),mut row)
+                put(0.0,s,cols,slopes,mut row,mut sums)
             }
             cost += price(s)
         } else if kind == LIMIT {

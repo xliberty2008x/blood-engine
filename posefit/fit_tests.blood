@@ -97,10 +97,13 @@ test "posefit: the slopes of every kind of goal match small steps" {
     let solids = [foot.x+0.28,foot.y-0.27,foot.z+0.17,0.2,0.2,0.1,0.8,0.6,
                   hand.x-0.1,hand.y-0.2,hand.z+0.1,hand.x+0.3,hand.y+0.1,hand.z-0.1,0.0,0.0,
                   knee.x+0.02,knee.y+0.01,knee.z-0.03,0.1,0.2,0.3,0.96,-0.28f64]
-    let goals: [f64; 108] = [
+    // A direction that looks almost straight back: a fiftieth of a radian is missing.
+    let at = way(b.world,7,V {x:0.0,y:0.6,z:0.8}).scale(-std.f64.cos(0.02)).plus(way(b.world,7,V {x:1.0,y:0.0,z:0.0}).scale(std.f64.sin(0.02)))
+    let goals: [f64; 120] = [
         1.0,6.0,0.02,-0.03,0.01,0.6,0.0,0.8,0.3,0.0,0.0,0.0,
         2.0,7.0,0.0,0.0,0.0,1.0,0.5,0.0,0.0,0.0,0.0,0.0,
         3.0,4.0,0.6,0.8,0.0,0.0,0.6,0.8,0.5,0.0,0.0,0.0,
+        3.0,7.0,0.0,0.6,0.8,at.x,at.y,at.z,0.9,0.0,0.0,0.0,
         4.0,5.0,-1.0,0.1,0.9,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
         5.0,10.0,0.01,0.0,0.02,0.4,0.8,0.0,1.0,0.0,0.0,0.0,
         6.0,6.0,0.0,0.02,0.0,0.5,0.7,1.0,1.0,0.0,0.0,0.0,
@@ -109,13 +112,13 @@ test "posefit: the slopes of every kind of goal match small steps" {
         9.0,0.0,0.1,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
     // The sum: a hand, a head and a foot, ahead of the last row.
     let all = Vec.new<f64>()
-    for x in goals[0..96] { all.push(x) }
+    for x in goals[0..108] { all.push(x) }
     for x in [8.0f64,6.0,0.0,0.1,0.0,0.2,0.1,0.0,0.0,0.0,0.0,0.0, 8.0,7.0,0.0,0.1,0.0,0.3,0.0,0.1,0.0,0.0,0.0,0.0, 8.0,10.0,0.0,0.0,0.0,0.1,0.2,0.3,0.0,0.0,0.0,0.0] { all.push(x) }
-    for x in goals[96..108] { all.push(x) }
+    for x in goals[108..120] { all.push(x) }
     let row = blank()
     // Every row alone, then all of them, so that a wrong one cannot hide among the others.
-    for g in 0u64..13u64 {
-        let rows = if g < 8 { all[12*g..12*g+12] } else if g < 12 { all[96..144] } else { all[0..144] }
+    for g in 0u64..14u64 {
+        let rows = if g < 9 { all[12*g..12*g+12] } else if g < 13 { all[108..156] } else { all[0..156] }
         let cost = total(PARENTS,moves,rest,rows,solids,b.pose,b.world,WIDE,true,mut row,mut b.sums)
         let none = Body.new(0.0)
         assert cost > total(PARENTS,moves,rest,[],solids,b.pose,b.world,WIDE,false,mut row,mut none.sums)+1.0e-3
