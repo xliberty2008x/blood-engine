@@ -1,0 +1,280 @@
+namespace grip
+
+// A round chain (fingers, a claw, a strap) closes on rods and planes until
+// it touches, and soft skin is kept out of them. Metres, f32.
+//
+// rods: 8 numbers each, ax ay az ar bx by bz br. A segment with a radius at
+// each end, linear in between (a cue, a handle, a rail, another finger).
+// planes: 4 numbers each, nx ny nz d with a unit normal. Solid is n·p < d.
+
+@derive(Copy)
+struct V { x: f32, y: f32, z: f32 }
+
+priv fn v(s: [f32], i: u64) -> V { V { x: s[i], y: s[i+1], z: s[i+2] } }
+priv fn add(a: V, b: V) -> V { V { x: a.x+b.x, y: a.y+b.y, z: a.z+b.z } }
+priv fn sub(a: V, b: V) -> V { V { x: a.x-b.x, y: a.y-b.y, z: a.z-b.z } }
+priv fn mul(a: V, k: f32) -> V { V { x: a.x*k, y: a.y*k, z: a.z*k } }
+priv fn dot(a: V, b: V) -> f32 { a.x*b.x+a.y*b.y+a.z*b.z }
+priv fn cross(a: V, b: V) -> V { V { x: a.y*b.z-a.z*b.y, y: a.z*b.x-a.x*b.z, z: a.x*b.y-a.y*b.x } }
+priv fn sat(x: f32) -> f32 { if x < 0.0f32 { 0.0f32 } else if x > 1.0f32 { 1.0f32 } else { x } }
+
+// Turn p about the unit axis through o.
+priv fn turn(p: V, o: V, axis: V, angle: f32) -> V {
+    let r = sub(p, o)
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    add(o, add(add(mul(r, c), mul(cross(axis, r), s)), mul(axis, dot(axis, r)*(1.0f32-c))))
+}
+
+// Surface distance between two tapered segments, from their closest axis points.
+priv fn apart(p0: V, r0: f32, p1: V, r1: f32, q0: V, s0: f32, q1: V, s1: f32) -> f32 {
+    let d1 = sub(p1, p0)
+    let d2 = sub(q1, q0)
+    let r = sub(p0, q0)
+    let a = dot(d1, d1)
+    let e = dot(d2, d2)
+    let f = dot(d2, r)
+    let s = 0.0f32
+    let t = 0.0f32
+    if a <= 1.0e-12f32 {
+        if e > 1.0e-12f32 { t = sat(f/e) }
+    } else {
+        let c = dot(d1, r)
+        if e <= 1.0e-12f32 {
+            s = sat(-c/a)
+        } else {
+            let b = dot(d1, d2)
+            let den = a*e-b*b
+            if den > 1.0e-9f32*a*e { s = sat((b*f-c*e)/den) }
+            t = (b*s+f)/e
+            if t < 0.0f32 {
+                t = 0.0f32
+                s = sat(-c/a)
+            } else if t > 1.0f32 {
+                t = 1.0f32
+                s = sat((b-c)/a)
+            }
+        }
+    }
+    let between = sub(add(p0, mul(d1, s)), add(q0, mul(d2, t)))
+    std.f32.sqrt(dot(between, between))-(r0+(r1-r0)*s)-(s0+(s1-s0)*t)
+}
+
+// How far the round segment a-b is from the nearest obstacle, negative inside.
+priv fn near(a: V, ra: f32, b: V, rb: f32, rods: [f32], planes: [f32]) -> f32 {
+    let best = 1.0e9f32
+    for i in 0u64..rods.len()/8 {
+        let k = i*8
+        let g = apart(a, ra, b, rb, v(rods, k), rods[k+3], v(rods, k+4), rods[k+7])
+        if g < best { best = g }
+    }
+    for i in 0u64..planes.len()/4 {
+        let k = i*4
+        let n = v(planes, k)
+        let x = dot(n, a)-planes[k+3]-ra
+        let y = dot(n, b)-planes[k+3]-rb
+        let g = if x < y { x } else { y }
+        if g < best { best = g }
+    }
+    best
+}
+
+// The chain after each joint has turned by its angle, base first. A joint
+// carries everything beyond it, the axes of later joints too.
+priv fn bent(points: [f32], axes: [f32], angles: [f32], n: u64, mut out: [f32], mut hinge: [f32]) {
+    for i in 0u64..(n+1)*4 { out[i] = points[i] }
+    for i in 0u64..n*3 { hinge[i] = axes[i] }
+    for j in 0u64..n {
+        let o = v(out, j*4)
+        let axis = v(hinge, j*3)
+        for k in j+1..n+1 {
+            let p = turn(v(out, k*4), o, axis, angles[j])
+            out[k*4] = p.x
+            out[k*4+1] = p.y
+            out[k*4+2] = p.z
+        }
+        for k in j+1..n {
+            let zero = V { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+            let h = turn(v(hinge, k*3), zero, axis, angles[j])
+            hinge[k*3] = h.x
+            hinge[k*3+1] = h.y
+            hinge[k*3+2] = h.z
+        }
+    }
+}
+
+priv fn finite(s: [f32]) -> bool {
+    for x in s { if !std.f32.is_finite(x) { return false } }
+    true
+}
+
+/// Close a chain until it touches something.
+///
+/// points: n+1 joints from the base to the tip, x y z and skin radius each, in
+/// the open pose. axes: the unit hinge of each of the n joints in that pose.
+/// span: from and to angle of each joint, radians.
+///
+/// together: every joint moves by the same share of its span and the chain
+/// stops at the first touch, as fingertips come down on a table. Otherwise the
+/// base joint closes first, until a segment beyond it touches, then the next
+/// one, as fingers wrap a handle.
+///
+/// A segment that already overlaps at `from` only stops the motion when the
+/// overlap would grow. Returns 1 when something was touched, 0 when every
+/// joint reached `to`, -1 for sizes, -4 for numbers that are not finite.
+pub fn close(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32],
+             together: bool, mut angles: [f32]) -> i32 {
+    let n = angles.len()
+    if n == 0 || n > 8 || points.len() != (n+1)*4 || axes.len() != n*3 || span.len() != n*2 { return -1 }
+    if rods.len()%8 != 0 || planes.len()%4 != 0 { return -1 }
+    if !finite(points) || !finite(axes) || !finite(span) || !finite(rods) || !finite(planes) { return -4 }
+    for j in 0u64..n { angles[j] = span[j*2] }
+    let now = [0.0f32; 36]
+    let hinge = [0.0f32; 24]
+    let start = [0.0f32; 8]
+    let touched = 0i32
+    let steps = 64u64
+    let stages = if together { 1u64 } else { n }
+    for stage in 0u64..stages {
+        bent(points, axes, angles, n, mut now, mut hinge)
+        for i in stage..n {
+            let g = near(v(now, i*4), now[i*4+3], v(now, i*4+4), now[i*4+7], rods, planes)
+            start[i] = if g < 0.0f32 { g } else { 0.0f32 }
+        }
+        let lo = 0.0f32
+        let hi = 0.0f32
+        let stopped = false
+        for s in 1u64..steps+1 {
+            let t = s.to_f32()/steps.to_f32()
+            for j in stage..n {
+                if together || j == stage { angles[j] = span[j*2]+(span[j*2+1]-span[j*2])*t }
+            }
+            bent(points, axes, angles, n, mut now, mut hinge)
+            let hit = false
+            for i in stage..n {
+                let g = near(v(now, i*4), now[i*4+3], v(now, i*4+4), now[i*4+7], rods, planes)
+                if g < start[i]-1.0e-5f32 { hit = true }
+            }
+            if hit {
+                hi = t
+                stopped = true
+                break
+            }
+            lo = t
+        }
+        if stopped {
+            touched = 1
+            for round in 0u64..16u64 {
+                let t = 0.5f32*(lo+hi)
+                for j in stage..n {
+                    if together || j == stage { angles[j] = span[j*2]+(span[j*2+1]-span[j*2])*t }
+                }
+                bent(points, axes, angles, n, mut now, mut hinge)
+                let hit = false
+                for i in stage..n {
+                    let g = near(v(now, i*4), now[i*4+3], v(now, i*4+4), now[i*4+7], rods, planes)
+                    if g < start[i]-1.0e-5f32 { hit = true }
+                }
+                if hit { hi = t } else { lo = t }
+            }
+            for j in stage..n {
+                if together || j == stage { angles[j] = span[j*2]+(span[j*2+1]-span[j*2])*lo }
+            }
+        }
+    }
+    touched
+}
+
+// The deepest obstacle around a point: how far in, and the way out.
+@derive(Copy)
+struct Push { depth: f32, way: V }
+
+priv fn inside(p: V, rods: [f32], planes: [f32], gap: f32) -> Push {
+    let found = Push { depth: 0.0f32, way: V { x: 0.0f32, y: 1.0f32, z: 0.0f32 } }
+    for i in 0u64..rods.len()/8 {
+        let k = i*8
+        let a = v(rods, k)
+        let d = sub(v(rods, k+4), a)
+        let l2 = dot(d, d)
+        let u = if l2 > 1.0e-12f32 { sat(dot(sub(p, a), d)/l2) } else { 0.0f32 }
+        let off = sub(p, add(a, mul(d, u)))
+        let dist = std.f32.sqrt(dot(off, off))
+        let deep = rods[k+3]+(rods[k+7]-rods[k+3])*u+gap-dist
+        if deep > found.depth {
+            // A point on the axis leaves sideways to the rod.
+            let way = if dist > 1.0e-7f32 { mul(off, 1.0f32/dist) } else {
+                let side = cross(d, V { x: 0.0f32, y: 0.0f32, z: 1.0f32 })
+                let s2 = dot(side, side)
+                if s2 > 1.0e-12f32 { mul(side, 1.0f32/std.f32.sqrt(s2)) } else { V { x: 1.0f32, y: 0.0f32, z: 0.0f32 } }
+            }
+            found = Push { depth: deep, way: way }
+        }
+    }
+    for i in 0u64..planes.len()/4 {
+        let k = i*4
+        let n = v(planes, k)
+        let deep = planes[k+3]+gap-dot(n, p)
+        if deep > found.depth { found = Push { depth: deep, way: n } }
+    }
+    found
+}
+
+/// Move skin out of the obstacles. vertices: x y z nx ny nz each, the layout
+/// `rig.skin` writes. A moved vertex takes the normal of skin pressed against
+/// the surface, which faces into the obstacle. Returns the deepest overlap
+/// found before the move, in metres, or -1 for sizes.
+pub fn clear(rods: [f32], planes: [f32], gap: f32, mut vertices: [f32]) -> f32 {
+    if vertices.len()%6 != 0 || rods.len()%8 != 0 || planes.len()%4 != 0 { return -1.0f32 }
+    let worst = 0.0f32
+    for i in 0u64..vertices.len()/6 {
+        let k = i*6
+        // A crease between two obstacles takes a few rounds to leave.
+        for round in 0u64..3u64 {
+            let push = inside(v(vertices, k), rods, planes, gap)
+            if push.depth <= 0.0f32 { break }
+            if round == 0 && push.depth > worst { worst = push.depth }
+            vertices[k] += push.way.x*push.depth
+            vertices[k+1] += push.way.y*push.depth
+            vertices[k+2] += push.way.z*push.depth
+            // Blend over the first millimetre, so the crease stays soft.
+            let m = sat(push.depth/0.001f32)
+            let nx = vertices[k+3]*(1.0f32-m)-push.way.x*m
+            let ny = vertices[k+4]*(1.0f32-m)-push.way.y*m
+            let nz = vertices[k+5]*(1.0f32-m)-push.way.z*m
+            let l = std.f32.sqrt(nx*nx+ny*ny+nz*nz)
+            if l > 1.0e-6f32 {
+                vertices[k+3] = nx/l
+                vertices[k+4] = ny/l
+                vertices[k+5] = nz/l
+            }
+        }
+    }
+    worst
+}
+
+/// The deepest overlap of any vertex with the obstacles, without moving it.
+pub fn depth(rods: [f32], planes: [f32], vertices: [f32]) -> f32 {
+    if vertices.len()%6 != 0 || rods.len()%8 != 0 || planes.len()%4 != 0 { return -1.0f32 }
+    let worst = 0.0f32
+    for i in 0u64..vertices.len()/6 {
+        let push = inside(v(vertices, i*6), rods, planes, 0.0f32)
+        if push.depth > worst { worst = push.depth }
+    }
+    worst
+}
+
+@export("grip_close")
+pub fn ffi_close(points: [f32], axes: [f32], span: [f32], rods: [f32], planes: [f32],
+                 together: i32, mut angles: [f32]) -> i32 {
+    close(points, axes, span, rods, planes, together != 0, mut angles)
+}
+
+@export("grip_clear")
+pub fn ffi_clear(rods: [f32], planes: [f32], gap: f32, mut vertices: [f32]) -> f32 {
+    clear(rods, planes, gap, mut vertices)
+}
+
+@export("grip_depth")
+pub fn ffi_depth(rods: [f32], planes: [f32], vertices: [f32]) -> f32 {
+    depth(rods, planes, vertices)
+}

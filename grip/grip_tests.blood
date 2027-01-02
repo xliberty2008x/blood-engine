@@ -1,0 +1,105 @@
+namespace grip
+
+priv fn close_to(a: f32, b: f32, e: f32) -> bool { std.f32.abs(a-b) < e }
+
+// One bar of length 1 hinged at the origin, pointing along x, turning about z.
+priv fn bar() -> [f32; 8] { [0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32] }
+
+test "a hinged bar stops on a floor at the angle trigonometry gives" {
+    let points = bar()
+    let axes = [0.0f32, 0.0f32, 1.0f32]
+    let span = [0.0f32, -1.5f32]
+    let rods: Vec<f32> = []
+    // The floor is 0.5 below the hinge, so the tip touches it at -30 degrees.
+    let floor = [0.0f32, 1.0f32, 0.0f32, -0.5f32]
+    let angle = [0.0f32]
+    assert close(points, axes, span, rods, floor, true, mut angle) == 1
+    assert close_to(angle[0], -0.5235988f32, 0.001f32)
+    let far = [0.0f32, 1.0f32, 0.0f32, -2.0f32]
+    assert close(points, axes, span, rods, far, true, mut angle) == 0
+    assert angle[0] == -1.5f32
+}
+
+test "three links wrap a rod: every joint stops on it and nothing goes in" {
+    // Links of 30, 25 and 20 mm, 7 mm thick, over a 10 mm rod across them.
+    let points = [0.0f32, 0.0f32, 0.0f32, 0.007f32, 0.03f32, 0.0f32, 0.0f32, 0.007f32,
+                  0.055f32, 0.0f32, 0.0f32, 0.007f32, 0.075f32, 0.0f32, 0.0f32, 0.007f32]
+    let axes = [0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let span = [0.0f32, -2.0f32, 0.0f32, -2.0f32, 0.0f32, -2.0f32]
+    let rod = [0.012f32, -0.03f32, -0.05f32, 0.008f32, 0.012f32, -0.03f32, 0.05f32, 0.008f32]
+    let floor: Vec<f32> = []
+    let angles = [0.0f32; 3]
+    assert close(points, axes, span, rod, floor, false, mut angles) == 1
+    let now = [0.0f32; 36]
+    let hinge = [0.0f32; 24]
+    bent(points, axes, angles, 3, mut now, mut hinge)
+    let best = 1.0f32
+    for i in 0u64..3u64 {
+        let g = near(v(now, i*4), 0.007f32, v(now, i*4+4), 0.007f32, rod, floor)
+        assert g > -0.00002f32
+        if g < best { best = g }
+    }
+    assert best < 0.0001f32
+    // The base stops first, the far joints keep closing after it.
+    assert close_to(angles[0], -0.69f32, 0.03f32)
+    assert angles[1] < -0.15f32
+    assert angles[2] < -0.15f32
+}
+
+test "a segment already resting on the rod does not freeze the chain" {
+    let points = [0.0f32, 0.0f32, 0.0f32, 0.01f32, 0.03f32, 0.0f32, 0.0f32, 0.01f32,
+                  0.06f32, 0.0f32, 0.0f32, 0.01f32]
+    let axes = [0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let span = [0.0f32, 0.0f32, 0.0f32, -2.6f32]
+    // Under the first link and overlapping it by 2 mm.
+    let rod = [0.005f32, -0.018f32, -0.05f32, 0.01f32, 0.005f32, -0.018f32, 0.05f32, 0.01f32]
+    let floor = [0.0f32, 1.0f32, 0.0f32, -0.05f32]
+    let angles = [0.0f32; 2]
+    assert close(points, axes, span, rod, floor, false, mut angles) == 1
+    assert angles[1] < -0.5f32
+}
+
+test "skin leaves a tapered rod along its radius and faces into it" {
+    // Radius 10 mm at x=0 and 20 mm at x=1.
+    let rod = [0.0f32, 0.0f32, 0.0f32, 0.01f32, 1.0f32, 0.0f32, 0.0f32, 0.02f32]
+    let none: Vec<f32> = []
+    let skin = [0.5f32, 0.01f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32,
+                0.5f32, 0.03f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32]
+    assert close_to(depth(rod, none, skin), 0.005f32, 0.00001f32)
+    assert close_to(clear(rod, none, 0.0f32, mut skin), 0.005f32, 0.00001f32)
+    assert close_to(skin[1], 0.015f32, 0.00001f32)
+    assert close_to(skin[4], -1.0f32, 0.001f32)
+    assert skin[7] == 0.03f32 && skin[10] == 1.0f32
+    assert depth(rod, none, skin) < 0.000001f32
+}
+
+test "skin between a rod and a floor ends outside both" {
+    let rod = [-1.0f32, 0.012f32, 0.0f32, 0.01f32, 1.0f32, 0.012f32, 0.0f32, 0.01f32]
+    let floor = [0.0f32, 1.0f32, 0.0f32, 0.0f32]
+    let skin = [0.0f32, -0.002f32, 0.004f32, 0.0f32, -1.0f32, 0.0f32]
+    clear(rod, floor, 0.0f32, mut skin)
+    assert skin[1] > -0.0001f32
+    assert depth(rod, floor, skin) < 0.001f32
+}
+
+test "a point on the axis still leaves the rod" {
+    let rod = [0.0f32, 0.0f32, 0.0f32, 0.01f32, 1.0f32, 0.0f32, 0.0f32, 0.01f32]
+    let none: Vec<f32> = []
+    let skin = [0.5f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32]
+    clear(rod, none, 0.0f32, mut skin)
+    assert depth(rod, none, skin) < 0.000001f32
+    assert std.f32.is_finite(skin[3]) && std.f32.is_finite(skin[4]) && std.f32.is_finite(skin[5])
+}
+
+test "wrong sizes and numbers that are not finite are refused" {
+    let angles = [0.0f32]
+    let none: Vec<f32> = []
+    let short = [0.0f32; 7]
+    assert ffi_close(short, [0.0f32, 0.0f32, 1.0f32], [0.0f32, 1.0f32], none, none, 1, mut angles) == -1
+    let bad = bar()
+    bad[4] = std.f32.sqrt(-1.0f32)
+    assert ffi_close(bad, [0.0f32, 0.0f32, 1.0f32], [0.0f32, 1.0f32], none, none, 1, mut angles) == -4
+    let odd = [0.0f32; 5]
+    assert ffi_clear(none, none, 0.0f32, mut odd) == -1.0f32
+    assert ffi_depth(none, none, odd) == -1.0f32
+}

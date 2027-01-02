@@ -1,0 +1,85 @@
+namespace grip
+
+// A two-link arm in the xy plane: shoulder at the origin, both links 1 long.
+priv fn arm() -> ([i32; 3], [f32; 9]) {
+    ([-1i32, 0i32, 1i32], [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 2.0f32, 0.0f32, 0.0f32])
+}
+
+priv fn hinges() -> [f32; 14] {
+    [0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.5f32, 0.0f32,
+     1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.5f32, 0.0f32]
+}
+
+test "pose turns children with their parents" {
+    let (parents, rest) = arm()
+    let at = [0.0f32; 9]
+    let turned = [0.0f32; 12]
+    // 90 degrees at the shoulder and -90 at the elbow end at (1, 1).
+    assert pose(parents, rest, hinges(), [1.5707964f32, -1.5707964f32], mut at, mut turned) == 1
+    assert std.f32.abs(at[6]-1.0f32) < 0.00001f32 && std.f32.abs(at[7]-1.0f32) < 0.00001f32
+}
+
+test "fit reaches a point the arm can reach and keeps the limits" {
+    let (parents, rest) = arm()
+    let radius = [0.0f32, 0.0f32, 0.0f32]
+    let limits = [-3.0f32, 3.0f32, 0.0f32, 3.0f32]
+    let aims = [0.0f32, 2.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let none: Vec<f32> = []
+    let values = [0.1f32, 0.4f32]
+    let left = fit(parents, rest, radius, hinges(), limits, aims, none, none, 100, mut values)
+    assert left >= 0.0f32 && left < 0.0001f32
+    // The elbow may only bend one way, so this is the solution with it there.
+    assert std.f32.abs(values[0]) < 0.02f32 && std.f32.abs(values[1]-1.5707964f32) < 0.02f32
+}
+
+test "fit keeps a segment out of a floor while reaching past it" {
+    let (parents, rest) = arm()
+    let radius = [0.0f32, 0.05f32, 0.05f32]
+    let limits = [-3.0f32, 3.0f32, -3.0f32, 3.0f32]
+    let aims = [0.0f32, 2.0f32, 1.5f32, -0.5f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let floor = [0.0f32, 1.0f32, 0.0f32, -0.3f32]
+    let none: Vec<f32> = []
+    // The seed says which way the elbow goes: up, away from the floor.
+    let values = [0.2f32, -0.4f32]
+    fit(parents, rest, radius, hinges(), limits, aims, none, floor, 100, mut values)
+    let at = [0.0f32; 9]
+    let turned = [0.0f32; 12]
+    assert pose(parents, rest, hinges(), values, mut at, mut turned) == 1
+    assert at[4] > -0.27f32 && at[7] > -0.27f32
+    assert std.f32.abs(at[6]-1.5f32) < 0.1f32
+}
+
+test "fit lays a segment on a rod and brings two joints together" {
+    let (parents, rest) = arm()
+    let radius = [0.0f32, 0.05f32, 0.05f32]
+    let limits = [-3.0f32, 3.0f32, -3.0f32, 3.0f32]
+    // A rod along z at (0.5, 0.5): the first link lies on it from one side.
+    let rod = [0.5f32, 0.5f32, -1.0f32, 0.1f32, 0.5f32, 0.5f32, 1.0f32, 0.1f32]
+    let aims = [1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32,
+                2.0f32, 2.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
+    let none: Vec<f32> = []
+    let values = [0.0f32, 0.2f32]
+    let left = fit(parents, rest, radius, hinges(), limits, aims, rod, none, 100, mut values)
+    assert left >= 0.0f32 && left < 0.001f32
+    let at = [0.0f32; 9]
+    let turned = [0.0f32; 12]
+    assert pose(parents, rest, hinges(), values, mut at, mut turned) == 1
+    assert std.f32.abs(at[6]*at[6]+at[7]*at[7]-1.0f32) < 0.05f32
+}
+
+test "fit refuses wrong sizes, aims and children before parents" {
+    let (parents, rest) = arm()
+    let radius = [0.0f32, 0.0f32, 0.0f32]
+    let limits = [-3.0f32, 3.0f32, -3.0f32, 3.0f32]
+    let none: Vec<f32> = []
+    let values = [0.0f32, 0.0f32]
+    let beyond = [0.0f32, 3.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    assert ffi_fit(parents, rest, radius, hinges(), limits, beyond, none, none, 1, mut values) == -1.0f32
+    let norod = [1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
+    assert ffi_fit(parents, rest, radius, hinges(), limits, norod, none, none, 1, mut values) == -1.0f32
+    let back = [1i32, -1i32, 1i32]
+    assert ffi_fit(back, rest, radius, hinges(), limits, none, none, none, 1, mut values) == -1.0f32
+    let at = [0.0f32; 6]
+    let turned = [0.0f32; 12]
+    assert ffi_pose(parents, rest, hinges(), values, mut at, mut turned) == -1
+}
