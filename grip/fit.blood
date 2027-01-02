@@ -141,6 +141,9 @@ priv fn cholesky(mut a: [f32], mut b: [f32], n: u64) -> bool {
     true
 }
 
+// A whole number below n.
+priv fn index(x: f32, n: u64) -> bool { x >= 0.0f32 && x < n.to_f32() && x.to_u64().to_f32() == x }
+
 priv fn sized(parents: [i32], rest: [f32], radius: [f32], dof: [f32], values: [f32]) -> bool {
     let n = parents.len()
     if n == 0 || n > MOST || rest.len() != n*3 || radius.len() != n { return false }
@@ -150,8 +153,7 @@ priv fn sized(parents: [i32], rest: [f32], radius: [f32], dof: [f32], values: [f
         if parents[j] >= 0 && parents[j].to_u64() >= j { return false }
     }
     for d in 0u64..values.len() {
-        let j = dof[d*7]
-        if !(j >= 0.0f32 && j < n.to_f32()) || j.to_u64().to_f32() != j { return false }
+        if !index(dof[d*7], n) { return false }
         if !(dof[d*7+1] == 0.0f32 || dof[d*7+1] == 1.0f32) { return false }
     }
     true
@@ -200,10 +202,10 @@ pub fn fit(parents: [i32], rest: [f32], radius: [f32], dof: [f32], limits: [f32]
         let k = a*8
         let kind = aims[k]
         if !(kind == 0.0f32 || kind == 1.0f32 || kind == 2.0f32) { return -1.0f32 }
-        if !(aims[k+1] >= 0.0f32 && aims[k+1] < n.to_f32()) { return -1.0f32 }
-        if kind == 1.0f32 && !(aims[k+2] >= 0.0f32 && aims[k+2] < (rods.len()/8).to_f32()) { return -1.0f32 }
+        if !index(aims[k+1], n) { return -1.0f32 }
+        if kind == 1.0f32 && !index(aims[k+2], rods.len()/8) { return -1.0f32 }
         if kind == 1.0f32 && parents[aims[k+1].to_u64()] < 0 { return -1.0f32 }
-        if kind == 2.0f32 && !(aims[k+2] >= 0.0f32 && aims[k+2] < n.to_f32()) { return -1.0f32 }
+        if kind == 2.0f32 && !index(aims[k+2], n) { return -1.0f32 }
         if aims[k+5] < 0.0f32 || aims[k+6] < 0.0f32 || aims[k+7] < 0.0f32 { return -1.0f32 }
     }
     for d in 0u64..m {

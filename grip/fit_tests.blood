@@ -105,6 +105,13 @@ test "fit refuses wrong sizes, aims, freedoms and children before parents" {
     assert ffi_fit(back, rest, radius, hinges(), limits, none, none, none, 1, mut values) == -1.0f32
     let pull = [0.0f32, 2.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, -1.0f32, 1.0f32]
     assert ffi_fit(parents, rest, radius, hinges(), limits, pull, none, none, 1, mut values) == -1.0f32
+    // Half a joint and half a rod are none.
+    let rod = [0.0f32, 0.0f32, 1.0f32, 0.01f32, 1.0f32, 0.0f32, 1.0f32, 0.01f32]
+    for wrong in [(0.0f32, 1.5f32, 0.0f32), (1.0f32, 1.0f32, 0.5f32), (2.0f32, 2.0f32, 0.5f32)] {
+        let (kind, joint, other) = wrong
+        let half = [kind, joint, other, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+        assert ffi_fit(parents, rest, radius, hinges(), limits, half, rod, none, 1, mut values) == -1.0f32
+    }
     // No such joint, no such kind, no step, a hold that pushes away.
     for wrong in [(0u64, 0.5f32), (1u64, 2.0f32), (5u64, 0.0f32), (6u64, -1.0f32)] {
         let (place, number) = wrong
