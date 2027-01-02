@@ -1,0 +1,6 @@
+Package {
+    name: "travel"
+    version: "0.1.0"
+    deps: [ Dep { name: "rig" } ]
+    ffi: Ffi { symbols: ["travel_*"] }
+}
