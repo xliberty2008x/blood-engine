@@ -703,13 +703,19 @@ priv fn World.up_from_dents(w: World, lumps: [Lump], laid: [Option<Settled>], i:
         let .Some(s) = laid[k] else { continue }
         if k == i { continue }
         for x in s.dents {
+            // Its faces go round as they were modelled. Whichever way that is, they look at the thing in the dent.
+            let (sum, side) = (contact.vec(0.0, 0.0, 0.0), 0.0f64)
             for f in 0..x.faces.len() / 3 {
                 let c: [contact.V; 3] = [contact.vec(0.0, 0.0, 0.0); 3]
                 for q in 0u64..3 { let n = 3 * x.faces[3 * f + q].to_u64(); c[q] = s.place.put(contact.vec(x.points[n].to_f64(), x.points[n + 1].to_f64(), x.points[n + 2].to_f64())) }
                 let mid = c[0].add(c[1]).add(c[2]).mul(1.0 / 3.0)
                 if mid.x < lo.x || mid.x > hi.x || mid.z < lo.z || mid.z > hi.z || mid.y < lo.y - TOUCHES || mid.y > hi.y { continue }
-                if shape.close_by(mid, TOUCHES, mut hits) { out = out.add(c[1].sub(c[0]).cross(c[2].sub(c[0]))) }
+                if !shape.close_by(mid, TOUCHES, mut hits) { continue }
+                let way = c[1].sub(c[0]).cross(c[2].sub(c[0]))
+                sum = sum.add(way)
+                side += way.dot(lo.add(hi).mul(0.5).sub(mid))
             }
+            out = out.add(if side < 0.0 { sum.mul(-1.0) } else { sum })
         }
     }
     if out.long() > 0.0 { out.unit() } else { up }

@@ -179,6 +179,16 @@ test "engine: what lies flat on the slope of a dent has not fallen over, and wha
         assert settled(scene, path)? == ""
         let .Some(clip) = kept_things(path)?.find(|t| t.id == "clip") else { assert false; return }
         assert clip.place.y.y < 0.94 && clip.place.y.y > 0.85
+        // So it is when the faces of the cushion go round the other way.
+        let (d, w) = opened(scene)?
+        for k in 0..w.parts.len() {
+            if w.parts[k].id != "cushion" { continue }
+            let was = w.parts[k].mesh.indices.clone()
+            for f in 0..was.len() / 3 { w.parts[k].mesh.indices[3 * f + 1] = was[3 * f + 2]; w.parts[k].mesh.indices[3 * f + 2] = was[3 * f + 1] }
+        }
+        let r = Report.new("settle")
+        w.settle(d, path, mut r)?
+        assert codes(r) == ""
         let stick = scene.replace("[0.012,0.006,0.06]", "[0.012,0.06,0.012]").replace("[0.051,0.103,0.005]", "[0.051,0.13,0.005]")
         assert stick != scene && settled(stick, path)? == "toppled bodies[1]"
     }
